@@ -94,7 +94,7 @@ nnaper/
 ├── assets/                  # Grafiki wektorowe nagłówka i zasoby statyczne
 ├── cmd/
 │   └── nnaper-parser/       # Samodzielne narzędzie CLI parsera (nnaper-parser.exe)
-├── data/                    # Dane lokalne, logi oraz INSTRUKCJA_DLA_TESTERA.md
+├── data/                    # Dane lokalne i logi
 ├── internal/                # Pakiety domenowe serwera Go:
 │   ├── auth/                # Autoryzacja, profile, presety warstw i statystyki konta (N/S/E/W)
 │   ├── config/              # Konfiguracja środowiska (.env)
@@ -150,7 +150,7 @@ docker compose up -d --build
 
 ## Automatyczne testy regresyjne i 14 500+ przypadków brzegowych (27 grup testowych)
 
-Projekt zawiera rozbudowany zestaw testów automatycznych w pliku [`tests/run_tests.js`](tests/run_tests.js), przeznaczony dla programistów i agentów AI w celu weryfikacji, że żadna zmiana nie psuje istniejących endpointów, kontraktów UI ani algorytmów geometrycznych i routingowych.
+Projekt zawiera rozbudowany zestaw testów automatycznych w pliku [`tests/run_tests.js`](tests/run_tests.js), przeznaczony dla programistów w celu weryfikacji, że żadna zmiana nie psuje istniejących endpointów, kontraktów UI ani algorytmów geometrycznych i routingowych.
 
 Uruchomienie pełnego zestawu testów:
 

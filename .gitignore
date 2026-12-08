@@ -1,6 +1,5 @@
 # Dane lokalne, logi telemetryczne i uploady
 data/
-!data/INSTRUKCJA_DLA_TESTERA.md
 *.txt
 *.log
 *.pkl
@@ -34,15 +33,9 @@ osm_data/
 # Środowisko i konfiguracje lokalne
 .env
 web/runtime-config.local.js
-.agents/
 node_modules/
 dist/
 
 # Systemowe pliki tymczasowe
 .DS_Store
 Thumbs.db
-
-# Lokalne pliki agentów AI
-.antigravity/
-.agent_state.md
-.geminirules

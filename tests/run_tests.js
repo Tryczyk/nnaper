@@ -1,6 +1,6 @@
 /**
  * Kompleksowy zestaw testów regresyjnych, integracyjnych API oraz 10 000+ przypadków brzegowych (Edge Cases) platformy NNAPER.
- * Przeznaczony dla programistów oraz agentów AI w celu weryfikacji, że żadna zmiana nie psuje istniejących funkcjonalności.
+ * Przeznaczony dla programistów w celu weryfikacji, że żadna zmiana nie psuje istniejących funkcjonalności.
  *
  * Uruchamianie:
  *   node tests/run_tests.js
