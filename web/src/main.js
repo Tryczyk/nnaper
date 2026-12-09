@@ -1,0 +1,116 @@
+import './styles/index.css';
+
+import { events, EVENTS } from './core/events.js';
+import { purgeLegacyTokens } from './core/storage.js';
+import { initAuthPanel } from './features/auth/auth-panel.js';
+import { isAuthenticated, verifySession } from './features/auth/session.js';
+import { initSettingsModal } from './features/auth/settings-modal.js';
+import { initDiscoveryManager } from './features/discovery/discovery-manager.js';
+import { initExportManager } from './features/export/export-manager.js';
+import { initParserManager } from './features/parser/parser-manager.js';
+import { initPlaybackManager } from './features/playback/playback-manager.js';
+import { initRouteManager } from './features/routing/route-manager.js';
+import { createGeolocationController } from './map/geolocation.js';
+import { createHeatmapController } from './map/heatmap.js';
+import {
+  setBaseStyleRef,
+  setup3DControls,
+  syncPresetsFromServer
+} from './map/layer-config.js';
+import { createLayerTreeController } from './map/layer-tree.js';
+import { createMap, initDrawers } from './map/map-init.js';
+import { initPoiInspector } from './map/poi-popup.js';
+import { initSearchBar } from './map/search-bar.js';
+import { createStyleStudioController } from './map/style-studio.js';
+
+function bootstrap() {
+  // Remove any legacy localStorage auth tokens from older builds (auth is now HttpOnly cookie-based).
+  purgeLegacyTokens();
+
+  let styleStudio = null;
+  let searchBar = null;
+  let layerTree = null;
+
+  const { map, baseStyle } = createMap({
+    onToggleStyleStudio: () => styleStudio?.toggle()
+  });
+  setBaseStyleRef(baseStyle);
+
+  const drawers = initDrawers({
+    isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()),
+    closeStyleStudio: (shouldCollapse) => styleStudio?.close(shouldCollapse),
+    closeLocationDetails: (restoreCamera) => searchBar?.closeLocationDetails(restoreCamera)
+  });
+
+  const geolocation = createGeolocationController(map);
+
+  const heatmap = createHeatmapController(map, {
+    onHeatmapDisabled: () => layerTree?.updateTrackFilters()
+  });
+
+  layerTree = createLayerTreeController(map, {
+    isHeatmapActive: () => heatmap.isActive(),
+    getCurrentStudioLayerId: () => styleStudio?.getCurrentLayerId() ?? null
+  });
+
+  styleStudio = createStyleStudioController(map, {
+    updateTrackPaintProperty: (prop, val) => layerTree.updateTrackPaintProperty(prop, val),
+    syncTreeUI: () => layerTree.syncTreeUI('tree-container')
+  });
+
+  setup3DControls(map, { resetPitchOnMap3D: true });
+  initPoiInspector(map, { isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()) });
+  searchBar = initSearchBar(map, {
+    expandMenu: drawers.expandMenu,
+    collapseMenu: drawers.collapseMenu
+  });
+
+  initAuthPanel(map);
+  initSettingsModal();
+  initParserManager();
+
+  const playback = initPlaybackManager(map, {
+    getTrackBaseColor: () => layerTree.getTrackBaseColor()
+  });
+
+  initRouteManager(map, {
+    locateUserOnMap: geolocation.locateUserOnMap
+  });
+
+  initExportManager({
+    getSelectedPlaybackDay: () => playback.getSelectedPlaybackDay(),
+    getActiveSelectedDays: () => layerTree.getActiveSelectedDays()
+  });
+
+  initDiscoveryManager(map);
+
+  const initMapTree = () => {
+    layerTree.autoBuildTree();
+  };
+  if (map.isStyleLoaded()) {
+    initMapTree();
+  } else {
+    map.once('load', initMapTree);
+  }
+
+  events.on(EVENTS.AUTH_CHANGED, () => {
+    if (isAuthenticated()) {
+      syncPresetsFromServer().catch(() => {});
+    }
+  });
+
+  verifySession()
+    .then(() => {
+      if (isAuthenticated()) {
+        return syncPresetsFromServer().catch(() => {});
+      }
+      return null;
+    })
+    .catch(() => {});
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootstrap, { once: true });
+} else {
+  bootstrap();
+}

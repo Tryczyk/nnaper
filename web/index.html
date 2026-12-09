@@ -4,15 +4,10 @@
 <head>
   <meta charset="utf-8" />
   <title>NNAPER</title>
-  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg" />
-  <link rel="alternate icon" type="image/svg+xml" href="../assets/icon.svg" />
-  <link rel="shortcut icon" type="image/svg+xml" href="../assets/icon.svg" />
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
+  <link rel="alternate icon" type="image/svg+xml" href="/assets/icon.svg" />
+  <link rel="shortcut icon" type="image/svg+xml" href="/assets/icon.svg" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
-  <script src="https://unpkg.com/pmtiles@3.0.7/dist/pmtiles.js"></script>
-  <link rel="stylesheet" href="styles.css?v=20261115_parser_filter_selectors" />
-  <link rel="stylesheet" href="discovery.css" />
 </head>
 
 <body>
@@ -32,7 +27,7 @@
     </button>
     <div class="menu-header">
       <div style="display: flex; align-items: center; gap: 8px;">
-        <img src="../assets/icon.svg" alt="NNAPER" style="width: 24px; height: 24px; object-fit: contain;" />
+        <img src="/assets/icon.svg" alt="NNAPER" style="width: 24px; height: 24px; object-fit: contain;" />
         <h3 style="margin: 0;">Sterowanie Warstwami</h3>
       </div>
     </div>
@@ -60,6 +55,7 @@
         </div>
       </div>
       <div id="tree-container"></div>
+      <div id="location-details-panel" class="location-details-panel"></div>
 
       <!-- Inteligentne Studio Stylizacji Wyglądu Mapy (osadzone w panelu warstw) -->
       <div id="style-studio-panel" class="style-studio-panel" style="display: none;">
@@ -283,7 +279,7 @@
     </button>
     <div class="menu-header">
       <div style="display: flex; align-items: center; gap: 8px;">
-        <img src="../assets/icon.svg" alt="NNAPER" style="width: 24px; height: 24px; object-fit: contain;" />
+        <img src="/assets/icon.svg" alt="NNAPER" style="width: 24px; height: 24px; object-fit: contain;" />
         <h3 style="margin: 0;">Trasy i Nawigacja</h3>
       </div>
     </div>
@@ -356,8 +352,8 @@
       <select id="playback-sel-day" style="font-size: 13px; font-weight: 600; color: #38bdf8;"></select>
     </div>
 
-    <button id="btn-playback-export-day" type="button" class="playback-top-btn" title="Eksportuj trasę z wybranego dnia"
-      style="margin-left: 6px; padding: 4px 10px; font-size: 12px; font-weight: 600; color: #38bdf8; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
+    <button id="btn-playback-export-day" type="button" class="playback-top-btn" title="Eksportuj wybraną trasę"
+      style="margin-left: 6px; padding: 5px 12px; font-size: 12px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #0284c7, #0ea5e9); border: 1px solid rgba(56, 189, 248, 0.75); border-radius: 6px; box-shadow: 0 2px 8px rgba(14, 165, 233, 0.35); cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
         <polyline points="7 10 12 15 17 10"></polyline>
@@ -536,18 +532,20 @@
 
   <div id="map-context-menu" class="inline-route-context-menu">
     <button id="map-context-route">Wyznacz trasę z tego miejsca</button>
+    <button id="map-context-copy-coords">Kopiuj koordynaty</button>
+    <button id="map-context-street-view">Otwórz w Street View</button>
   </div>
 
   <!-- Modal Eksportu Trasy -->
-  <div id="export-modal-backdrop" class="export-modal-backdrop" style="display: none;">
-    <div class="export-modal">
+  <div id="export-modal-backdrop" class="export-modal-backdrop" style="display: none;" aria-hidden="true">
+    <div class="export-modal" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
       <div class="export-header">
         <div class="export-title-row">
-          <img src="../assets/icon.svg" alt="NNAPER"
+          <img src="/assets/icon.svg" alt="NNAPER"
             style="width: 32px; height: 32px; object-fit: contain; margin-right: 6px;" />
           <div>
-            <h3>Eksport Trasy</h3>
-            <p class="export-subtitle">Wybierz zakres danych, format pliku oraz styl
+            <h3 id="export-modal-title">Eksport Trasy</h3>
+            <p class="export-subtitle">Wybierz format pliku oraz styl
               wizualizacji</p>
           </div>
         </div>
@@ -555,8 +553,8 @@
       </div>
 
       <div class="export-body">
-        <!-- Krok 1: Zakres danych -->
-        <div class="export-section">
+        <!-- Krok 1: Zakres danych (ukryty — zakres wybierany w replayu) -->
+        <div class="export-section" style="display: none;">
           <label class="export-section-title">1. Zakres danych:</label>
           <div class="export-scope-tabs">
             <button type="button" class="scope-tab active" data-scope="day">Dzień</button>
@@ -611,9 +609,9 @@
           </div>
         </div>
 
-        <!-- Krok 2: Format wyjściowy -->
+        <!-- Krok 1: Format wyjściowy -->
         <div class="export-section">
-          <label class="export-section-title">2. Format wyjściowy:</label>
+          <label class="export-section-title">1. Format wyjściowy:</label>
           <div class="export-formats-grid">
             <div class="format-card active" data-format="html">
               <div class="format-card-icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"
@@ -737,20 +735,32 @@
             <input type="checkbox" id="export-opt-include-gforce" checked style="display: none;" />
 
             <div class="export-opt-row" id="opt-gif-speed-row"
-              style="display: none; align-items: center; justify-content: space-between; gap: 10px;">
-              <span>Długość i jakość animacji:</span>
-              <select id="export-opt-gif-preset" class="export-select-sm" style="flex: 1;"
-                title="Wybierz profil animacji GIF">
-                <option value="auto-5mb" selected>Standardowa (4 s • do 5 MB)</option>
-                <option value="messenger-2mb">Krótka (3 s • lekki plik do 2 MB)</option>
-                <option value="discord-8mb">Długa / Discord (5 s • do 8 MB)</option>
-                <option value="hq-15mb">Wysoka jakość (6 s • płynna)</option>
-              </select>
-              <input type="hidden" id="export-opt-gif-max-mb" value="5.0" />
+              style="display: none; flex-direction: column; align-items: stretch; gap: 8px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                <span>Animacja GIF:</span>
+                <div style="display: inline-flex; background: #0f172a; border: 1px solid #334155; border-radius: 6px; padding: 2px; gap: 2px;">
+                  <button type="button" id="btn-gif-mode-sec" class="active" style="padding: 3px 8px; font-size: 11px; border: none; border-radius: 4px; cursor: pointer; background: #0284c7; color: #fff; font-weight: 600;">Czas (s)</button>
+                  <button type="button" id="btn-gif-mode-speed" style="padding: 3px 8px; font-size: 11px; border: none; border-radius: 4px; cursor: pointer; background: transparent; color: #94a3b8; font-weight: 600;">Prędkość (x)</button>
+                </div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <input type="range" id="export-opt-gif-slider" min="1" max="60" step="1" value="4" style="flex: 1; accent-color: #38bdf8;" />
+                <span id="export-opt-gif-slider-val" style="min-width: 52px; text-align: right; font-family: ui-monospace, monospace; font-size: 12px; color: #38bdf8; font-weight: 700;">4 s</span>
+              </div>
               <input type="hidden" id="export-opt-gif-duration" value="4.0" />
               <input type="hidden" id="export-opt-gif-frames" value="100" />
               <span id="gif-calc-info" style="display: none;"></span>
               <span id="gif-frames-badge" style="display: none;"></span>
+            </div>
+
+            <div class="export-opt-row" id="opt-max-mb-row"
+              style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+              <span>Maks. rozmiar pliku (MB):</span>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <input type="number" id="export-opt-gif-max-mb" min="0.5" max="100" step="0.5" value="5.0"
+                  style="width: 78px; padding: 4px 8px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; font-size: 12px; text-align: right;" />
+                <span style="font-size: 12px; color: #94a3b8;">MB</span>
+              </div>
             </div>
           </div>
         </div>
@@ -779,8 +789,8 @@
   </div>
 
   <!-- Modal Importu i Parsowania Plików GPS -->
-  <div id="parser-modal" class="export-modal-backdrop" style="display: none;">
-    <div class="export-modal-dialog parser-modal-dialog">
+  <div id="parser-modal" class="export-modal-backdrop" style="display: none;" aria-hidden="true">
+    <div class="export-modal-dialog parser-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="parser-modal-title">
       <div class="export-header">
         <div style="display: flex; align-items: center; gap: 10px;">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"
@@ -791,7 +801,7 @@
             </path>
           </svg>
           <div>
-            <h3 class="export-title" style="margin: 0;">Import i Parsowanie Danych GPS
+            <h3 id="parser-modal-title" class="export-title" style="margin: 0;">Import i Parsowanie Danych GPS
             </h3>
             <p class="export-subtitle" style="margin: 2px 0 0;">Przeciągnij pliki lub
               wskaż folder z dysku. Program przetworzy i zapisze trasy na Twoim koncie.
@@ -1285,7 +1295,7 @@
   <div id="map"></div>
 
   <script src="/web/runtime-config.local.js"></script>
-  <script type="module" src="./main.js"></script>
+  <script type="module" src="./src/main.js"></script>
 </body>
 
 </html>

@@ -1,0 +1,52 @@
+/* Mobile & narrow viewport adaptation */
+@media (max-width: 768px) {
+  #search-container {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    left: 50%;
+    top: 10px;
+  }
+
+  #menu,
+  #menu-right,
+  #route-planner-panel {
+    width: min(300px, calc(100vw - 32px));
+  }
+
+  .maplibregl-ctrl-bottom-right,
+  #menu-right.collapsed ~ #map .maplibregl-ctrl-bottom-right {
+    right: 10px !important;
+  }
+
+  .maplibregl-ctrl-bottom-left,
+  #menu.collapsed ~ #map .maplibregl-ctrl-bottom-left,
+  body:has(#route-planner-panel.active:not(.collapsed)) #map .maplibregl-ctrl-bottom-left {
+    left: 10px !important;
+  }
+
+  #playback-top-bar {
+    max-width: calc(100vw - 20px);
+    flex-wrap: wrap;
+    left: 10px !important;
+    right: 10px;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  #playback-hud-panel {
+    left: 10px !important;
+    max-width: calc(100vw - 20px);
+  }
+
+  #playback-bottom-controls {
+    width: calc(100vw - 20px);
+    padding: 8px 10px;
+  }
+
+  .settings-form-grid,
+  .settings-presets-grid,
+  .settings-ui-toggles-grid {
+    grid-template-columns: 1fr;
+  }
+}

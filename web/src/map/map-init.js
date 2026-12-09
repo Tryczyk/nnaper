@@ -1,0 +1,230 @@
+import maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import * as pmtiles from 'pmtiles';
+import { getFetchCredentials } from '../core/api.js';
+import { getApiBaseUrl } from '../core/config.js';
+import { events, EVENTS } from '../core/events.js';
+import { buildMapStyle, registerInfrastructureMapIcons } from './layers.js';
+
+let protocolRegistered = false;
+
+function registerPmTilesProtocol() {
+  if (protocolRegistered) return;
+  protocolRegistered = true;
+
+  // Prevent Chromium ERR_CACHE_OPERATION_NOT_SUPPORTED on HTTP Range requests for PMTiles
+  if (pmtiles.FetchSource && pmtiles.FetchSource.prototype.getBytes) {
+    const origGetBytes = pmtiles.FetchSource.prototype.getBytes;
+    pmtiles.FetchSource.prototype.getBytes = async function (offset, length, signal, etag) {
+      const headers = new Headers(this.customHeaders);
+      headers.set('Range', `bytes=${offset}-${offset + length - 1}`);
+      if (etag) headers.set('If-Match', etag);
+      const res = await fetch(this.url, {
+        headers,
+        signal,
+        credentials: this.credentials,
+        cache: 'no-store'
+      });
+      if (res.status === 416) {
+        return origGetBytes.call(this, offset, length, signal, etag);
+      }
+      if (!res.ok) {
+        throw new Error(`Błąd pobierania PMTiles: HTTP ${res.status} ${res.statusText}`);
+      }
+      const data = await res.arrayBuffer();
+      return {
+        data,
+        etag: res.headers.get('ETag') || undefined,
+        cacheControl: res.headers.get('Cache-Control') || undefined,
+        expires: res.headers.get('Expires') || undefined
+      };
+    };
+  }
+
+  const protocol = new pmtiles.Protocol();
+  maplibregl.addProtocol('pmtiles', protocol.tile);
+}
+
+class MapPaletteControl {
+  constructor({ onToggleStyleStudio }) {
+    this._onToggleStyleStudio = onToggleStyleStudio;
+  }
+
+  onAdd(map) {
+    this._map = map;
+    this._container = document.createElement('div');
+    this._container.className = 'maplibregl-ctrl maplibregl-ctrl-group';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'btn-map-palette-control';
+    btn.className = 'map-custom-ctrl-btn';
+    btn.title = 'Studio stylów i kolorów mapy';
+    btn.setAttribute('aria-label', 'Studio stylów i kolorów mapy');
+    btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/>
+      <circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>
+      <circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>
+      <circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>
+      <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>
+    </svg>`;
+    btn.addEventListener('click', () => {
+      if (typeof this._onToggleStyleStudio === 'function') {
+        this._onToggleStyleStudio();
+      }
+    });
+    this._container.appendChild(btn);
+    return this._container;
+  }
+
+  onRemove() {
+    if (this._container && this._container.parentNode) {
+      this._container.parentNode.removeChild(this._container);
+    }
+    this._map = undefined;
+  }
+}
+
+export function createMap({ onToggleStyleStudio } = {}) {
+  registerPmTilesProtocol();
+
+  const style = buildMapStyle();
+  const apiBase = getApiBaseUrl();
+  const credentialsMode = getFetchCredentials();
+
+  const map = new maplibregl.Map({
+    container: 'map',
+    center: [18.6466, 54.352],
+    zoom: 13,
+    minZoom: 1,
+    maxZoom: 18,
+    pitch: 0,
+    bearing: 0,
+    maxPitch: 60,
+    fadeDuration: 0,
+    attributionControl: false,
+    style,
+    transformRequest: (url) => {
+      const isApiUrl =
+        url.startsWith('/api/') ||
+        (apiBase && url.startsWith(`${apiBase}/api/`)) ||
+        (typeof window !== 'undefined' && url.startsWith(`${window.location.origin}/api/`));
+      if (isApiUrl) {
+        return { url, credentials: credentialsMode };
+      }
+      return { url };
+    }
+  });
+
+  registerInfrastructureMapIcons(map);
+
+  map.addControl(new MapPaletteControl({ onToggleStyleStudio }), 'bottom-right');
+  map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'bottom-right');
+  map.addControl(new maplibregl.ScaleControl({ maxWidth: 120, unit: 'metric' }), 'bottom-left');
+
+  map.on('error', (e) => {
+    const err = e?.error || e;
+    const errMsg = String(err?.message || err?.statusText || '').toLowerCase();
+    const errName = err?.name || '';
+    const status = err?.status ?? e?.status;
+    if (
+      errName === 'AbortError' ||
+      errMsg.includes('abort') ||
+      errMsg.includes('canceled') ||
+      errMsg.includes('cancelled') ||
+      status === 0
+    ) {
+      return;
+    }
+    console.warn('MapLibre error:', err?.message || 'Nieznany błąd MapLibre', {
+      status,
+      sourceId: e?.sourceId
+    });
+  });
+
+  return { map, baseStyle: style };
+}
+
+export function initDrawers({ isStyleStudioOpen, closeStyleStudio, closeLocationDetails }) {
+  const menuEl = document.getElementById('menu');
+  const btnToggleMenu = document.getElementById('btn-toggle-menu');
+  const menuRightEl = document.getElementById('menu-right');
+  const btnToggleMenuRight = document.getElementById('btn-toggle-menu-right');
+
+  function collapseMenu() {
+    if (!menuEl) return;
+    menuEl.classList.add('collapsed');
+    if (btnToggleMenu) {
+      btnToggleMenu.setAttribute('title', 'Rozwiń wybierak warstw');
+      btnToggleMenu.setAttribute('aria-label', 'Rozwiń wybierak warstw');
+    }
+  }
+
+  function expandMenu() {
+    if (!menuEl) return;
+    menuEl.classList.remove('collapsed');
+    if (btnToggleMenu) {
+      btnToggleMenu.setAttribute('title', 'Zwiń wybierak warstw');
+      btnToggleMenu.setAttribute('aria-label', 'Zwiń wybierak warstw');
+    }
+  }
+
+  function toggleMenu() {
+    if (!menuEl) return;
+    if (menuEl.classList.contains('location-details-active')) {
+      closeLocationDetails?.(true);
+      return;
+    }
+    if (menuEl.classList.contains('collapsed')) {
+      expandMenu();
+    } else {
+      if (isStyleStudioOpen?.()) {
+        closeStyleStudio?.(false);
+      }
+      collapseMenu();
+    }
+  }
+
+  function collapseRightMenu() {
+    if (!menuRightEl) return;
+    menuRightEl.classList.add('collapsed');
+    if (btnToggleMenuRight) {
+      btnToggleMenuRight.setAttribute('title', 'Rozwiń panel tras');
+      btnToggleMenuRight.setAttribute('aria-label', 'Rozwiń panel tras');
+    }
+  }
+
+  function expandRightMenu() {
+    if (!menuRightEl) return;
+    menuRightEl.classList.remove('collapsed');
+    if (btnToggleMenuRight) {
+      btnToggleMenuRight.setAttribute('title', 'Zwiń panel tras');
+      btnToggleMenuRight.setAttribute('aria-label', 'Zwiń panel tras');
+    }
+  }
+
+  function toggleRightMenu() {
+    if (!menuRightEl) return;
+    if (menuRightEl.classList.contains('collapsed')) expandRightMenu();
+    else collapseRightMenu();
+  }
+
+  btnToggleMenu?.addEventListener('click', toggleMenu);
+  btnToggleMenuRight?.addEventListener('click', toggleRightMenu);
+  collapseMenu();
+  collapseRightMenu();
+
+  events.on(EVENTS.MENU_COLLAPSE_LEFT, collapseMenu);
+  events.on(EVENTS.MENU_EXPAND_LEFT, expandMenu);
+  events.on(EVENTS.MENU_COLLAPSE_RIGHT, collapseRightMenu);
+  events.on(EVENTS.MENU_EXPAND_RIGHT, expandRightMenu);
+
+  return {
+    collapseMenu,
+    expandMenu,
+    toggleMenu,
+    collapseRightMenu,
+    expandRightMenu,
+    toggleRightMenu
+  };
+}
