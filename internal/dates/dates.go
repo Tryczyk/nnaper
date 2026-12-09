@@ -1,14 +1,15 @@
 package dates
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"nnaper/internal/auth"
+	"nnaper/internal/httpx"
 )
 
 type Service struct {
@@ -19,62 +20,56 @@ func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool}
 }
 
-func isValidUUID(u string) bool {
-	if len(u) != 36 {
-		return false
-	}
-	for i, c := range u {
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if c != '-' {
-				return false
-			}
-		} else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *Service) HandleDatesTree(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-	profileID := strings.TrimSpace(r.URL.Query().Get("profile_id"))
-
-	if profileID == "undefined" || profileID == "null" || profileID == "all" || profileID == "__all__" || !isValidUUID(profileID) {
-		profileID = ""
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
+	if userID == "" {
+		// Tryb gościa: brak dostępu do prywatnych śladów użytkowników.
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{})
+		return
 	}
 
-	if userID == "" {
-		// Użytkownik niezalogowany - brak dostępu do tras
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte("{}"))
+	profileID := strings.TrimSpace(r.URL.Query().Get("profile_id"))
+	if httpx.IsBlankParam(profileID) {
+		profileID = ""
+	} else if !httpx.IsValidUUID(profileID) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator profilu.")
 		return
 	}
 
 	var profileIDs []string
 	if profileID != "" {
 		var owns bool
-		_ = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM profiles WHERE profile_id = $1::uuid AND user_id = $2::uuid)`, profileID, userID).Scan(&owns)
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM profiles WHERE profile_id = $1::uuid AND user_id = $2::uuid)`, profileID, userID).Scan(&owns); err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd weryfikacji profilu.", err)
+			return
+		}
 		if !owns {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			_, _ = w.Write([]byte("{}"))
+			httpx.WriteJSON(w, http.StatusOK, map[string]any{})
 			return
 		}
 		profileIDs = []string{profileID}
 	} else {
 		pRows, pErr := s.pool.Query(ctx, `SELECT profile_id::text FROM profiles WHERE user_id = $1::uuid`, userID)
 		if pErr != nil {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			_, _ = w.Write([]byte("{}"))
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd pobierania profili.", pErr)
 			return
 		}
 		for pRows.Next() {
 			var pid string
-			if err := pRows.Scan(&pid); err == nil && pid != "" {
+			if err := pRows.Scan(&pid); err != nil {
+				pRows.Close()
+				httpx.WriteError(w, http.StatusInternalServerError, "Błąd odczytu profili.", err)
+				return
+			}
+			if pid != "" {
 				profileIDs = append(profileIDs, pid)
 			}
+		}
+		if err := pRows.Err(); err != nil {
+			pRows.Close()
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd iteracji profili.", err)
+			return
 		}
 		pRows.Close()
 	}
@@ -83,8 +78,6 @@ func (s *Service) HandleDatesTree(w http.ResponseWriter, r *http.Request) {
 	seen := make(map[string]struct{})
 	hasNullDate := false
 
-	// Luźny skan indeksu (loose index scan) po idx_epochs_profile_ts (profile_id, timestamp DESC NULLS LAST)
-	// Zamiast skanować miliony wierszy i sortować na dysku, przeskakuje bezpośrednio między kolejnymi dniami (<10ms).
 	const looseScanQuery = `
 		WITH RECURSIVE days AS (
 			(SELECT (e.timestamp AT TIME ZONE 'UTC')::date AS d
@@ -113,12 +106,15 @@ func (s *Service) HandleDatesTree(w http.ResponseWriter, r *http.Request) {
 	for _, pid := range profileIDs {
 		rows, err := s.pool.Query(ctx, looseScanQuery, pid)
 		if err != nil {
-			continue
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd pobierania drzewa dat.", err)
+			return
 		}
 		for rows.Next() {
 			var y, m, d int
 			if err := rows.Scan(&y, &m, &d); err != nil {
-				continue
+				rows.Close()
+				httpx.WriteError(w, http.StatusInternalServerError, "Błąd odczytu daty.", err)
+				return
 			}
 			yStr := fmt.Sprintf("%04d", y)
 			mStr := fmt.Sprintf("%02d", m)
@@ -133,13 +129,30 @@ func (s *Service) HandleDatesTree(w http.ResponseWriter, r *http.Request) {
 			}
 			tree[yStr][mStr] = append(tree[yStr][mStr], dStr)
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd iteracji drzewa dat.", err)
+			return
+		}
 		rows.Close()
 
 		if !hasNullDate {
 			var nullExists bool
-			if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM epochs WHERE profile_id = $1::uuid AND timestamp IS NULL)`, pid).Scan(&nullExists); err == nil && nullExists {
+			if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM epochs WHERE profile_id = $1::uuid AND timestamp IS NULL)`, pid).Scan(&nullExists); err != nil {
+				httpx.WriteError(w, http.StatusInternalServerError, "Błąd sprawdzania epok bez daty.", err)
+				return
+			}
+			if nullExists {
 				hasNullDate = true
 			}
+		}
+	}
+
+	// Ensure deterministic descending day order across multiple profiles.
+	for _, months := range tree {
+		for m, days := range months {
+			sort.Slice(days, func(i, j int) bool { return days[i] > days[j] })
+			months[m] = days
 		}
 	}
 
@@ -150,41 +163,39 @@ func (s *Service) HandleDatesTree(w http.ResponseWriter, r *http.Request) {
 		tree["None"]["None"] = append(tree["None"]["None"], "None")
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(tree)
+	httpx.WriteJSON(w, http.StatusOK, tree)
 }
 
 func (s *Service) HandleTimeTree(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	day := r.URL.Query().Get("day")
+	day := strings.TrimSpace(r.URL.Query().Get("day"))
 	if day == "" {
-		http.Error(w, `{"detail":"Brak parametru day"}`, http.StatusBadRequest)
+		httpx.WriteError(w, http.StatusBadRequest, "Brak parametru day.")
 		return
 	}
 	if day != "None" && day != "null" {
-		if _, err := time.Parse("2006-01-02", day); err != nil {
-			http.Error(w, `{"detail":"Nieprawidłowy format daty. Oczekiwano YYYY-MM-DD lub None."}`, http.StatusBadRequest)
+		if _, ok := httpx.ParseDateYYYYMMDD(day); !ok {
+			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy format daty. Oczekiwano YYYY-MM-DD lub None.")
 			return
 		}
 	}
 
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-	profileID := strings.TrimSpace(r.URL.Query().Get("profile_id"))
-	if profileID == "undefined" || profileID == "null" || profileID == "all" || profileID == "__all__" || !isValidUUID(profileID) {
-		profileID = ""
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
+	if userID == "" {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{})
+		return
 	}
 
-	if userID == "" {
-		// Użytkownik niezalogowany - brak dostępu do tras
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte("{}"))
+	profileID := strings.TrimSpace(r.URL.Query().Get("profile_id"))
+	if httpx.IsBlankParam(profileID) {
+		profileID = ""
+	} else if !httpx.IsValidUUID(profileID) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator profilu.")
 		return
 	}
 
 	var whereProfile string
-	var args []interface{}
+	var args []any
 	nextArg := 1
 
 	if profileID != "" {
@@ -192,7 +203,8 @@ func (s *Service) HandleTimeTree(w http.ResponseWriter, r *http.Request) {
 		args = append(args, profileID, userID)
 		nextArg += 2
 	} else {
-		whereProfile = fmt.Sprintf("(e.profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $%d::uuid) OR e.profile_id IS NULL)", nextArg)
+		// Strict tenant isolation: never expose orphaned (profile_id IS NULL) rows.
+		whereProfile = fmt.Sprintf("e.profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $%d::uuid)", nextArg)
 		args = append(args, userID)
 		nextArg++
 	}
@@ -201,16 +213,17 @@ func (s *Service) HandleTimeTree(w http.ResponseWriter, r *http.Request) {
 	if day == "None" || day == "null" {
 		whereTime = "e.timestamp IS NULL"
 	} else {
-		whereTime = fmt.Sprintf("e.timestamp >= $%d::date AND e.timestamp < ($%d::date + INTERVAL '1 day')", nextArg, nextArg)
+		// Consistent UTC day boundaries matching HandleDatesTree.
+		whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg)
 		args = append(args, day)
 		nextArg++
 	}
 
 	query := fmt.Sprintf(`
-		SELECT DISTINCT 
-			to_char(e.timestamp, 'HH24') AS h,
-			to_char(e.timestamp, 'MI') AS mi,
-			to_char(e.timestamp, 'SS') AS s
+		SELECT DISTINCT
+			to_char(e.timestamp AT TIME ZONE 'UTC', 'HH24') AS h,
+			to_char(e.timestamp AT TIME ZONE 'UTC', 'MI') AS mi,
+			to_char(e.timestamp AT TIME ZONE 'UTC', 'SS') AS s
 		FROM epochs e
 		WHERE %s
 		  AND %s
@@ -219,19 +232,17 @@ func (s *Service) HandleTimeTree(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("{}"))
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd pobierania drzewa godzin.", err)
 		return
 	}
 	defer rows.Close()
 
 	tree := make(map[string]map[string][]string)
-
 	for rows.Next() {
 		var h, mi, sec *string
 		if err := rows.Scan(&h, &mi, &sec); err != nil {
-			continue
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd odczytu drzewa godzin.", err)
+			return
 		}
 
 		hStr := "None"
@@ -252,7 +263,10 @@ func (s *Service) HandleTimeTree(w http.ResponseWriter, r *http.Request) {
 		}
 		tree[hStr][miStr] = append(tree[hStr][miStr], sStr)
 	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd iteracji drzewa godzin.", err)
+		return
+	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(tree)
+	httpx.WriteJSON(w, http.StatusOK, tree)
 }

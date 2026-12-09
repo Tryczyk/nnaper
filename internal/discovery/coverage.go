@@ -22,11 +22,13 @@ func MarkProfileCoverageDirty(ctx context.Context, pool *pgxpool.Pool, profileID
 		return nil
 	}
 	_, err := pool.Exec(ctx, `
-		INSERT INTO profile_discovery_sync (profile_id, is_dirty)
-		SELECT p.profile_id, TRUE
+		INSERT INTO profile_discovery_sync (profile_id, is_dirty, sync_version)
+		SELECT p.profile_id, TRUE, 1
 		FROM profiles p
 		WHERE p.profile_id = $1::uuid
-		ON CONFLICT (profile_id) DO UPDATE SET is_dirty = TRUE;
+		ON CONFLICT (profile_id) DO UPDATE SET
+			is_dirty = TRUE,
+			sync_version = profile_discovery_sync.sync_version + 1;
 	`, pID)
 	if err != nil {
 		return fmt.Errorf("mark profile coverage dirty (%s): %w", pID, err)
@@ -44,11 +46,13 @@ func MarkUserCoverageDirty(ctx context.Context, pool *pgxpool.Pool, userID strin
 		return nil
 	}
 	_, err := pool.Exec(ctx, `
-		INSERT INTO profile_discovery_sync (profile_id, is_dirty)
-		SELECT p.profile_id, TRUE
+		INSERT INTO profile_discovery_sync (profile_id, is_dirty, sync_version)
+		SELECT p.profile_id, TRUE, 1
 		FROM profiles p
 		WHERE p.user_id = $1::uuid
-		ON CONFLICT (profile_id) DO UPDATE SET is_dirty = TRUE;
+		ON CONFLICT (profile_id) DO UPDATE SET
+			is_dirty = TRUE,
+			sync_version = profile_discovery_sync.sync_version + 1;
 	`, uID)
 	if err != nil {
 		return fmt.Errorf("mark user coverage dirty (%s): %w", uID, err)
@@ -67,12 +71,17 @@ func RebuildProfileCoverage(ctx context.Context, pool *pgxpool.Pool, profileID s
 		return fmt.Errorf("rebuild profile coverage: invalid profile_id %q", profileID)
 	}
 
-	_, err, _ := rebuildSF.Do(pID, func() (any, error) {
+	ch := rebuildSF.DoChan(pID, func() (any, error) {
 		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 		defer cancel()
 		return nil, rebuildProfileCoverageTx(runCtx, pool, pID)
 	})
-	return err
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
 }
 
 func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID string) error {
@@ -94,6 +103,9 @@ func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID
 		return tx.Commit(ctx)
 	}
 
+	var versionBefore int64
+	_ = tx.QueryRow(ctx, `SELECT COALESCE(sync_version, 0) FROM profile_discovery_sync WHERE profile_id = $1::uuid;`, profileID).Scan(&versionBefore)
+
 	var epochsCountBefore int64
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM epochs WHERE profile_id = $1::uuid;`, profileID).Scan(&epochsCountBefore); err != nil {
 		return fmt.Errorf("count epochs before (%s): %w", profileID, err)
@@ -110,6 +122,7 @@ func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID
 					COALESCE(e.geom_snapped, e.geom) AS pt
 				FROM epochs e
 				WHERE e.profile_id = $1::uuid
+				ORDER BY ST_SnapToGrid(COALESCE(e.geom_snapped, e.geom), 0.0001), e.epoch_id
 			),
 			segs AS (
 				SELECT DISTINCT ON (
@@ -121,7 +134,11 @@ func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID
 				WHERE e.profile_id = $1::uuid
 				  AND e.geom_line IS NOT NULL
 				  AND NOT ST_IsEmpty(e.geom_line)
-				  AND ST_Length(e.geom_line) <= 0.0012
+				  AND ST_Length(e.geom_line::geography) <= 150.0
+				ORDER BY
+					ST_SnapToGrid(ST_StartPoint(e.geom_line), 0.0001),
+					ST_SnapToGrid(ST_EndPoint(e.geom_line), 0.0001),
+					e.epoch_id
 			),
 			track_geoms AS (
 				SELECT pt AS g FROM pts
@@ -142,7 +159,7 @@ func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID
 					) AS buf_3857
 				FROM track_geoms tg
 				JOIN osm_road_edges r
-				  ON r.geom && ST_Expand(tg.g, 0.00045)
+				  ON r.geom && ST_Expand(tg.g, 0.00025 / GREATEST(0.15, COS(RADIANS(ST_Y(ST_Centroid(tg.g))))))
 				 AND ST_DWithin(r.geom::geography, tg.g::geography, 22.0)
 				GROUP BY r.edge_id, r.length_m, r.geom
 			),
@@ -182,16 +199,21 @@ func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM epochs WHERE profile_id = $1::uuid;`, profileID).Scan(&epochsCountAfter); err != nil {
 		return fmt.Errorf("count epochs after (%s): %w", profileID, err)
 	}
+	var versionAfter int64
+	_ = tx.QueryRow(ctx, `SELECT COALESCE(sync_version, 0) FROM profile_discovery_sync WHERE profile_id = $1::uuid;`, profileID).Scan(&versionAfter)
 
-	stillDirty := epochsCountAfter != epochsCountBefore
+	stillDirty := epochsCountAfter != epochsCountBefore || versionAfter != versionBefore
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO profile_discovery_sync (profile_id, synced_epochs_cnt, is_dirty, last_synced_at)
-		VALUES ($1::uuid, $2, $3, CURRENT_TIMESTAMP)
+		INSERT INTO profile_discovery_sync (profile_id, synced_epochs_cnt, is_dirty, sync_version, last_synced_at)
+		VALUES ($1::uuid, $2, $3, $4, CURRENT_TIMESTAMP)
 		ON CONFLICT (profile_id) DO UPDATE SET
 			synced_epochs_cnt = EXCLUDED.synced_epochs_cnt,
-			is_dirty = EXCLUDED.is_dirty,
+			is_dirty = CASE
+				WHEN profile_discovery_sync.sync_version != $4 THEN TRUE
+				ELSE EXCLUDED.is_dirty
+			END,
 			last_synced_at = EXCLUDED.last_synced_at;
-	`, profileID, epochsCountBefore, stillDirty); err != nil {
+	`, profileID, epochsCountBefore, stillDirty, versionBefore); err != nil {
 		return fmt.Errorf("update profile_discovery_sync (%s): %w", profileID, err)
 	}
 

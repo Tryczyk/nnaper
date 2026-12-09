@@ -385,7 +385,7 @@ func pickBestRoadRef(counts map[string]int, totalSegments int) string {
 		if isMajorHighwayEdge("", tok) {
 			score += 1_000_000
 		}
-		if score > bestDomScore || (score == bestDomScore && (roadRefPriority(tok) < roadRefPriority(bestDomestic) || tok < bestDomestic)) {
+		if score > bestDomScore || (score == bestDomScore && (roadRefPriority(tok) < roadRefPriority(bestDomestic) || (roadRefPriority(tok) == roadRefPriority(bestDomestic) && tok < bestDomestic))) {
 			bestDomestic = tok
 			bestDomScore = score
 		}
@@ -613,11 +613,17 @@ func buildStreetsFromEdgesTx(ctx context.Context, tx pgx.Tx, wayERefs map[int64]
 		var id int64
 		if err := idRows.Scan(&k, &id); err != nil {
 			idRows.Close()
+	if err := idRows.Err(); err != nil {
+		return fmt.Errorf("błąd iteracji street_id: %w", err)
+	}
 			return err
 		}
 		keyToID[k] = id
 	}
 	idRows.Close()
+	if err := idRows.Err(); err != nil {
+		return fmt.Errorf("błąd iteracji street_id: %w", err)
+	}
 
 	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE tmp_edge_street (edge_id BIGINT, street_id BIGINT) ON COMMIT DROP;`); err != nil {
 		return err

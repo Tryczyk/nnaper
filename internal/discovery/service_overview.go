@@ -55,7 +55,7 @@ func (s *Service) indexingOverviewResponse(profileLabel string) *OverviewRespons
 		fileName = filepath.Base(s.pbfPath)
 	}
 	if strings.TrimSpace(fileName) == "" {
-		fileName = "pomorskie.osm.pbf"
+		fileName = "unknown"
 	}
 	levels := AllLevels()
 	outLevels := make([]LevelOverview, len(levels))
@@ -84,7 +84,7 @@ func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileL
 		fileName = filepath.Base(s.pbfPath)
 	}
 	if strings.TrimSpace(fileName) == "" {
-		fileName = "pomorskie.osm.pbf"
+		fileName = "unknown"
 	}
 
 	var adminUnitsCnt, streetsCnt, edgesCnt int64
@@ -126,6 +126,9 @@ func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileL
 		var fullData bool
 		if err := rows.Scan(&order, &totalUnits, &totalLen, &fullData); err != nil {
 			rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 			return nil, err
 		}
 		if lo, ok := overviewMap[order]; ok {
@@ -136,6 +139,9 @@ func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileL
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 
 	arg := scopeArg(userID, profileID)
 	covSQL := fmt.Sprintf(`
@@ -168,6 +174,9 @@ func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileL
 		var covered float64
 		if err := covRows.Scan(&order, &visited, &covered); err != nil {
 			covRows.Close()
+	if err := covRows.Err(); err != nil {
+		return nil, err
+	}
 			return nil, err
 		}
 		if lo, ok := overviewMap[order]; ok {
@@ -177,6 +186,9 @@ func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileL
 		}
 	}
 	covRows.Close()
+	if err := covRows.Err(); err != nil {
+		return nil, err
+	}
 
 	var stTotalUnits, stVisited int64
 	var stTotalLen, stCovered float64

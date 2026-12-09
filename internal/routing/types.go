@@ -1,0 +1,157 @@
+package routing
+
+import (
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
+	"nnaper/internal/cache"
+)
+
+type Service struct {
+	pool           *pgxpool.Pool
+	osrmURL        string
+	httpClient     *http.Client
+	mu             sync.RWMutex
+	cachedEdges    []GraphEdge
+	cachedAt       time.Time
+	traversedCache *cache.LRU[map[int64]bool]
+	sfGroup        singleflight.Group
+}
+
+func NewService(pool *pgxpool.Pool, osrmURL string) *Service {
+	return &Service{
+		pool:    pool,
+		osrmURL: strings.TrimRight(osrmURL, "/"),
+		httpClient: &http.Client{
+			Timeout: 5 * time.Second,
+		},
+		traversedCache: cache.NewLRU[map[int64]bool](128, 32*1024*1024, 2*time.Minute, func(m map[int64]bool) int64 {
+			return int64(len(m))*24 + 64
+		}),
+	}
+}
+
+// InvalidateGraphCache clears cached road edges (e.g., after OSM PBF re-indexing).
+func (s *Service) InvalidateGraphCache() {
+	s.mu.Lock()
+	s.cachedEdges = nil
+	s.cachedAt = time.Time{}
+	s.mu.Unlock()
+}
+
+// InvalidateUserTraversed clears cached traversed-grid entries for a given user.
+func (s *Service) InvalidateUserTraversed(userID string) {
+	if userID == "" {
+		s.traversedCache.Clear()
+		return
+	}
+	s.traversedCache.InvalidatePrefix(userID + "|")
+}
+
+type AvoidPoint struct {
+	Lon     float64 `json:"lon"`
+	Lat     float64 `json:"lat"`
+	RadiusM float64 `json:"radius_m"`
+}
+
+type RoutePreferences struct {
+	AversionSpeedBumps     float64 `json:"aversion_speed_bumps"`
+	AversionIntersections  float64 `json:"aversion_intersections"`
+	AversionCrossings      float64 `json:"aversion_crossings"`
+	AversionRoundabouts    float64 `json:"aversion_roundabouts"`
+	AversionTrafficSignals float64 `json:"aversion_traffic_signals"`
+	AversionHighways       float64 `json:"aversion_highways"`
+	AversionTraversed      float64 `json:"aversion_traversed"`
+	AversionBelowSpeed     float64 `json:"aversion_below_speed"`
+	AvoidBelowSpeedKMH     float64 `json:"avoid_below_speed_kmh"`
+	AvoidBelowSpeed        bool    `json:"avoid_below_speed"`
+	AversionAboveSpeed     float64 `json:"aversion_above_speed"`
+	AvoidAboveSpeedKMH     float64 `json:"avoid_above_speed_kmh"`
+	AvoidAboveSpeed        bool    `json:"avoid_above_speed"`
+	AvoidTraversed         bool    `json:"avoid_traversed"`
+	AvoidHighways          bool    `json:"avoid_highways"`
+	AutoExploratory        bool    `json:"auto_exploratory"`
+}
+
+type RoutePlanRequest struct {
+	Points        [][2]float64     `json:"points"` // [lon, lat]
+	AvoidPoints   []AvoidPoint     `json:"avoid_points"`
+	AvoidMode     string           `json:"avoid_mode"` // "high_cost" | "exclude"
+	Preferences   RoutePreferences `json:"preferences"`
+	AutoGenerate  bool             `json:"auto_generate"`
+	TargetKM      float64          `json:"target_km"`
+	TargetMinutes float64          `json:"target_minutes"`
+	ReturnToStart bool             `json:"return_to_start"`
+	ProfileID     string           `json:"profile_id"`
+}
+
+type RouteObstacleSummary struct {
+	SpeedBumps      int     `json:"speed_bumps"`
+	Crossings       int     `json:"crossings"`
+	TrafficSignals  int     `json:"traffic_signals"`
+	Roundabouts     int     `json:"roundabouts"`
+	Intersections   int     `json:"intersections"`
+	TraversedEdges  int     `json:"traversed_edges"`
+	NewRoadsPercent float64 `json:"new_roads_percent"`
+}
+
+type RoutePlanResponse struct {
+	Status       string               `json:"status"`
+	DistanceM    float64              `json:"distance_m"`
+	DurationS    float64              `json:"duration_s"`
+	Coordinates  [][2]float64         `json:"coordinates"`
+	Waypoints    [][2]float64         `json:"waypoints"`
+	Legs         []RouteLegSummary    `json:"legs"`
+	Obstacles    RouteObstacleSummary `json:"obstacles"`
+	AvoidedCount int                  `json:"avoided_count"`
+}
+
+type RouteLegSummary struct {
+	DistanceM   float64      `json:"distance_m"`
+	DurationS   float64      `json:"duration_s"`
+	Coordinates [][2]float64 `json:"coordinates"`
+}
+
+type GraphEdge struct {
+	EdgeID             int64
+	SourceNode         int64
+	TargetNode         int64
+	Oneway             int16
+	Highway            string
+	Name               string
+	LengthM            float64
+	SpeedKMH           float64
+	DurationS          float64
+	IsRoundabout       bool
+	SpeedBumps         int
+	Crossings          int
+	TrafficSignals     int
+	IsIntersection     bool
+	Traversed          bool
+	InitiallyTraversed bool
+	UsedCount          int
+	Coords             [][2]float64 // [lon, lat]
+}
+
+type adjEdge struct {
+	toNode  int64
+	edgeIdx int
+	reverse bool
+}
+
+type prevStep struct {
+	fromNode int64
+	edgeIdx  int
+	reverse  bool
+}
+
+type Graph struct {
+	NodeCoords  map[int64][2]float64 // nodeID -> [lon, lat]
+	Edges       []GraphEdge
+	Adj         map[int64][]adjEdge
+	spatialGrid map[int64][]int64
+}

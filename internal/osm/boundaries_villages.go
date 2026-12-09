@@ -69,20 +69,34 @@ func synthesizeMissingLocalitiesTx(ctx context.Context, tx pgx.Tx, placeWikidata
 			}
 		}
 		eRows.Close()
+		if err := eRows.Err(); err != nil {
+			return fmt.Errorf("odczyt istniejących miejscowości w gminie %d: %w", cm.UnitID, err)
+		}
+
+		// Wyznaczamy niepokryty obszar gminy (ST_Difference) jeden raz zamiast 2-3x
+		var remEWKB []byte
+		if err := tx.QueryRow(ctx, `
+			SELECT ST_AsEWKB(COALESCE(
+				ST_Multi(ST_CollectionExtract(ST_MakeValid(
+					ST_Difference(c.geom, (
+						SELECT ST_Union(l.geom) FROM osm_admin_units l
+						WHERE l.parent_id = c.unit_id AND l.level_order = 7 AND l.geom IS NOT NULL
+					))
+				), 3)),
+				c.geom
+			))
+			FROM osm_admin_units c
+			WHERE c.unit_id = $1
+		`, cm.UnitID).Scan(&remEWKB); err != nil {
+			return fmt.Errorf("wyznaczanie obszaru niepokrytego gminy %d: %w", cm.UnitID, err)
+		}
+		if len(remEWKB) == 0 {
+			continue
+		}
 
 		vRows, err := tx.Query(ctx, `
 			WITH comm AS (
-				SELECT COALESCE(
-					ST_Multi(ST_CollectionExtract(ST_MakeValid(
-						ST_Difference(c.geom, (
-							SELECT ST_Union(l.geom) FROM osm_admin_units l
-							WHERE l.parent_id = c.unit_id AND l.level_order = 7 AND l.geom IS NOT NULL
-						))
-					), 3)),
-					c.geom
-				) AS rem_geom
-				FROM osm_admin_units c
-				WHERE c.unit_id = $1
+				SELECT ST_GeomFromEWKB($1) AS rem_geom
 			)
 			SELECT DISTINCT ON (lower(TRIM(a.name))) a.osm_id, TRIM(a.name)
 			FROM osm_addresses a, comm c
@@ -90,7 +104,7 @@ func synthesizeMissingLocalitiesTx(ctx context.Context, tx pgx.Tx, placeWikidata
 			  AND a.place_type IN ('city', 'town', 'village')
 			  AND NULLIF(TRIM(a.name), '') IS NOT NULL
 			  AND c.rem_geom && a.geom AND ST_Covers(c.rem_geom, a.geom)
-			ORDER BY lower(TRIM(a.name)), a.importance DESC, a.osm_id;`, cm.UnitID)
+			ORDER BY lower(TRIM(a.name)), a.importance DESC, a.osm_id;`, remEWKB)
 		if err != nil {
 			return fmt.Errorf("odczyt wsi w gminie %d: %w", cm.UnitID, err)
 		}
@@ -138,17 +152,7 @@ func synthesizeMissingLocalitiesTx(ctx context.Context, tx pgx.Tx, placeWikidata
 			v := villages[0]
 			tag, err := tx.Exec(ctx, `
 				WITH rem AS (
-					SELECT COALESCE(
-						ST_Multi(ST_CollectionExtract(ST_MakeValid(
-							ST_Difference(c.geom, (
-								SELECT ST_Union(l.geom) FROM osm_admin_units l
-								WHERE l.parent_id = c.unit_id AND l.level_order = 7 AND l.geom IS NOT NULL
-							))
-						), 3)),
-						c.geom
-					) AS g
-					FROM osm_admin_units c
-					WHERE c.unit_id = $1
+					SELECT ST_GeomFromEWKB($12) AS g
 				)
 				INSERT INTO osm_admin_units (
 					unit_key, osm_id, osm_type, level, level_order, admin_level, name, name_normalized,
@@ -165,7 +169,7 @@ func synthesizeMissingLocalitiesTx(ctx context.Context, tx pgx.Tx, placeWikidata
 				WHERE g IS NOT NULL AND NOT ST_IsEmpty(g) AND ST_Area(g) > 0
 				ON CONFLICT (unit_key) DO NOTHING;`,
 				cm.UnitID, fmt.Sprintf("place:%d:%d", cm.UnitID, v.OSMID), v.OSMID, v.Name, v.NameNormalized,
-				cm.WorldID, cm.ContinentID, cm.CountryID, cm.VoivodeshipID, cm.CountyID, v.Wikidata)
+				cm.WorldID, cm.ContinentID, cm.CountryID, cm.VoivodeshipID, cm.CountyID, v.Wikidata, remEWKB)
 			if err != nil {
 				return fmt.Errorf("synteza pojedynczej wsi w gminie %d: %w", cm.UnitID, err)
 			}
@@ -188,17 +192,7 @@ func synthesizeMissingLocalitiesTx(ctx context.Context, tx pgx.Tx, placeWikidata
 
 		tag, err := tx.Exec(ctx, `
 			WITH rem AS (
-				SELECT COALESCE(
-					ST_Multi(ST_CollectionExtract(ST_MakeValid(
-						ST_Difference(c.geom, (
-							SELECT ST_Union(l.geom) FROM osm_admin_units l
-							WHERE l.parent_id = c.unit_id AND l.level_order = 7 AND l.geom IS NOT NULL
-						))
-					), 3)),
-					c.geom
-				) AS g
-				FROM osm_admin_units c
-				WHERE c.unit_id = $1
+				SELECT ST_GeomFromEWKB($12) AS g
 			),
 			vlist AS (
 				SELECT u.osm_id, u.name, u.name_norm, u.wikidata, u.unit_key, a.geom
@@ -207,20 +201,22 @@ func synthesizeMissingLocalitiesTx(ctx context.Context, tx pgx.Tx, placeWikidata
 				JOIN osm_addresses a ON a.osm_id = u.osm_id AND a.place_type IN ('city', 'town', 'village')
 			),
 			raw_seeds AS (
-				SELECT v.osm_id, v.name, v.name_norm, v.wikidata, v.unit_key, v.geom
+				SELECT v.osm_id, v.name, v.name_norm, v.wikidata, v.unit_key, v.geom, 0 AS prio, v.osm_id AS sort_id
 				FROM vlist v
 				UNION ALL
 				SELECT DISTINCT ON (v.osm_id, ST_SnapToGrid(h.geom, 0.0015))
-					v.osm_id, v.name, v.name_norm, v.wikidata, v.unit_key, h.geom
+					v.osm_id, v.name, v.name_norm, v.wikidata, v.unit_key, h.geom, 1 AS prio, h.osm_id AS sort_id
 				FROM osm_addresses h
 				JOIN vlist v ON lower(TRIM(h.city)) = lower(v.name)
 				CROSS JOIN rem
 				WHERE h.place_type = 'house' AND rem.g && h.geom AND ST_Covers(rem.g, h.geom)
+				ORDER BY v.osm_id, ST_SnapToGrid(h.geom, 0.0015), h.osm_id
 			),
 			seeds AS (
 				SELECT DISTINCT ON (ST_X(geom), ST_Y(geom))
 					osm_id, name, name_norm, wikidata, unit_key, geom
 				FROM raw_seeds
+				ORDER BY ST_X(geom), ST_Y(geom), prio ASC, sort_id ASC
 			),
 			vor AS (
 				SELECT (ST_Dump(ST_VoronoiPolygons(ST_Collect(geom), 0.0, (SELECT g FROM rem)))).geom AS vgeom
@@ -235,6 +231,7 @@ func synthesizeMissingLocalitiesTx(ctx context.Context, tx pgx.Tx, placeWikidata
 					SELECT osm_id, name, name_norm, wikidata, unit_key
 					FROM seeds s
 					WHERE v.vgeom && s.geom AND ST_Covers(v.vgeom, s.geom)
+					ORDER BY s.osm_id ASC
 					LIMIT 1
 				) s ON TRUE
 				CROSS JOIN rem
@@ -255,7 +252,7 @@ func synthesizeMissingLocalitiesTx(ctx context.Context, tx pgx.Tx, placeWikidata
 			WHERE p.g IS NOT NULL AND NOT ST_IsEmpty(p.g) AND ST_Area(p.g) > 0
 			ON CONFLICT (unit_key) DO NOTHING;`,
 			cm.UnitID, osmIDs, names, norms, wikis, keys,
-			cm.WorldID, cm.ContinentID, cm.CountryID, cm.VoivodeshipID, cm.CountyID)
+			cm.WorldID, cm.ContinentID, cm.CountryID, cm.VoivodeshipID, cm.CountyID, remEWKB)
 		if err != nil {
 			return fmt.Errorf("synteza miejscowości (Voronoi) w gminie %d: %w", cm.UnitID, err)
 		}

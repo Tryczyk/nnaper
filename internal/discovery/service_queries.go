@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Service) queryUnitsAdmin(
@@ -92,8 +94,14 @@ func (s *Service) queryUnitsAdmin(
 		)
 	`, userEdgeCovCTE(profileID), targetCol, targetCol, targetCol, parentCond)
 
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
 	var summary UnitsSummary
-	if err := s.pool.QueryRow(ctx, baseCTE+`
+	if err := tx.QueryRow(ctx, baseCTE+`
 		SELECT
 			COUNT(*)::bigint,
 			COUNT(*) FILTER (WHERE covered_length_m > 0)::bigint,
@@ -118,16 +126,12 @@ func (s *Service) queryUnitsAdmin(
 	}
 	whereFiltered := strings.Join(filterConds, " AND ")
 
-	var totalFiltered int64
-	if err := s.pool.QueryRow(ctx, baseCTE+fmt.Sprintf(`SELECT COUNT(*)::bigint FROM scoped WHERE %s;`, whereFiltered), args...).Scan(&totalFiltered); err != nil {
-		return nil, err
-	}
-
 	limitArg := nextArg
 	offsetArg := nextArg + 1
-	args = append(args, limit, offset)
+	pageArgs := append(append([]any{}, args...), limit, offset)
 	pageSQL := baseCTE + fmt.Sprintf(`
 		SELECT
+			COUNT(*) OVER()::bigint AS total_filtered,
 			unit_id, level, name, parent_id, parent_name,
 			world_id, continent_id, country_id, voivodeship_id, county_id, commune_id, locality_id,
 			total_length_m, covered_length_m, total_streets_count, visited_streets_count,
@@ -139,12 +143,12 @@ func (s *Service) queryUnitsAdmin(
 		LIMIT $%d OFFSET $%d;
 	`, whereFiltered, orderByUnitsSQL(sortMode, "unit_id"), limitArg, offsetArg)
 
-	rows, err := s.pool.Query(ctx, pageSQL, args...)
+	rows, err := tx.Query(ctx, pageSQL, pageArgs...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
+	var totalFiltered int64
 	items := make([]DiscoveryItem, 0)
 	chains := make([]ancestorChain, 0)
 	neededIDs := make(map[int64]struct{})
@@ -154,12 +158,14 @@ func (s *Service) queryUnitsAdmin(
 		var ac ancestorChain
 		var cLon, cLat, minLon, minLat, maxLon, maxLat *float64
 		if err := rows.Scan(
+			&totalFiltered,
 			&uID, &it.Level, &it.Name, &it.ParentID, &it.ParentName,
 			&ac.WorldID, &ac.ContinentID, &ac.CountryID, &ac.VoivodeshipID, &ac.CountyID, &ac.CommuneID, &ac.LocalityID,
 			&it.TotalLengthM, &it.CoveredLengthM, &it.TotalStreetsCount, &it.VisitedStreetsCount,
 			&it.ChildUnitsCount, &it.VisitedChildUnitsCount, &it.IsSynthetic, &it.HasFullOSMData, &it.Wikidata,
 			&cLon, &cLat, &minLon, &minLat, &maxLon, &maxLat,
 		); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		it.ID = uID
@@ -172,13 +178,21 @@ func (s *Service) queryUnitsAdmin(
 			neededIDs[id] = struct{}{}
 		}
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	if err := s.populateBreadcrumbsText(ctx, items, chains, neededIDs); err != nil {
+	if len(items) == 0 && offset > 0 {
+		if err := tx.QueryRow(ctx, baseCTE+fmt.Sprintf(`SELECT COUNT(*)::bigint FROM scoped WHERE %s;`, whereFiltered), args...).Scan(&totalFiltered); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := s.populateBreadcrumbsText(ctx, tx, items, chains, neededIDs); err != nil {
 		return nil, err
 	}
+	_ = tx.Commit(ctx)
 
 	return &UnitsResponse{
 		Summary: summary,

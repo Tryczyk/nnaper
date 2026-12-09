@@ -3,6 +3,7 @@ package parser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// DBClient zarządza połączeniem z PostgreSQL i szybkim zapisem danych
+// DBClient manages PostgreSQL bulk inserts for parsed telemetry batches.
 type DBClient struct {
 	pool    *pgxpool.Pool
 	ownPool bool
@@ -36,10 +37,9 @@ func NewDBClient(dbURL string) (*DBClient, error) {
 	}
 
 	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("błąd ping PostgreSQL: %w", err)
 	}
-
-	_, _ = pool.Exec(ctx, "SET synchronous_commit = 'OFF'; SET work_mem = '64MB';")
 
 	return &DBClient{pool: pool, ownPool: true}, nil
 }
@@ -49,39 +49,12 @@ func NewDBClientFromPool(pool *pgxpool.Pool) *DBClient {
 }
 
 func (db *DBClient) Close() {
-	if db.ownPool && db.pool != nil {
+	if db != nil && db.ownPool && db.pool != nil {
 		db.pool.Close()
 	}
 }
 
-// EnsureSchema tworzy brakujące indeksy i tabele
-func (db *DBClient) EnsureSchema(ctx context.Context) error {
-	queries := []string{
-		"CREATE EXTENSION IF NOT EXISTS pgcrypto;",
-		"CREATE EXTENSION IF NOT EXISTS postgis;",
-		"ALTER TABLE epochs ADD COLUMN IF NOT EXISTS geom_snapped GEOMETRY(Point, 4326);",
-		"ALTER TABLE epochs ADD COLUMN IF NOT EXISTS geom_line GEOMETRY(LineString, 4326);",
-		"ALTER TABLE epochs ADD COLUMN IF NOT EXISTS altitude_m NUMERIC(7, 2);",
-		"ALTER TABLE epochs ADD COLUMN IF NOT EXISTS hdop NUMERIC(5, 2);",
-		"ALTER TABLE epochs ADD COLUMN IF NOT EXISTS num_satellites SMALLINT;",
-		"ALTER TABLE epochs ADD COLUMN IF NOT EXISTS fix_quality SMALLINT;",
-		"ALTER TABLE epochs ADD COLUMN IF NOT EXISTS satellites JSONB;",
-		"CREATE INDEX IF NOT EXISTS idx_epochs_timestamp ON epochs (timestamp ASC);",
-		"CREATE INDEX IF NOT EXISTS idx_epochs_profile_id ON epochs (profile_id);",
-		"CREATE INDEX IF NOT EXISTS idx_epochs_profile_ts ON epochs (profile_id, timestamp DESC NULLS LAST);",
-		"CREATE INDEX IF NOT EXISTS idx_epochs_geom ON epochs USING GIST (geom);",
-		"CREATE INDEX IF NOT EXISTS idx_epochs_geom_snapped ON epochs USING GIST (geom_snapped);",
-		"CREATE INDEX IF NOT EXISTS idx_epochs_geom_active ON epochs USING GIST (COALESCE(geom_snapped, geom));",
-		"CREATE INDEX IF NOT EXISTS idx_epochs_geom_line ON epochs USING GIST (geom_line);",
-	}
-
-	for _, q := range queries {
-		_, _ = db.pool.Exec(ctx, q)
-	}
-	return nil
-}
-
-// GetLastPoint pobiera ostatni punkt profilu do wyliczania prędkości
+// GetLastPoint returns the most recent point of a profile (if any).
 func (db *DBClient) GetLastPoint(ctx context.Context, profileID string) (*time.Time, float64, float64, error) {
 	row := db.pool.QueryRow(ctx, `
 		SELECT timestamp, ST_Y(geom), ST_X(geom)
@@ -93,21 +66,19 @@ func (db *DBClient) GetLastPoint(ctx context.Context, profileID string) (*time.T
 
 	var ts *time.Time
 	var lat, lon *float64
-	err := row.Scan(&ts, &lat, &lon)
-	if err != nil {
-		if err == pgx.ErrNoRows {
+	if err := row.Scan(&ts, &lat, &lon); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, 0, 0, nil
 		}
 		return nil, 0, 0, err
 	}
-
 	if lat == nil || lon == nil {
 		return ts, 0, 0, nil
 	}
 	return ts, *lat, *lon, nil
 }
 
-// SaveBatch zapisuje partię epok oraz powiązanych satelitów do bazy
+// SaveBatch persists a batch of epochs (both timestamped and timestamp-less) atomically inside a transaction.
 func (db *DBClient) SaveBatch(ctx context.Context, epochs []*Epoch) error {
 	if len(epochs) == 0 {
 		return nil
@@ -119,7 +90,9 @@ func (db *DBClient) SaveBatch(ctx context.Context, epochs []*Epoch) error {
 	}
 	defer tx.Rollback(ctx)
 
-	_, _ = tx.Exec(ctx, "SET LOCAL synchronous_commit = 'OFF';")
+	if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit = 'OFF';"); err != nil {
+		return fmt.Errorf("błąd ustawienia synchronous_commit: %w", err)
+	}
 
 	_, err = tx.Exec(ctx, `
 		CREATE TEMP TABLE staging_epochs (
@@ -144,28 +117,30 @@ func (db *DBClient) SaveBatch(ctx context.Context, epochs []*Epoch) error {
 		return fmt.Errorf("błąd create temp staging_epochs: %w", err)
 	}
 
-	rows := make([][]interface{}, len(epochs))
-
-	for i, ep := range epochs {
+	rows := make([][]any, 0, len(epochs))
+	for _, ep := range epochs {
+		if ep == nil || !IsValidLatLon(ep.Lat, ep.Lon) {
+			continue
+		}
 		if len(ep.ID) != 36 {
 			ep.ID = NewUUID()
 		}
-		var snappedGeom interface{} = nil
+		var snappedGeom any
 		if ep.GeomSnapped != "" {
 			snappedGeom = ep.GeomSnapped
 		}
-		var lineGeom interface{} = nil
+		var lineGeom any
 		if ep.GeomLine != "" {
 			lineGeom = ep.GeomLine
 		}
-		var satJSON interface{} = nil
+		var satJSON any
 		if len(ep.Satellites) > 0 {
 			if b, err := json.Marshal(ep.Satellites); err == nil {
 				satJSON = string(b)
 			}
 		}
 
-		rows[i] = []interface{}{
+		rows = append(rows, []any{
 			ep.ID,
 			ep.ProfileID,
 			ep.Timestamp,
@@ -181,23 +156,30 @@ func (db *DBClient) SaveBatch(ctx context.Context, epochs []*Epoch) error {
 			snappedGeom,
 			lineGeom,
 			satJSON,
-		}
+		})
+	}
+	if len(rows) == 0 {
+		return tx.Commit(ctx)
 	}
 
 	copyCols := []string{
-		"epoch_id", "profile_id", "timestamp", "geom", "speed_kmh", "altitude_m", "hdop", "num_satellites", "fix_quality", "g_x", "g_y", "g_z", "geom_snapped", "geom_line", "satellites",
+		"epoch_id", "profile_id", "timestamp", "geom", "speed_kmh", "altitude_m",
+		"hdop", "num_satellites", "fix_quality", "g_x", "g_y", "g_z",
+		"geom_snapped", "geom_line", "satellites",
 	}
-	_, err = tx.CopyFrom(
-		ctx,
-		pgx.Identifier{"staging_epochs"},
-		copyCols,
-		pgx.CopyFromRows(rows),
-	)
-	if err != nil {
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"staging_epochs"}, copyCols, pgx.CopyFromRows(rows)); err != nil {
 		return fmt.Errorf("błąd CopyFrom staging_epochs: %w", err)
 	}
 
+	// Deterministic update of existing timestamped epochs using deduplicated staging rows.
 	_, err = tx.Exec(ctx, `
+		WITH dedup AS (
+			SELECT DISTINCT ON (s.profile_id, s.timestamp)
+				s.*
+			FROM staging_epochs s
+			WHERE s.timestamp IS NOT NULL
+			ORDER BY s.profile_id, s.timestamp, (s.geom_snapped IS NOT NULL AND s.geom_snapped != '') DESC, s.epoch_id
+		)
 		UPDATE epochs e
 		SET
 			geom_snapped = COALESCE(
@@ -213,16 +195,24 @@ func (db *DBClient) SaveBatch(ctx context.Context, epochs []*Epoch) error {
 			num_satellites = COALESCE(s.num_satellites, e.num_satellites),
 			fix_quality = COALESCE(s.fix_quality, e.fix_quality),
 			satellites = COALESCE(s.satellites, e.satellites)
-		FROM staging_epochs s
-		WHERE s.timestamp IS NOT NULL
-		  AND e.profile_id = s.profile_id
+		FROM dedup s
+		WHERE e.profile_id = s.profile_id
 		  AND e.timestamp = s.timestamp
-		  AND ((s.geom_snapped IS NOT NULL AND s.geom_snapped != '') OR (s.geom_line IS NOT NULL AND s.geom_line != '') OR s.altitude_m IS NOT NULL OR s.satellites IS NOT NULL);
+		  AND (
+			(s.geom_snapped IS NOT NULL AND s.geom_snapped != '') OR
+			(s.geom_line IS NOT NULL AND s.geom_line != '') OR
+			s.altitude_m IS NOT NULL OR
+			s.hdop IS NOT NULL OR
+			s.num_satellites IS NOT NULL OR
+			s.fix_quality IS NOT NULL OR
+			s.satellites IS NOT NULL
+		  );
 	`)
 	if err != nil {
 		return fmt.Errorf("błąd UPDATE epochs z staging_epochs: %w", err)
 	}
 
+	// 1. Insert new timestamped epochs (deduplicated by profile_id + timestamp).
 	_, err = tx.Exec(ctx, `
 		INSERT INTO epochs (
 			epoch_id, profile_id, timestamp, geom, speed_kmh, altitude_m, hdop, num_satellites, fix_quality, g_x, g_y, g_z, geom_snapped, geom_line, satellites
@@ -253,9 +243,37 @@ func (db *DBClient) SaveBatch(ctx context.Context, epochs []*Epoch) error {
 		ON CONFLICT (epoch_id) DO NOTHING;
 	`)
 	if err != nil {
-		return fmt.Errorf("błąd INSERT INTO epochs: %w", err)
+		return fmt.Errorf("błąd INSERT INTO epochs (timestamped): %w", err)
+	}
+
+	// 2. Insert timestamp-less epochs (CSV / GPX / GGA-only NMEA) instead of silently dropping them!
+	_, err = tx.Exec(ctx, `
+		INSERT INTO epochs (
+			epoch_id, profile_id, timestamp, geom, speed_kmh, altitude_m, hdop, num_satellites, fix_quality, g_x, g_y, g_z, geom_snapped, geom_line, satellites
+		)
+		SELECT
+			s.epoch_id,
+			s.profile_id,
+			NULL,
+			ST_GeomFromEWKT(s.geom),
+			s.speed_kmh,
+			s.altitude_m,
+			s.hdop,
+			s.num_satellites,
+			s.fix_quality,
+			s.g_x,
+			s.g_y,
+			s.g_z,
+			CASE WHEN s.geom_snapped IS NOT NULL AND s.geom_snapped != '' THEN ST_GeomFromEWKT(s.geom_snapped) ELSE NULL END,
+			CASE WHEN s.geom_line IS NOT NULL AND s.geom_line != '' THEN ST_GeomFromEWKT(s.geom_line) ELSE NULL END,
+			s.satellites
+		FROM staging_epochs s
+		WHERE s.timestamp IS NULL
+		ON CONFLICT (epoch_id) DO NOTHING;
+	`)
+	if err != nil {
+		return fmt.Errorf("błąd INSERT INTO epochs (timestamp-less): %w", err)
 	}
 
 	return tx.Commit(ctx)
 }
-

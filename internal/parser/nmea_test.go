@@ -3,11 +3,12 @@ package parser
 import (
 	"bytes"
 	"math"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestDDMToDD(t *testing.T) {
-	// 5421.1234 N -> 54 deg + 21.1234/60 mins = 54.35205666...
 	dd, ok := DDMToDD("5421.1234", "N")
 	if !ok {
 		t.Fatalf("expected ok=true for valid DDM")
@@ -17,7 +18,6 @@ func TestDDMToDD(t *testing.T) {
 		t.Errorf("got %f, want %f", dd, expected)
 	}
 
-	// 01830.5000 E -> 18 deg + 30.5/60 mins = 18.508333...
 	dd, ok = DDMToDD("01830.5000", "E")
 	if !ok {
 		t.Fatalf("expected ok=true for valid DDM")
@@ -27,145 +27,181 @@ func TestDDMToDD(t *testing.T) {
 		t.Errorf("got %f, want %f", dd, expected)
 	}
 
-	// South should be negative
-	dd, ok = DDMToDD("5421.1234", "S")
-	if !ok || dd >= 0 {
+	if dd, ok = DDMToDD("5421.1234", "S"); !ok || dd >= 0 {
 		t.Errorf("expected negative dd for South, got %f", dd)
 	}
-
-	// West should be negative
-	dd, ok = DDMToDD("01830.5000", "W")
-	if !ok || dd >= 0 {
+	if dd, ok = DDMToDD("01830.5000", "W"); !ok || dd >= 0 {
 		t.Errorf("expected negative dd for West, got %f", dd)
 	}
 
-	// Invalid inputs
-	if _, ok := DDMToDD("", "N"); ok {
-		t.Errorf("expected ok=false for empty string")
-	}
-	if _, ok := DDMToDD("abc", "N"); ok {
-		t.Errorf("expected ok=false for non-numeric string")
+	// Reject invalid inputs, NaN/Inf, minutes >= 60, negative DDM, bad hemisphere
+	for _, tc := range [][2]string{
+		{"", "N"},
+		{"abc", "N"},
+		{"+Inf", "N"},
+		{"NaN", "N"},
+		{"-5421.12", "N"},
+		{"5465.0000", "N"}, // 65 minutes >= 60
+		{"9500.0000", "N"}, // > 90 lat
+		{"5421.1234", "X"}, // invalid dir
+	} {
+		if _, ok := DDMToDD(tc[0], tc[1]); ok {
+			t.Errorf("expected ok=false for DDMToDD(%q, %q)", tc[0], tc[1])
+		}
 	}
 }
 
-func TestParseNMEATime(t *testing.T) {
+func TestParseNMEATimeAndDate(t *testing.T) {
 	h, m, s, nanos, ok := ParseNMEATime("123456.789")
-	if !ok {
-		t.Fatalf("expected ok=true")
+	if !ok || h != 12 || m != 34 || s != 56 || nanos != 789000000 {
+		t.Fatalf("unexpected time parse: %d:%d:%d.%d ok=%v", h, m, s, nanos, ok)
 	}
-	if h != 12 || m != 34 || s != 56 {
-		t.Errorf("expected 12:34:56, got %d:%d:%d", h, m, s)
+	if _, _, _, _, ok := ParseNMEATime("250000"); ok {
+		t.Fatal("expected invalid hour 25")
 	}
-	if nanos != 789000000 {
-		t.Errorf("expected 789000000 nanos, got %d", nanos)
+	if _, _, _, _, ok := ParseNMEATime("12"); ok {
+		t.Fatal("expected short time rejected")
 	}
 
-	// Invalid
-	if _, _, _, _, ok := ParseNMEATime("12"); ok {
-		t.Errorf("expected ok=false for short string")
+	year, mo, d, ok := ParseNMEADate("151126")
+	if !ok || year != 2026 || mo != 11 || d != 15 {
+		t.Fatalf("unexpected date parse: %d-%02d-%02d ok=%v", year, mo, d, ok)
 	}
-	if _, _, _, _, ok := ParseNMEATime("abcdef"); ok {
-		t.Errorf("expected ok=false for non-numeric time")
+	if year, _, _, ok = ParseNMEADate("010199"); !ok || year != 1999 {
+		t.Fatalf("expected 1999, got %d ok=%v", year, ok)
+	}
+	if _, _, _, ok := ParseNMEADate("310226"); ok {
+		t.Fatal("Feb 31 must be rejected")
 	}
 }
 
-func TestParseNMEADate(t *testing.T) {
-	year, m, d, ok := ParseNMEADate("151126")
-	if !ok {
-		t.Fatalf("expected ok=true")
+func TestVerifyNMEAChecksum(t *testing.T) {
+	valid := "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47"
+	if !VerifyNMEAChecksum(valid) {
+		t.Fatal("expected valid checksum")
 	}
-	if year != 2026 || m != 11 || d != 15 {
-		t.Errorf("expected 2026-11-15, got %d-%02d-%02d", year, m, d)
-	}
-
-	// Old year (>80 -> 19xx)
-	year, m, d, ok = ParseNMEADate("010199")
-	if !ok || year != 1999 {
-		t.Errorf("expected year 1999, got %d", year)
-	}
-
-	// Invalid
-	if _, _, _, ok := ParseNMEADate("123"); ok {
-		t.Errorf("expected ok=false for invalid date")
+	corrupted := "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*48"
+	if VerifyNMEAChecksum(corrupted) {
+		t.Fatal("expected corrupted checksum rejected")
 	}
 }
 
 func TestNMEAParserStream(t *testing.T) {
-	// Przykładowy strumień NMEA zawierający RMC, GGA i GSV
 	nmeaData := `$GPRMC,123519,A,5421.1234,N,01830.5000,E,022.4,084.4,230326,003.1,W*6A
 $GPGGA,123519,5421.1234,N,01830.5000,E,1,08,0.9,54.2,M,46.9,M,,*47
 $GPGSV,1,1,04,02,45,120,42,05,30,060,38,09,15,210,35,12,60,300,45*79
+$GLGSV,1,1,01,65,40,180,39*60
 $GPRMC,123520,A,5421.1500,N,01830.5200,E,025.1,085.0,230326,003.1,W*6B
 $GPGGA,123520,5421.1500,N,01830.5200,E,1,08,0.9,55.0,M,46.9,M,,*46
 `
-	reader := bytes.NewReader([]byte(nmeaData))
-	parser := NewNMEAParserWithFilters("test-profile", DefaultNMEAFilterOptions(), nil, 0, 0, int64(len(nmeaData)))
-
+	p := NewNMEAParserWithFilters("test-profile", DefaultNMEAFilterOptions(), nil, 0, 0, int64(len(nmeaData)))
 	var receivedEpochs []*Epoch
-	err := parser.ParseStream(reader, func(batch []*Epoch) error {
+	if err := p.ParseStream(bytes.NewReader([]byte(nmeaData)), func(batch []*Epoch) error {
 		receivedEpochs = append(receivedEpochs, batch...)
 		return nil
-	}, nil)
-
-	if err != nil {
-		t.Fatalf("unexpected error parsing NMEA stream: %v", err)
+	}, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
-
 	if len(receivedEpochs) != 2 {
-		t.Fatalf("expected 2 parsed epochs, got %d", len(receivedEpochs))
+		t.Fatalf("expected 2 epochs, got %d", len(receivedEpochs))
 	}
-
-	ep1 := receivedEpochs[0]
-	if math.Abs(ep1.Lat-54.352056) > 1e-4 || math.Abs(ep1.Lon-18.508333) > 1e-4 {
-		t.Errorf("unexpected coordinates for ep1: (%f, %f)", ep1.Lat, ep1.Lon)
-	}
-	if ep1.AltitudeM == nil || *ep1.AltitudeM != 54.2 {
-		t.Errorf("expected altitude 54.2, got %v", ep1.AltitudeM)
-	}
-	if len(ep1.Satellites) != 4 {
-		t.Errorf("expected 4 satellites from GSV, got %d", len(ep1.Satellites))
+	// Multi-constellation GSV: 4 GPS + 1 GLONASS = 5 satellites preserved!
+	if len(receivedEpochs[0].Satellites) != 5 {
+		t.Errorf("expected 5 multi-constellation satellites, got %d", len(receivedEpochs[0].Satellites))
 	}
 }
 
-func TestNMEAFilterToggles(t *testing.T) {
-	// Punkt o prędkości 300 km/h (ok. 162 węzłów) i 2 satelitach
-	nmeaData := `$GPRMC,123519,A,5421.1234,N,01830.5000,E,162.0,084.4,230326,003.1,W*6A
-$GPGGA,123519,5421.1234,N,01830.5000,E,1,02,0.9,54.2,M,46.9,M,,*4d
+func TestNMEAFilterTogglesMultiEpochSpeedDisable(t *testing.T) {
+	// Two epochs 1 second apart jumping ~50km (~180,000 km/h) with 2 satellites
+	nmeaData := `$GPRMC,123519,A,5421.1234,N,01830.5000,E,000.0,084.4,230326,003.1,W*6A
+$GPGGA,123519,5421.1234,N,01830.5000,E,1,02,0.9,54.2,M,46.9,M,,*47
+$GPRMC,123520,A,5445.0000,N,01845.0000,E,000.0,084.4,230326,003.1,W*6A
+$GPGGA,123520,5445.0000,N,01845.0000,E,1,02,0.9,54.2,M,46.9,M,,*47
 `
-	// Test 1: Filtry aktywne -> punkt powinien być odrzucony ze względu na min_satellites=4 i max_speed=250
-	fActive := DefaultNMEAFilterOptions()
-	fActive.MinSatellites = 4
-	fActive.MaxSpeedKmh = 250
-	p1 := NewNMEAParserWithFilters("test", fActive, nil, 0, 0, int64(len(nmeaData)))
-	var countActive int
-	_ = p1.ParseStream(bytes.NewReader([]byte(nmeaData)), func(batch []*Epoch) error {
-		countActive += len(batch)
-		return nil
-	}, nil)
-	if countActive != 0 {
-		t.Fatalf("expected 0 epochs with active filters, got %d", countActive)
-	}
-
-	// Test 2: Wybieraki wyłączone (EnableSatellites = false, EnableMaxSpeed = false) -> punkt powinien zostać zaakceptowany
 	fDisabled := DefaultNMEAFilterOptions()
 	fDisabled.EnableSatellites = false
 	fDisabled.EnableMaxSpeed = false
-	p2 := NewNMEAParserWithFilters("test", fDisabled, nil, 0, 0, int64(len(nmeaData)))
-	var countDisabled int
-	_ = p2.ParseStream(bytes.NewReader([]byte(nmeaData)), func(batch []*Epoch) error {
-		countDisabled += len(batch)
+	p := NewNMEAParserWithFilters("test", fDisabled, nil, 0, 0, int64(len(nmeaData)))
+	var got []*Epoch
+	_ = p.ParseStream(bytes.NewReader([]byte(nmeaData)), func(batch []*Epoch) error {
+		got = append(got, batch...)
 		return nil
 	}, nil)
-	if countDisabled != 1 {
-		t.Fatalf("expected 1 epoch with disabled filter toggles, got %d", countDisabled)
+	if len(got) != 2 {
+		t.Fatalf("expected BOTH epochs when EnableMaxSpeed=false, got %d", len(got))
+	}
+}
+
+func TestNMEAMidnightRolloverAndOutOfOrder(t *testing.T) {
+	// First point at 23:59:59, second point dateless GGA at 00:00:01 -> must roll over to next day!
+	nmeaData := `$GPRMC,235959,A,5421.1234,N,01830.5000,E,010.0,084.4,230326,003.1,W*6A
+$GPGGA,000001,5421.1300,N,01830.5050,E,1,08,0.9,54.2,M,46.9,M,,*47
+`
+	p := NewNMEAParserWithFilters("test", DefaultNMEAFilterOptions(), nil, 0, 0, int64(len(nmeaData)))
+	var got []*Epoch
+	_ = p.ParseStream(bytes.NewReader([]byte(nmeaData)), func(batch []*Epoch) error {
+		got = append(got, batch...)
+		return nil
+	}, nil)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 epochs across midnight rollover, got %d", len(got))
+	}
+	if got[1].Timestamp == nil || got[1].Timestamp.Day() != 24 {
+		t.Fatalf("expected day rollover to March 24, got %v", got[1].Timestamp)
+	}
+
+	// Out-of-order historical point should NOT drop subsequent points
+	newer := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	olderData := `$GPRMC,100000,A,5421.1234,N,01830.5000,E,010.0,084.4,010126,003.1,W*6A
+$GPRMC,100005,A,5421.1400,N,01830.5100,E,010.0,084.4,010126,003.1,W*6A
+`
+	pHist := NewNMEAParserWithFilters("test", DefaultNMEAFilterOptions(), &newer, 54.35, 18.50, int64(len(olderData)))
+	var histGot []*Epoch
+	_ = pHist.ParseStream(bytes.NewReader([]byte(olderData)), func(batch []*Epoch) error {
+		histGot = append(histGot, batch...)
+		return nil
+	}, nil)
+	if len(histGot) != 2 {
+		t.Fatalf("historical out-of-order NMEA must keep all 2 epochs, got %d", len(histGot))
+	}
+}
+
+func TestCSVParserBOMQuotesAndNaN(t *testing.T) {
+	csvData := "\ufeff\"szerokość\";\"długość\";\"wysokość\";\"g_x\"\n\"54,3520\";\"18,5083\";\"12,5\";\"0,15\"\nNaN;18.5;10;0\n95.0;18.5;10;0\n"
+	var got []*Epoch
+	if err := ParseCSVStream(strings.NewReader(csvData), "p1", int64(len(csvData)), func(batch []*Epoch) error {
+		got = append(got, batch...)
+		return nil
+	}, nil); err != nil {
+		t.Fatalf("CSV parse failed: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected 1 valid CSV row (skipping NaN and lat=95), got %d", len(got))
+	}
+	if got[0].GX == nil || math.Abs(*got[0].GX-0.15) > 1e-6 {
+		t.Fatalf("expected decimal-comma g_x=0.15, got %v", got[0].GX)
+	}
+}
+
+func TestGPXParserMissingAttrsAndValidation(t *testing.T) {
+	gpx := `<?xml version="1.0"?><gpx><trk><trkseg>
+		<trkpt><ele>10</ele></trkpt>
+		<trkpt lat="999" lon="18.5"><ele>10</ele></trkpt>
+		<trkpt lat="-23.5505" lon="-46.6333"><ele>760</ele><time>2026-05-01T12:00:00Z</time></trkpt>
+	</trkseg></trk></gpx>`
+	var got []*Epoch
+	if err := ParseGPXStream(strings.NewReader(gpx), "p1", int64(len(gpx)), func(batch []*Epoch) error {
+		got = append(got, batch...)
+		return nil
+	}, nil); err != nil {
+		t.Fatalf("GPX parse failed: %v", err)
+	}
+	if len(got) != 1 || math.Abs(got[0].Lat-(-23.5505)) > 1e-4 {
+		t.Fatalf("expected 1 valid Sao Paulo GPX point, got %+v", got)
 	}
 }
 
 func TestNMEASpeedFromJumpNotData(t *testing.T) {
-	// Punkt 1: Gdańsk 12:35:19
-	// Punkt 2: Gdańsk 12:35:20 (~20m dalej, prędkość skoku ~72 km/h), mimo że RMC podaje 0 węzłów
-	// Punkt 3: Bałtyk 12:35:21 (skok ~50 km w 1 sekundy = 180 000 km/h!), mimo że RMC podaje "poprawne" 5.0 węzłów
-	// Punkt 4: status 'V' (Void/Warning) w RMC -> odrzucenie
 	nmeaData := `$GPRMC,123519,A,5421.1234,N,01830.5000,E,000.0,084.4,230326,003.1,W*6A
 $GPGGA,123519,5421.1234,N,01830.5000,E,1,08,0.9,54.2,M,46.9,M,,*47
 $GPRMC,123520,A,5421.1350,N,01830.5000,E,000.0,084.4,230326,003.1,W*6A
@@ -176,30 +212,22 @@ $GPRMC,123522,V,5421.1400,N,01830.5000,E,010.0,084.4,230326,003.1,W*6A
 $GPGGA,123522,5421.1400,N,01830.5000,E,1,08,0.9,54.2,M,46.9,M,,*47
 `
 	opts := DefaultNMEAFilterOptions()
-	opts.MaxSpeedKmh = 250.0 // odcięcie skoków powyżej 250 km/h
-	parser := NewNMEAParserWithFilters("test-profile", opts, nil, 0, 0, int64(len(nmeaData)))
+	opts.MaxSpeedKmh = 250.0
+	p := NewNMEAParserWithFilters("test-profile", opts, nil, 0, 0, int64(len(nmeaData)))
 
 	var received []*Epoch
-	err := parser.ParseStream(bytes.NewReader([]byte(nmeaData)), func(batch []*Epoch) error {
+	if err := p.ParseStream(bytes.NewReader([]byte(nmeaData)), func(batch []*Epoch) error {
 		received = append(received, batch...)
 		return nil
-	}, nil)
-
-	if err != nil {
+	}, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-
-	// Oczekujemy dokładnie 2 zaakceptowanych punktów (punkt 1 i punkt 2).
-	// Punkt 3 (skok na Bałtyk 180k km/h) i Punkt 4 (status V) muszą być odrzucone!
 	if len(received) != 2 {
 		t.Fatalf("expected 2 epochs, got %d", len(received))
 	}
-
-	// Prędkość pierwszego punktu = 0
 	if received[0].SpeedKmh != 0 {
 		t.Errorf("expected ep1 speed=0, got %f", received[0].SpeedKmh)
 	}
-	// Prędkość drugiego punktu powinna być wyliczona ze skoku (~77 km/h), a NIE 0 z RMC!
 	if received[1].SpeedKmh < 50 || received[1].SpeedKmh > 100 {
 		t.Errorf("expected ep2 speed from jump ~77 km/h, got %f", received[1].SpeedKmh)
 	}

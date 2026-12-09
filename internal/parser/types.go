@@ -8,20 +8,27 @@ import (
 	"time"
 )
 
-// NewUUID generuje unikalny identyfikator UUID v4 zgodny z RFC 4122
+// NewUUID generates a random RFC 4122 UUID v4 string.
 func NewUUID() string {
 	var b [16]byte
-	_, err := rand.Read(b[:])
-	if err != nil {
+	if _, err := rand.Read(b[:]); err != nil {
 		binary.BigEndian.PutUint64(b[0:8], uint64(time.Now().UnixNano()))
 		binary.BigEndian.PutUint64(b[8:16], uint64(time.Now().UnixNano()^0x55aa55aa))
 	}
-	b[6] = (b[6] & 0x0f) | 0x40 // Version 4
-	b[8] = (b[8] & 0x3f) | 0x80 // RFC 4122 variant
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// Point reprezentuje współrzędne geograficzne WGS84
+// IsValidLatLon reports whether lat/lon are finite WGS84 coordinates.
+func IsValidLatLon(lat, lon float64) bool {
+	return !math.IsNaN(lat) && !math.IsInf(lat, 0) &&
+		!math.IsNaN(lon) && !math.IsInf(lon, 0) &&
+		lat >= -90.0 && lat <= 90.0 &&
+		lon >= -180.0 && lon <= 180.0
+}
+
+// Point represents a WGS84 geographic coordinate.
 type Point struct {
 	Lon float64
 	Lat float64
@@ -31,52 +38,40 @@ func (p Point) WKT() string {
 	return fmt.Sprintf("SRID=4326;POINT(%.6f %.6f)", p.Lon, p.Lat)
 }
 
-func (p Point) CacheKey() [2]int64 {
-	return [2]int64{
-		int64(math.Round(p.Lon * 100000)),
-		int64(math.Round(p.Lat * 100000)),
-	}
+func (p Point) CacheKey() string {
+	return fmt.Sprintf("%d:%d",
+		int64(math.Round(p.Lon*100000)),
+		int64(math.Round(p.Lat*100000)),
+	)
 }
 
-// RouteKey identyfikuje parę punktów w cache tras
-type RouteKey struct {
-	P1 [2]int64
-	P2 [2]int64
-}
-
-func MakeRouteKey(p1, p2 Point) RouteKey {
-	return RouteKey{
-		P1: p1.CacheKey(),
-		P2: p2.CacheKey(),
-	}
-}
-
-// SatelliteData reprezentuje dane pojedynczego satelity
+// SatelliteData represents a single GNSS satellite observation.
 type SatelliteData struct {
 	PRN       int16 `json:"prn"`
 	Elevation int16 `json:"elevation"`
 	Azimuth   int16 `json:"azimuth"`
 }
 
-// NMEAFilterOptions definiuje parametry filtrowania danych NMEA / GPS
+// NMEAFilterOptions defines telemetry quality filters for NMEA parsing.
 type NMEAFilterOptions struct {
-	EnableFixQuality bool    `json:"enable_fix_quality"` // czy aktywny wybierak jakości Fix
-	MinFixQuality    int     `json:"min_fix_quality"`    // 0 = dowolny, 1 = GPS SPS (zalecane), 2 = DGPS, 4 = RTK
-	EnableSatellites bool    `json:"enable_satellites"`  // czy aktywny wybierak liczby satelitów
-	MinSatellites    int     `json:"min_satellites"`     // min liczba satelitow (zalecane: 4)
-	EnableHDOP       bool    `json:"enable_hdop"`        // czy aktywny wybierak błędu HDOP
-	MaxHDOP          float64 `json:"max_hdop"`           // maks dopuszczalny blad HDOP (zalecane: 5.0)
-	EnablePDOP       bool    `json:"enable_pdop"`        // czy aktywny wybierak błędu PDOP
-	MaxPDOP          float64 `json:"max_pdop"`           // maks dopuszczalny blad PDOP (zalecane: 6.0)
-	EnableAltitude   bool    `json:"enable_altitude"`    // czy aktywny wybierak pułapu wysokości
-	MinAltitude      float64 `json:"min_altitude"`       // min wysokosc n.p.m. w metrach (zalecane: -50.0)
-	MaxAltitude      float64 `json:"max_altitude"`       // maks wysokosc n.p.m. w metrach (zalecane: 5000.0)
-	EnableMaxSpeed   bool    `json:"enable_max_speed"`   // czy aktywny wybierak prędkości maksymalnej
-	MaxSpeedKmh      float64 `json:"max_speed_kmh"`      // maks predkosc km/h do odciecia teleportacji (zalecane: 250.0)
-	RequireValidRMC  bool    `json:"require_valid_rmc"`  // czy wymagac statusu 'A' (Valid) z RMC (zalecane: true)
+	EnableFixQuality bool    `json:"enable_fix_quality"`
+	MinFixQuality    int     `json:"min_fix_quality"`
+	EnableSatellites bool    `json:"enable_satellites"`
+	MinSatellites    int     `json:"min_satellites"`
+	EnableHDOP       bool    `json:"enable_hdop"`
+	MaxHDOP          float64 `json:"max_hdop"`
+	EnablePDOP       bool    `json:"enable_pdop"`
+	MaxPDOP          float64 `json:"max_pdop"`
+	EnableAltitude   bool    `json:"enable_altitude"`
+	MinAltitude      float64 `json:"min_altitude"`
+	MaxAltitude      float64 `json:"max_altitude"`
+	EnableMaxSpeed   bool    `json:"enable_max_speed"`
+	MaxSpeedKmh      float64 `json:"max_speed_kmh"`
+	RequireValidRMC  bool    `json:"require_valid_rmc"`
+	VerifyChecksum   bool    `json:"verify_checksum"`
 }
 
-// DefaultNMEAFilterOptions zwraca standardowe, zalecane parametry filtracji
+// DefaultNMEAFilterOptions returns recommended automotive/general GPS filter defaults.
 func DefaultNMEAFilterOptions() NMEAFilterOptions {
 	return NMEAFilterOptions{
 		EnableFixQuality: true,
@@ -93,10 +88,11 @@ func DefaultNMEAFilterOptions() NMEAFilterOptions {
 		EnableMaxSpeed:   true,
 		MaxSpeedKmh:      250.0,
 		RequireValidRMC:  true,
+		VerifyChecksum:   false,
 	}
 }
 
-// Epoch reprezentuje epokę telemetryczną GPS
+// Epoch represents a parsed GPS telemetry point.
 type Epoch struct {
 	ID            string
 	ProfileID     string
@@ -117,7 +113,7 @@ type Epoch struct {
 	Satellites    []SatelliteData
 }
 
-// ProgressEvent reprezentuje zdarzenie raportowania postępu kompatybilne z frontendem NNAPER
+// ProgressEvent represents progress updates reported to the parser UI.
 type ProgressEvent struct {
 	Type           string  `json:"type"`
 	Stage          string  `json:"stage"`
@@ -135,9 +131,9 @@ type ProgressEvent struct {
 	Error          string  `json:"error,omitempty"`
 }
 
-// HaversineMeters oblicza odległość ortodromiczną w metrach między dwoma punktami
+// HaversineMeters calculates great-circle distance in meters between two WGS84 points.
 func HaversineMeters(lat1, lon1, lat2, lon2 float64) float64 {
-	const r = 6371000.0 // promień Ziemi w metrach
+	const r = 6371000.0
 	dLat := (lat2 - lat1) * (math.Pi / 180.0)
 	dLon := (lon2 - lon1) * (math.Pi / 180.0)
 	lat1Rad := lat1 * (math.Pi / 180.0)
@@ -145,6 +141,11 @@ func HaversineMeters(lat1, lon1, lat2, lon2 float64) float64 {
 
 	a := math.Sin(dLat/2.0)*math.Sin(dLat/2.0) +
 		math.Cos(lat1Rad)*math.Cos(lat2Rad)*math.Sin(dLon/2.0)*math.Sin(dLon/2.0)
-	c := 2.0 * math.Atan2(math.Sqrt(a), math.Sqrt(math.Max(0.0, 1.0-a)))
+	if a < 0 {
+		a = 0
+	} else if a > 1 {
+		a = 1
+	}
+	c := 2.0 * math.Atan2(math.Sqrt(a), math.Sqrt(1.0-a))
 	return r * c
 }

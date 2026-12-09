@@ -2,12 +2,15 @@ package discovery
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"nnaper/internal/auth"
+	"nnaper/internal/osm"
 )
 
 // HandleMapStreets handles GET /api/discovery/map-streets.
@@ -50,6 +53,13 @@ func (s *Service) HandleMapStreets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	if osm.IsBoundariesIndexing() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"type":     "FeatureCollection",
+			"features": []any{},
+		})
+		return
+	}
 	if err := EnsureUserCoverageFresh(ctx, s.pool, user.UserID, profileID); err != nil {
 		writeDetailError(w, http.StatusInternalServerError, "Błąd przeliczania pokrycia dróg.")
 		return
@@ -63,7 +73,11 @@ func (s *Service) HandleMapStreets(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var level string
 		if err := s.pool.QueryRow(ctx, `SELECT level FROM osm_admin_units WHERE unit_id = $1;`, unitID).Scan(&level); err != nil {
-			writeDetailError(w, http.StatusNotFound, "Jednostka nie została znaleziona.")
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeDetailError(w, http.StatusNotFound, "Jednostka nie została znaleziona.")
+			} else {
+				writeDetailError(w, http.StatusInternalServerError, "Błąd odczytu jednostki administracyjnej.")
+			}
 			return
 		}
 		col, ok := LevelColumn(level)
@@ -78,12 +92,13 @@ func (s *Service) HandleMapStreets(w http.ResponseWriter, r *http.Request) {
 	sql := fmt.Sprintf(`
 		WITH user_edge_cov AS (%s)
 		SELECT
-			ST_AsGeoJSON(r.geom)::jsonb,
+			ST_AsGeoJSON(r.geom),
 			COALESCE(uec.covered_m, 0) > 0 AS covered
 		FROM osm_road_edge_admin a
 		JOIN osm_road_edges r ON r.edge_id = a.edge_id
 		LEFT JOIN user_edge_cov uec ON uec.edge_id = a.edge_id
 		WHERE %s
+		ORDER BY a.edge_id ASC
 		LIMIT 20000;
 	`, userEdgeCovCTE(profileID), cond)
 
@@ -103,15 +118,15 @@ func (s *Service) HandleMapStreets(w http.ResponseWriter, r *http.Request) {
 	}
 	features := make([]feature, 0, 256)
 	for rows.Next() {
-		var geom json.RawMessage
+		var geomStr string
 		var covered bool
-		if err := rows.Scan(&geom, &covered); err != nil {
+		if err := rows.Scan(&geomStr, &covered); err != nil {
 			writeDetailError(w, http.StatusInternalServerError, "Błąd odczytu geometrii ulic.")
 			return
 		}
 		var f feature
 		f.Type = "Feature"
-		f.Geometry = geom
+		f.Geometry = json.RawMessage(geomStr)
 		f.Properties.Covered = covered
 		features = append(features, f)
 	}

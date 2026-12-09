@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"nnaper/internal/epochs"
 	"nnaper/internal/export"
 	"nnaper/internal/features"
+	"nnaper/internal/httpx"
 	"nnaper/internal/jobs"
 	"nnaper/internal/osm"
 	"nnaper/internal/routing"
@@ -36,30 +38,48 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Połączenie z bazą PostgreSQL
+	// Połączenie z bazą PostgreSQL i automatyczne migracje schematu (goose)
 	database, err := db.Connect(ctx, cfg.DBURL)
 	if err != nil {
 		log.Fatalf("[NNAPER FATAL] Nie można połączyć się z PostgreSQL: %v", err)
 	}
 	defer database.Close()
-	log.Println("[NNAPER] Połączenie z PostgreSQL nawiązane pomyślnie.")
+	log.Println("[NNAPER] Połączenie z PostgreSQL oraz migracje schematu zakończone pomyślnie.")
 
 	// Inicjalizacja serwisów domenowych
-	authService := auth.NewService(database.Pool)
 	tilesService := tiles.NewService(database.Pool)
-	datesService := dates.NewService(database.Pool)
-	epochsService := epochs.NewService(database.Pool, tilesService)
-	exportService := export.NewService(database.Pool)
-	jobsManager := jobs.NewManager(database.Pool, cfg, tilesService)
-	osmService := osm.NewService(database.Pool)
-	osmUpdater := osm.NewUpdater(database.Pool, cfg)
 	featuresService := features.NewService(database.Pool)
 	routingService := routing.NewService(database.Pool, cfg.OSRMURL)
+
+	invalidateAllUserCaches := func(userID string) {
+		tilesService.ClearUserCache(userID)
+		featuresService.ClearUserCache(userID)
+		routingService.InvalidateUserTraversed(userID)
+	}
+
+	authService := auth.NewService(database.Pool, auth.ServiceOptions{
+		CookieSecure:           cfg.CookieSecure,
+		SessionTTL:             time.Duration(cfg.SessionTTLDays) * 24 * time.Hour,
+		AdminBootstrapUsername: cfg.AdminBootstrapUsername,
+		OnUserDataChanged:      invalidateAllUserCaches,
+	})
+	authService.EnsureBootstrapAdmin(ctx)
+
+	datesService := dates.NewService(database.Pool)
+	epochsService := epochs.NewService(database.Pool, tilesService, invalidateAllUserCaches)
+	exportService := export.NewService(database.Pool)
+	jobsManager := jobs.NewManager(database.Pool, cfg, tilesService, invalidateAllUserCaches)
+	osmService := osm.NewService(database.Pool)
+	osmUpdater := osm.NewUpdater(database.Pool, cfg, routingService.InvalidateGraphCache)
 	discoveryService := discovery.NewService(database.Pool, cfg.OSMPBFPath)
 
-	// Asynchroniczne indeksowanie pliku .osm.pbf (infrastruktura, POI, adresy offline, graf dróg, działki mgły wojny)
+	var bgWG sync.WaitGroup
+
+	// Asynchroniczne indeksowanie pliku .osm.pbf (infrastruktura, POI, adresy offline, graf dróg, granice)
+	bgWG.Add(1)
 	go func() {
-		if err := osm.EnsureIndexed(ctx, database.Pool, cfg.OSMPBFPath); err != nil {
+		defer bgWG.Done()
+		if err := osm.EnsureIndexed(ctx, database.Pool, cfg.OSMPBFPath, routingService.InvalidateGraphCache); err != nil {
 			log.Printf("[NNAPER OSM WARNING] Indeksowanie PBF: %v\n", err)
 		}
 	}()
@@ -68,7 +88,9 @@ func main() {
 	osmUpdater.StartScheduler(ctx)
 
 	// Okresowe czyszczenie wygasłych sesji użytkowników (co 1h)
+	bgWG.Add(1)
 	go func() {
+		defer bgWG.Done()
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()
 		for {
@@ -82,6 +104,12 @@ func main() {
 			}
 		}
 	}()
+
+	// Limitery żądań (per-IP token bucket)
+	authLimiter := httpx.NewRateLimiter(15, 10)
+	routeLimiter := httpx.NewRateLimiter(30, 10)
+	geocodeLimiter := httpx.NewRateLimiter(90, 30)
+	refreshLimiter := httpx.NewRateLimiter(6, 3)
 
 	// Konfiguracja routera Chi
 	r := chi.NewRouter()
@@ -104,17 +132,16 @@ func main() {
 	// Rejestracja endpointów API
 	r.Route("/api", func(api chi.Router) {
 		api.Use(auth.AuthMiddleware(database.Pool, false))
+		api.Use(auth.CSRFMiddleware)
 
-		// Rejestracja endpointów publicznych i z opcjonalną autoryzacją
+		// Endpointy publiczne i z opcjonalną autoryzacją (tryb Gościa/Demo bez historii innych użytkowników)
 		api.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		})
-		api.Post("/auth/register", authService.HandleRegister)
-		api.Post("/auth/login", authService.HandleLogin)
+		api.With(authLimiter.Middleware).Post("/auth/register", authService.HandleRegister)
+		api.With(authLimiter.Middleware).Post("/auth/login", authService.HandleLogin)
 
-		// Presety, drzewo dat i kafelki (dostępne publicznie lub personalizowane tokenem)
+		// Presety, drzewo dat i kafelki
 		api.Get("/presets", authService.HandleListPresets)
 		api.Get("/dates-tree", datesService.HandleDatesTree)
 		api.Get("/time-tree", datesService.HandleTimeTree)
@@ -127,19 +154,18 @@ func main() {
 		api.Get("/osm/update/status", osmUpdater.HandleGetStatus)
 
 		// Lokalny serwis geokodowania i wyszukiwania adresów (100% offline, kompatybilny z Photon)
-		api.Get("/geocode/api", osmService.HandleGeocodeSearch)
-		api.Get("/geocode/api/", osmService.HandleGeocodeSearch)
-		api.Get("/geocode/search", osmService.HandleGeocodeSearch)
-		api.Get("/geocode/reverse", osmService.HandleGeocodeReverse)
+		api.With(geocodeLimiter.Middleware).Get("/geocode/api", osmService.HandleGeocodeSearch)
+		api.With(geocodeLimiter.Middleware).Get("/geocode/api/", osmService.HandleGeocodeSearch)
+		api.With(geocodeLimiter.Middleware).Get("/geocode/search", osmService.HandleGeocodeSearch)
+		api.With(geocodeLimiter.Middleware).Get("/geocode/reverse", osmService.HandleGeocodeReverse)
 
-		// Heatmapa, Odkrywanie mapy (Mgła wojny) oraz Routing
+		// Heatmapa oraz Routing (gość może planować trasy bez dostępu do śladów innych użytkowników)
 		api.Get("/heatmap/tiles/{z}/{x}/{y}.png", featuresService.HandleGetHeatmapTile)
 		api.Get("/heatmap/tiles/{z}/{x}/{y}.pbf", featuresService.HandleGetHeatmapVectorTile)
 		api.Get("/heatmap/grid", featuresService.HandleGetHeatmapGrid)
-		api.Get("/fog-of-war", featuresService.HandleGetFogOfWar)
-		api.Post("/route/plan", routingService.HandlePlanRoute)
+		api.With(routeLimiter.Middleware).Post("/route/plan", routingService.HandlePlanRoute)
 
-		// Trasy chronione — wymagające aktywnej sesji / tokena (RequireAuth)
+		// Trasy chronione — wymagające aktywnej sesji (HttpOnly cookie + CSRF lub Authorization: Bearer)
 		api.Group(func(protected chi.Router) {
 			protected.Use(auth.RequireAuth(database.Pool))
 
@@ -161,14 +187,18 @@ func main() {
 			protected.Post("/presets", authService.HandleSavePreset)
 			protected.Delete("/presets/{preset_id}", authService.HandleDeletePreset)
 
-			// Pamięć podręczna kafelków
-			protected.Get("/cache/clear", tilesService.HandleClearCache)
-			protected.Post("/cache/clear", tilesService.HandleClearCache)
+			// Pamięć podręczna kafelków (wyłącznie POST, czyszczenie per użytkownik)
+			protected.Post("/cache/clear", func(w http.ResponseWriter, r *http.Request) {
+				if user := auth.UserFromContext(r.Context()); user != nil {
+					invalidateAllUserCaches(user.UserID)
+				}
+				httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
+			})
 
-			// Ręczne wywołanie aktualizacji przyrostowych .osm.pbf
-			protected.Post("/osm/update/trigger", osmUpdater.HandleTriggerUpdate)
+			// Ręczne wywołanie aktualizacji przyrostowych .osm.pbf — wyłącznie dla administratora (RBAC)
+			protected.With(auth.RequireAdmin()).Post("/osm/update/trigger", osmUpdater.HandleTriggerUpdate)
 
-			// Punkty telemetryczne (epoki) — edycja manualna, batchowa, zaznaczanie ramką i timelapse
+			// Punkty telemetryczne (epoki) — edycja manualna, batchowa, zaznaczanie ramką i playback
 			protected.Get("/epoch/{epoch_id}", epochsService.HandleGetEpoch)
 			protected.Put("/epoch/{epoch_id}", epochsService.HandleUpdateEpoch)
 			protected.Delete("/epoch/{epoch_id}", epochsService.HandleDeleteEpoch)
@@ -178,17 +208,9 @@ func main() {
 			protected.Post("/epochs/box-select", epochsService.HandleBoxSelectEpochs)
 			protected.Post("/epochs/translate-batch", epochsService.HandleTranslateEpochsBatch)
 			protected.Get("/playback-day", epochsService.HandlePlaybackDay)
-			protected.Get("/timelapse", epochsService.HandleTimelapseSummary)
 
-			// Rysunki na mapie
-			protected.Get("/drawings", featuresService.HandleListDrawings)
-			protected.Post("/drawings", featuresService.HandleSaveDrawing)
-			protected.Put("/drawings/{drawing_id}", featuresService.HandleUpdateDrawing)
-			protected.Delete("/drawings/{drawing_id}", featuresService.HandleDeleteDrawing)
-
-			// Eksport danych
+			// Eksport danych (używany w panelu Playback)
 			protected.Get("/export-data", exportService.HandleExportData)
-			protected.Get("/export/download", exportService.HandleExportDownload)
 
 			// Import i parsowanie zadań w tle
 			protected.Post("/parser/upload", jobsManager.HandleUpload)
@@ -200,7 +222,7 @@ func main() {
 			protected.Get("/discovery/map-streets", discoveryService.HandleMapStreets)
 			protected.Get("/discovery/units", discoveryService.HandleUnits)
 			protected.Get("/discovery/search", discoveryService.HandleSearch)
-			protected.Post("/discovery/refresh", discoveryService.HandleRefresh)
+			protected.With(refreshLimiter.Middleware).Post("/discovery/refresh", discoveryService.HandleRefresh)
 		})
 	})
 
@@ -221,17 +243,34 @@ func main() {
 		}
 	}()
 
-	// Graceful shutdown
+	// Graceful shutdown: najpierw zatrzymujemy zadania tła i HTTP, na końcu zamykamy pulę DB
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
 	log.Println("[NNAPER] Zatrzymywanie serwera (graceful shutdown)...")
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	cancel()
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutdownCancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Printf("[NNAPER WARNING] Błąd zamykania serwera: %v\n", err)
+		log.Printf("[NNAPER WARNING] Błąd zamykania serwera HTTP: %v\n", err)
 	}
+
+	jobsManager.Shutdown(10 * time.Second)
+	osmUpdater.Wait(5 * time.Second)
+
+	bgDone := make(chan struct{})
+	go func() {
+		bgWG.Wait()
+		close(bgDone)
+	}()
+	select {
+	case <-bgDone:
+	case <-time.After(5 * time.Second):
+		log.Println("[NNAPER WARNING] Timeout oczekiwania na zadania tła przed zamknięciem bazy.")
+	}
+
 	log.Println("[NNAPER] Serwer zatrzymany.")
 }

@@ -3,15 +3,24 @@ package db
 import (
 	"context"
 	"fmt"
+	"log"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+
+	"nnaper/migrations"
 )
 
 type DB struct {
 	Pool *pgxpool.Pool
 }
 
+var gooseMu sync.Mutex
+
+// Connect initializes a pgxpool connection pool and applies all embedded SQL migrations.
 func Connect(ctx context.Context, connString string) (*DB, error) {
 	cfg, err := pgxpool.ParseConfig(connString)
 	if err != nil {
@@ -32,341 +41,71 @@ func Connect(ctx context.Context, connString string) (*DB, error) {
 	defer cancel()
 
 	if err := pool.Ping(pingCtx); err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("błąd pingowania bazy danych: %w", err)
 	}
 
 	database := &DB{Pool: pool}
-	if err := database.EnsureSchema(ctx); err != nil {
-		fmt.Printf("[DB WARNING] Błąd inicjalizacji schematu: %v\n", err)
+	if err := database.RunMigrations(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("błąd migracji schematu bazy danych: %w", err)
 	}
 
 	return database, nil
 }
 
 func (d *DB) Close() {
-	if d.Pool != nil {
+	if d != nil && d.Pool != nil {
 		d.Pool.Close()
 	}
 }
 
-func (d *DB) EnsureSchema(ctx context.Context) error {
-	queries := []string{
-		`CREATE EXTENSION IF NOT EXISTS pgcrypto;`,
-		`CREATE EXTENSION IF NOT EXISTS postgis;`,
-		`CREATE EXTENSION IF NOT EXISTS btree_gist;`,
-		`CREATE TABLE IF NOT EXISTS users (
-			user_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			username      VARCHAR(64) NOT NULL UNIQUE,
-			email         VARCHAR(255) UNIQUE,
-			password_hash VARCHAR(255) NOT NULL,
-			avatar_url    TEXT,
-			created_at    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			updated_at    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		);`,
-		`ALTER TABLE users ALTER COLUMN email DROP NOT NULL;`,
-		`CREATE TABLE IF NOT EXISTS profiles (
-			profile_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id    UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-			name       VARCHAR(64) NOT NULL,
-			avatar_url TEXT,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			CONSTRAINT uq_user_profile_name UNIQUE (user_id, name)
-		);`,
-		`CREATE TABLE IF NOT EXISTS user_sessions (
-			token      VARCHAR(128) PRIMARY KEY,
-			user_id    UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions (user_id);`,
-		`ALTER TABLE epochs ADD COLUMN IF NOT EXISTS geom_snapped GEOMETRY(Point, 4326);`,
-		`ALTER TABLE epochs ADD COLUMN IF NOT EXISTS geom_line GEOMETRY(LineString, 4326);`,
-		`ALTER TABLE epochs ADD COLUMN IF NOT EXISTS altitude_m NUMERIC(7, 2);`,
-		`ALTER TABLE epochs ADD COLUMN IF NOT EXISTS hdop NUMERIC(5, 2);`,
-		`ALTER TABLE epochs ADD COLUMN IF NOT EXISTS num_satellites SMALLINT;`,
-		`ALTER TABLE epochs ADD COLUMN IF NOT EXISTS fix_quality SMALLINT;`,
-		`CREATE INDEX IF NOT EXISTS idx_epochs_timestamp ON epochs (timestamp ASC);`,
-		`CREATE INDEX IF NOT EXISTS idx_epochs_geom ON epochs USING GIST (geom);`,
-		`CREATE INDEX IF NOT EXISTS idx_epochs_geom_snapped ON epochs USING GIST (geom_snapped);`,
-		`CREATE INDEX IF NOT EXISTS idx_epochs_geom_active ON epochs USING GIST (COALESCE(geom_snapped, geom));`,
-		`CREATE INDEX IF NOT EXISTS idx_epochs_geom_line ON epochs USING GIST (geom_line);`,
-		`CREATE INDEX IF NOT EXISTS idx_epochs_profile_id ON epochs (profile_id);`,
-		`CREATE INDEX IF NOT EXISTS idx_epochs_geom_profile ON epochs USING GIST (geom, profile_id);`,
-		`CREATE INDEX IF NOT EXISTS idx_epochs_profile_ts ON epochs (profile_id, timestamp DESC NULLS LAST);`,
-		`CREATE INDEX IF NOT EXISTS idx_epochs_ts_desc ON epochs (timestamp DESC NULLS LAST);`,
-		`UPDATE epochs SET profile_id = (SELECT profile_id FROM profiles ORDER BY created_at ASC LIMIT 1) WHERE profile_id IS NULL AND EXISTS (SELECT 1 FROM profiles);`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS epochs_count BIGINT NOT NULL DEFAULT 0;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS days_count BIGINT NOT NULL DEFAULT 0;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS max_speed_kmh DOUBLE PRECISION NOT NULL DEFAULT 0;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS avg_speed_kmh DOUBLE PRECISION NOT NULL DEFAULT 0;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS total_km DOUBLE PRECISION NOT NULL DEFAULT 0;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS unique_km DOUBLE PRECISION NOT NULL DEFAULT 0;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS min_lat DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS max_lat DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS min_lon DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS max_lon DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS north_lat DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS north_lon DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS south_lat DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS south_lon DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS east_lat DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS east_lon DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS west_lat DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS west_lon DOUBLE PRECISION;`,
-		`ALTER TABLE profiles ADD COLUMN IF NOT EXISTS stats_updated_at TIMESTAMPTZ;`,
-		`UPDATE profiles p
-		 SET epochs_count = sub.cnt
-		 FROM (
-		     SELECT profile_id, count(*) AS cnt
-		     FROM epochs
-		     GROUP BY profile_id
-		 ) sub
-		 WHERE p.profile_id = sub.profile_id AND p.epochs_count = 0;`,
-		`ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_settings JSONB NOT NULL DEFAULT '{}'::jsonb;`,
-		`CREATE TABLE IF NOT EXISTS layer_presets (
-			preset_id  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id    UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-			name       VARCHAR(128) NOT NULL,
-			config     JSONB NOT NULL DEFAULT '{}'::jsonb,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			CONSTRAINT uq_user_preset_name UNIQUE (user_id, name)
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_layer_presets_user_id ON layer_presets (user_id);`,
-		`CREATE TABLE IF NOT EXISTS map_drawings (
-			drawing_id   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id      UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-			profile_id   UUID REFERENCES profiles(profile_id) ON DELETE SET NULL,
-			name         VARCHAR(128) NOT NULL DEFAULT 'Rysunek',
-			drawing_type VARCHAR(32) NOT NULL DEFAULT 'polygon',
-			color        VARCHAR(32) NOT NULL DEFAULT '#38bdf8',
-			show_metrics BOOLEAN NOT NULL DEFAULT TRUE,
-			area_m2      DOUBLE PRECISION NOT NULL DEFAULT 0,
-			perimeter_m  DOUBLE PRECISION NOT NULL DEFAULT 0,
-			length_m     DOUBLE PRECISION NOT NULL DEFAULT 0,
-			coordinates  JSONB NOT NULL DEFAULT '[]'::jsonb,
-			geom         GEOMETRY(Geometry, 4326),
-			created_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_map_drawings_user_id ON map_drawings (user_id);`,
-		`CREATE INDEX IF NOT EXISTS idx_map_drawings_geom ON map_drawings USING GIST (geom);`,
-		`CREATE TABLE IF NOT EXISTS osm_import_meta (
-			file_name   VARCHAR(255) PRIMARY KEY,
-			file_size   BIGINT NOT NULL,
-			imported_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		);`,
-		`CREATE TABLE IF NOT EXISTS osm_infrastructure (
-			id          BIGSERIAL PRIMARY KEY,
-			osm_id      BIGINT NOT NULL,
-			osm_type    VARCHAR(16) NOT NULL,
-			category    VARCHAR(64) NOT NULL,
-			subtype     VARCHAR(64),
-			name        TEXT,
-			maxspeed    VARCHAR(32),
-			tags        JSONB NOT NULL DEFAULT '{}'::jsonb,
-			geom        GEOMETRY(Geometry, 4326) NOT NULL
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_osm_infra_geom ON osm_infrastructure USING GIST (geom);`,
-		`CREATE INDEX IF NOT EXISTS idx_osm_infra_category ON osm_infrastructure (category);`,
-		`CREATE TABLE IF NOT EXISTS osm_pois (
-			id            BIGSERIAL PRIMARY KEY,
-			osm_id        BIGINT NOT NULL,
-			osm_type      VARCHAR(16) NOT NULL,
-			category      VARCHAR(64) NOT NULL,
-			subclass      VARCHAR(64),
-			name          TEXT,
-			opening_hours TEXT,
-			street        TEXT,
-			housenumber   TEXT,
-			city          TEXT,
-			postcode      TEXT,
-			phone         TEXT,
-			website       TEXT,
-			cuisine       TEXT,
-			operator      TEXT,
-			brand         TEXT,
-			tags          JSONB NOT NULL DEFAULT '{}'::jsonb,
-			geom          GEOMETRY(Point, 4326) NOT NULL
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_osm_pois_geom ON osm_pois USING GIST (geom);`,
-		`CREATE INDEX IF NOT EXISTS idx_osm_pois_category ON osm_pois (category);`,
-		`CREATE TABLE IF NOT EXISTS osm_addresses (
-			id           BIGSERIAL PRIMARY KEY,
-			osm_id       BIGINT NOT NULL,
-			osm_type     VARCHAR(16) NOT NULL,
-			place_type   VARCHAR(64) NOT NULL,
-			name         TEXT,
-			street       TEXT,
-			housenumber  TEXT,
-			city         TEXT,
-			postcode     TEXT,
-			state        TEXT NOT NULL DEFAULT 'Pomorskie',
-			country      TEXT NOT NULL DEFAULT 'Polska',
-			country_code VARCHAR(4) NOT NULL DEFAULT 'PL',
-			search_text  TEXT NOT NULL,
-			importance   SMALLINT NOT NULL DEFAULT 1,
-			geom         GEOMETRY(Point, 4326) NOT NULL
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_osm_addresses_geom ON osm_addresses USING GIST (geom);`,
-		`CREATE INDEX IF NOT EXISTS idx_osm_addresses_importance ON osm_addresses (importance DESC);`,
-		`CREATE TABLE IF NOT EXISTS osm_road_edges (
-			edge_id         BIGSERIAL PRIMARY KEY,
-			osm_way_id      BIGINT NOT NULL,
-			source_node     BIGINT NOT NULL,
-			target_node     BIGINT NOT NULL,
-			oneway          SMALLINT NOT NULL DEFAULT 0,
-			highway         VARCHAR(32) NOT NULL,
-			name            TEXT,
-			road_ref        TEXT,
-			length_m        DOUBLE PRECISION NOT NULL,
-			speed_kmh       DOUBLE PRECISION NOT NULL,
-			duration_s      DOUBLE PRECISION NOT NULL,
-			is_roundabout   BOOLEAN NOT NULL DEFAULT FALSE,
-			speed_bumps     INT NOT NULL DEFAULT 0,
-			crossings       INT NOT NULL DEFAULT 0,
-			traffic_signals INT NOT NULL DEFAULT 0,
-			is_intersection BOOLEAN NOT NULL DEFAULT FALSE,
-			geom            GEOMETRY(LineString, 4326) NOT NULL
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_osm_road_edges_geom ON osm_road_edges USING GIST (geom);`,
-		`ALTER TABLE osm_road_edges ADD COLUMN IF NOT EXISTS road_ref TEXT;`,
-		`CREATE INDEX IF NOT EXISTS idx_osm_road_edges_nodes ON osm_road_edges (source_node, target_node);`,
-		`CREATE TABLE IF NOT EXISTS fog_parcels (
-			parcel_id   INT PRIMARY KEY,
-			road_geom   GEOMETRY(LineString, 4326) NOT NULL,
-			parcel_geom GEOMETRY(Polygon, 4326) NOT NULL,
-			area_m2     DOUBLE PRECISION NOT NULL DEFAULT 0
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_fog_parcels_road_geom ON fog_parcels USING GIST (road_geom);`,
-		`CREATE INDEX IF NOT EXISTS idx_fog_parcels_parcel_geom ON fog_parcels USING GIST (parcel_geom);`,
-		`ALTER TABLE epochs ADD COLUMN IF NOT EXISTS satellites JSONB;`,
-		`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;`,
-		`CREATE INDEX IF NOT EXISTS idx_epochs_profile_ts ON epochs (profile_id, timestamp DESC);`,
-		`CREATE TABLE IF NOT EXISTS parser_jobs (
-			job_id          VARCHAR(64) PRIMARY KEY,
-			user_id         UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-			profile_id      UUID REFERENCES profiles(profile_id) ON DELETE SET NULL,
-			profile_name    VARCHAR(64),
-			filename        TEXT NOT NULL DEFAULT '',
-			file_size       BIGINT NOT NULL DEFAULT 0,
-			status          VARCHAR(32) NOT NULL DEFAULT 'queued',
-			percent         INTEGER NOT NULL DEFAULT 0,
-			stage           VARCHAR(128) NOT NULL DEFAULT 'Oczekiwanie...',
-			error           TEXT,
-			epochs          BIGINT NOT NULL DEFAULT 0,
-			satellites      BIGINT NOT NULL DEFAULT 0,
-			eta_str         VARCHAR(32),
-			eta_seconds     BIGINT NOT NULL DEFAULT 0,
-			speed_mb_s      NUMERIC(8, 2) NOT NULL DEFAULT 0,
-			message         TEXT,
-			abort_requested BOOLEAN NOT NULL DEFAULT FALSE,
-			created_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			updated_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		);`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS profile_name VARCHAR(64);`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS filename TEXT NOT NULL DEFAULT '';`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS percent INTEGER NOT NULL DEFAULT 0;`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS error TEXT;`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS epochs BIGINT NOT NULL DEFAULT 0;`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS satellites BIGINT NOT NULL DEFAULT 0;`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS eta_str VARCHAR(32);`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS eta_seconds BIGINT NOT NULL DEFAULT 0;`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS speed_mb_s NUMERIC(8, 2) NOT NULL DEFAULT 0;`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS message TEXT;`,
-		`ALTER TABLE parser_jobs ADD COLUMN IF NOT EXISTS abort_requested BOOLEAN NOT NULL DEFAULT FALSE;`,
-		`ALTER TABLE parser_jobs ALTER COLUMN file_name DROP NOT NULL;`,
-		`CREATE INDEX IF NOT EXISTS idx_parser_jobs_user_id ON parser_jobs (user_id);`,
-		`CREATE INDEX IF NOT EXISTS idx_parser_jobs_updated ON parser_jobs (updated_at DESC);`,
-		`CREATE OR REPLACE PROCEDURE rebuild_fog_parcels()
-		LANGUAGE plpgsql
-		AS $$
-		DECLARE
-		  cell_rec RECORD;
-		  buf_box geometry;
-		  cell_box geometry;
-		BEGIN
-		  CREATE TEMP TABLE temp_new_fog_parcels (
-		    road_geom   geometry(LineString, 4326),
-		    parcel_geom geometry(Polygon, 4326),
-		    area_m2     double precision
-		  ) ON COMMIT DROP;
-
-		  FOR cell_rec IN (
-		    SELECT DISTINCT 
-		      floor(ST_X(ST_Centroid(geom))::numeric / 0.05) as gx,
-		      floor(ST_Y(ST_Centroid(geom))::numeric / 0.05) as gy
-		    FROM osm_road_edges
-		  ) LOOP
-		    cell_box := ST_MakeEnvelope(cell_rec.gx * 0.05, cell_rec.gy * 0.05, (cell_rec.gx + 1) * 0.05, (cell_rec.gy + 1) * 0.05, 4326);
-		    buf_box := ST_Expand(cell_box, 0.003);
-
-		    INSERT INTO temp_new_fog_parcels (road_geom, parcel_geom, area_m2)
-		    WITH lines AS (
-		      SELECT geom FROM osm_road_edges 
-		      WHERE geom && buf_box
-		        AND highway IN ('motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link', 'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'unclassified', 'residential', 'living_street')
-		    ),
-		    noded AS (
-		      SELECT ST_Node(ST_Collect(geom)) AS g FROM lines
-		    ),
-		    raw_blocks AS (
-		      SELECT ST_ForcePolygonCCW(ST_SimplifyPreserveTopology((ST_Dump(ST_Polygonize(g))).geom, 0.00006)) AS poly
-		      FROM noded
-		    ),
-		    valid_blocks AS (
-		      SELECT poly, ST_PointOnSurface(poly) AS center
-		      FROM raw_blocks
-		      WHERE ST_Area(poly::geography) BETWEEN 100 AND 1500000
-		        AND ST_Contains(cell_box, ST_PointOnSurface(poly))
-		    ),
-		    boundary_segs AS (
-		      SELECT b.poly, b.center,
-		             ST_PointN(ST_ExteriorRing(b.poly), s.n) AS p1,
-		             ST_PointN(ST_ExteriorRing(b.poly), s.n+1) AS p2
-		      FROM valid_blocks b,
-		      LATERAL generate_series(1, ST_NPoints(ST_ExteriorRing(b.poly))-1) AS s(n)
-		      WHERE ST_Distance(ST_PointN(ST_ExteriorRing(b.poly), s.n), ST_PointN(ST_ExteriorRing(b.poly), s.n+1)) > 0.00005
-		    ),
-		    triangles AS (
-		      SELECT ST_MakeLine(bs.p1, bs.p2) AS road_geom,
-		             CASE 
-		               WHEN ST_CoveredBy(ST_MakePolygon(ST_MakeLine(ARRAY[bs.p1, bs.p2, bs.center, bs.p1])), bs.poly)
-		                 THEN ST_MakePolygon(ST_MakeLine(ARRAY[bs.p1, bs.p2, bs.center, bs.p1]))
-		               ELSE 
-		                 COALESCE(
-		                   (SELECT (ST_Dump(ST_CollectionExtract(ST_Intersection(
-		                     ST_MakePolygon(ST_MakeLine(ARRAY[
-		                       bs.p1, bs.p2,
-		                       ST_SetSRID(ST_MakePoint(
-		                         (ST_X(bs.p1)+ST_X(bs.p2))/2.0 - (ST_Y(bs.p2)-ST_Y(bs.p1))*0.4,
-		                         (ST_Y(bs.p1)+ST_Y(bs.p2))/2.0 + (ST_X(bs.p2)-ST_X(bs.p1))*0.4
-		                       ), 4326),
-		                       bs.p1
-		                     ])), bs.poly), 3))).geom LIMIT 1),
-		                   ST_MakePolygon(ST_MakeLine(ARRAY[bs.p1, bs.p2, bs.center, bs.p1]))
-		                 )
-		             END AS parcel_geom
-		      FROM boundary_segs bs
-		    )
-		    SELECT road_geom, parcel_geom, ST_Area(parcel_geom::geography)
-		    FROM triangles
-		    WHERE ST_GeometryType(parcel_geom) = 'ST_Polygon' AND ST_Area(parcel_geom::geography) > 5;
-
-		  END LOOP;
-
-		  TRUNCATE TABLE fog_parcels RESTART IDENTITY;
-
-		  INSERT INTO fog_parcels (parcel_id, road_geom, parcel_geom, area_m2)
-		  SELECT ROW_NUMBER() OVER () AS parcel_id, road_geom, parcel_geom, area_m2
-		  FROM temp_new_fog_parcels;
-
-		END;
-		$$;`,
+// RunMigrations applies all embedded goose migrations against d.Pool.
+func (d *DB) RunMigrations(ctx context.Context) error {
+	if d == nil || d.Pool == nil {
+		return fmt.Errorf("db migrations: database pool is nil")
 	}
-
-	for _, q := range queries {
-		if _, err := d.Pool.Exec(ctx, q); err != nil {
-			// Ignorujemy błędy przy istniejących już elementach
-		}
-	}
-	return d.EnsureDiscoverySchema(ctx)
+	return RunMigrations(ctx, d.Pool)
 }
 
+// RunMigrations executes embedded SQL migrations idempotently via goose.
+func RunMigrations(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return fmt.Errorf("db migrations: pool is nil")
+	}
+
+	gooseMu.Lock()
+	defer gooseMu.Unlock()
+
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer func() {
+		if err := sqlDB.Close(); err != nil {
+			log.Printf("[DB WARNING] Failed closing stdlib wrapper: %v", err)
+		}
+	}()
+
+	goose.SetBaseFS(migrations.FS)
+	if err := goose.SetDialect("postgres"); err != nil {
+		return fmt.Errorf("goose set dialect: %w", err)
+	}
+	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+		return fmt.Errorf("goose up: %w", err)
+	}
+	return nil
+}
+
+// EnsureDiscoverySchema is a backwards-compatible helper delegating to embedded migrations.
+func (d *DB) EnsureDiscoverySchema(ctx context.Context) error {
+	if d == nil || d.Pool == nil {
+		return fmt.Errorf("discovery schema: database pool is nil")
+	}
+	return RunMigrations(ctx, d.Pool)
+}
+
+// EnsureDiscoverySchema is a backwards-compatible helper delegating to embedded migrations.
+func EnsureDiscoverySchema(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return fmt.Errorf("discovery schema: pool is nil")
+	}
+	return RunMigrations(ctx, pool)
+}

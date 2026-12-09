@@ -1,9 +1,14 @@
 package routing
 
 import (
+	"bytes"
 	"context"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -259,12 +264,20 @@ func TestDeadEndAvoidanceWithOneWay(t *testing.T) {
 }
 
 func TestNieborowskaAutoRouteLive(t *testing.T) {
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, "postgresql://nnaper:nnaper@localhost:5432/nnaper_db")
+	dbURL := os.Getenv("DB_URL")
+	if dbURL == "" {
+		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
 		t.Skip("Brak bazy PostgreSQL")
 	}
 	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Skipf("PostgreSQL niedostępny: %v", err)
+	}
 
 	svc := NewService(pool, "http://localhost:5000")
 	pts := [][2]float64{{18.610483, 54.331540}} // ul. Nieborowska 28
@@ -368,5 +381,61 @@ func TestNoServiceRoadsOrLivingStreetsInTransit(t *testing.T) {
 	}
 	if len(steps) != 2 {
 		t.Fatalf("oczekiwano 2 kroków po drodze primary (501 i 502), otrzymano %d", len(steps))
+	}
+}
+
+func TestGuestTraversedGridPrivacyIsolation(t *testing.T) {
+	svc := NewService(nil, "")
+	grid := svc.getTraversedGrid(context.Background(), "", "")
+	if len(grid) != 0 {
+		t.Fatalf("expected empty traversed grid for guest user, got %d entries", len(grid))
+	}
+}
+
+func TestFindNearestNodeHighLatitude(t *testing.T) {
+	g := NewGraph()
+	// At lat 70 N, 0.01 deg lon is ~380m (much less than old hardcoded 600m ring threshold).
+	// Place a closer node east in the next longitude cell (dist ~420m) and a farther node south in the same cell (~650m).
+	g.AddEdge(GraphEdge{
+		EdgeID: 601, SourceNode: 1, TargetNode: 2,
+		LengthM: 200, SpeedKMH: 50, DurationS: 14.4,
+		Coords: [][2]float64{{10.005, 70.001}, {10.005, 70.002}}, // ~650m south of query (10.009, 70.007)
+	})
+	g.AddEdge(GraphEdge{
+		EdgeID: 602, SourceNode: 3, TargetNode: 4,
+		LengthM: 200, SpeedKMH: 50, DurationS: 14.4,
+		Coords: [][2]float64{{10.018, 70.007}, {10.019, 70.007}}, // ~340m east of query (10.009, 70.007), in neighbor cell
+	})
+
+	nearest, ok := g.FindNearestNode(10.009, 70.007)
+	if !ok || nearest != 3 {
+		t.Fatalf("expected node 3 (~340m east in adjacent cell) at lat 70N, got ok=%v node=%d", ok, nearest)
+	}
+}
+
+func TestHandlePlanRouteValidation(t *testing.T) {
+	svc := NewService(nil, "")
+
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"invalid_json", "{", http.StatusBadRequest},
+		{"too_many_points", `{"points":[[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0]]}`, http.StatusBadRequest},
+		{"invalid_coord", `{"points":[[190,54],[18,54]]}`, http.StatusBadRequest},
+		{"target_km_too_high", `{"points":[[18,54]],"auto_generate":true,"target_km":999}`, http.StatusBadRequest},
+		{"invalid_avoid_mode", `{"points":[[18,54],[18.1,54.1]],"avoid_mode":"drop"}`, http.StatusBadRequest},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/route/plan", bytes.NewBufferString(tc.body))
+			rec := httptest.NewRecorder()
+			svc.HandlePlanRoute(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("%s: got status %d, want %d (%s)", tc.name, rec.Code, tc.want, rec.Body.String())
+			}
+		})
 	}
 }

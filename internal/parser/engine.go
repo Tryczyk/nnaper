@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,12 +35,13 @@ func NewEngine(db *DBClient, osrmURL string, concurrency, chunkSize int) *Engine
 }
 
 type ParseOptions struct {
-	FilePath    string
-	ProfileID   string
-	SnapToRoads bool
-	Filters     NMEAFilterOptions
-	OnProgress  func(ProgressEvent)
-	AbortCheck  func() bool
+	FilePath          string
+	ProfileID         string
+	SnapToRoads       bool
+	Filters           NMEAFilterOptions
+	UseDefaultFilters bool
+	OnProgress        func(ProgressEvent)
+	AbortCheck        func() bool
 }
 
 type ParseStats struct {
@@ -47,6 +49,19 @@ type ParseStats struct {
 	Epochs     int64
 	Satellites int64
 	Duration   time.Duration
+}
+
+func isLikelyCSVSample(sample string) bool {
+	s := strings.TrimPrefix(strings.ToLower(sample), "\ufeff")
+	if !strings.Contains(s, ",") && !strings.Contains(s, ";") {
+		return false
+	}
+	for _, kw := range []string{"lat", "latitude", "szerokosc", "szerokość"} {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) ParseFile(ctx context.Context, opts ParseOptions) (*ParseStats, error) {
@@ -67,8 +82,6 @@ func (e *Engine) ParseFile(ctx context.Context, opts ParseOptions) (*ParseStats,
 	var totalLines int64
 	startTime := time.Now()
 
-	lastTs, lastLat, lastLon, _ := e.db.GetLastPoint(ctx, opts.ProfileID)
-
 	progressCallback := func(p ProgressEvent) {
 		p.Filename = filepath.Base(opts.FilePath)
 		p.Epochs = atomic.LoadInt64(&totalEpochs)
@@ -82,16 +95,26 @@ func (e *Engine) ParseFile(ctx context.Context, opts ParseOptions) (*ParseStats,
 	}
 
 	batchHandler := func(batch []*Epoch) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if opts.AbortCheck != nil && opts.AbortCheck() {
 			return fmt.Errorf("zadanie przerwane przez użytkownika")
 		}
 
 		if opts.SnapToRoads {
-			e.osrm.SnapBatch(batch, e.chunkSize, e.concurrency)
+			e.osrm.SnapBatch(ctx, batch, e.chunkSize, e.concurrency, opts.AbortCheck)
 		} else {
 			for _, ep := range batch {
 				ep.GeomSnapped = ep.GeomWKT
 			}
+		}
+
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if opts.AbortCheck != nil && opts.AbortCheck() {
+			return fmt.Errorf("zadanie przerwane przez użytkownika")
 		}
 
 		if err := e.db.SaveBatch(ctx, batch); err != nil {
@@ -104,13 +127,18 @@ func (e *Engine) ParseFile(ctx context.Context, opts ParseOptions) (*ParseStats,
 			satsInBatch += int64(len(ep.Satellites))
 		}
 		atomic.AddInt64(&totalSats, satsInBatch)
-
 		return nil
 	}
 
 	sample := make([]byte, 2048)
-	n, _ := file.Read(sample)
-	_, _ = file.Seek(0, io.SeekStart)
+	n, readErr := file.Read(sample)
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return nil, fmt.Errorf("błąd odczytu nagłówka pliku: %w", readErr)
+	}
+	if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+		return nil, fmt.Errorf("błąd przewijania pliku: %w", seekErr)
+	}
+
 	sampleStr := strings.ToLower(string(sample[:n]))
 	ext := strings.ToLower(filepath.Ext(opts.FilePath))
 
@@ -118,23 +146,22 @@ func (e *Engine) ParseFile(ctx context.Context, opts ParseOptions) (*ParseStats,
 		strings.Contains(sampleStr, "$gl") || strings.Contains(sampleStr, "$ga") ||
 		strings.Contains(sampleStr, "$gb") || strings.Contains(sampleStr, "$bd")
 
-	if ext == ".gpx" || strings.Contains(sampleStr, "<gpx") {
+	filters := opts.Filters
+	if opts.UseDefaultFilters {
+		filters = DefaultNMEAFilterOptions()
+	}
+
+	switch {
+	case ext == ".gpx" || strings.Contains(sampleStr, "<gpx"):
 		err = ParseGPXStream(file, opts.ProfileID, totalBytes, batchHandler, progressCallback)
-	} else if isNMEA || ext == ".nmea" {
-		filters := opts.Filters
-		if filters.MaxSpeedKmh == 0 && filters.MaxAltitude == 0 && filters.MinAltitude == 0 {
-			filters = DefaultNMEAFilterOptions()
-		}
-		nmeaParser := NewNMEAParserWithFilters(opts.ProfileID, filters, lastTs, lastLat, lastLon, totalBytes)
+	case isNMEA || ext == ".nmea":
+		// Do NOT seed lastTime from DB: uploading historical/older files would compute dtSec < 0!
+		nmeaParser := NewNMEAParserWithFilters(opts.ProfileID, filters, nil, 0, 0, totalBytes)
 		err = nmeaParser.ParseStream(file, batchHandler, progressCallback)
-	} else if ext == ".csv" || (strings.Contains(sampleStr, "lat") && (strings.Contains(sampleStr, ",") || strings.Contains(sampleStr, ";"))) {
+	case ext == ".csv" || isLikelyCSVSample(sampleStr):
 		err = ParseCSVStream(file, opts.ProfileID, totalBytes, batchHandler, progressCallback)
-	} else {
-		filters := opts.Filters
-		if filters.MaxSpeedKmh == 0 && filters.MaxAltitude == 0 && filters.MinAltitude == 0 {
-			filters = DefaultNMEAFilterOptions()
-		}
-		nmeaParser := NewNMEAParserWithFilters(opts.ProfileID, filters, lastTs, lastLat, lastLon, totalBytes)
+	default:
+		nmeaParser := NewNMEAParserWithFilters(opts.ProfileID, filters, nil, 0, 0, totalBytes)
 		err = nmeaParser.ParseStream(file, batchHandler, progressCallback)
 	}
 
@@ -167,4 +194,3 @@ func (e *Engine) ParseFile(ctx context.Context, opts ParseOptions) (*ParseStats,
 
 	return stats, nil
 }
-

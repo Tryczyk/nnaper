@@ -2,80 +2,190 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"golang.org/x/crypto/pbkdf2"
 )
 
 func TestHashAndVerifyPassword(t *testing.T) {
 	passwords := []string{
 		"superSecret123!",
 		"TrudneHaslo#2026",
-		"zaq1@WSX",
+		"  leadingAndTrailingSpaces  ",
 	}
 
 	for _, p := range passwords {
 		hashed := HashPassword(p)
-		if hashed == "" || hashed == p {
-			t.Fatalf("HashPassword should return non-empty hashed string, got %s", hashed)
+		if !strings.HasPrefix(hashed, "pbkdf2_sha256$600000$") {
+			t.Fatalf("expected versioned 600k hash prefix, got %q", hashed)
+		}
+		if NeedsRehash(hashed) {
+			t.Fatalf("fresh hash should not need rehash")
 		}
 		if !VerifyPassword(p, hashed) {
-			t.Errorf("VerifyPassword failed to verify correct password %q", p)
+			t.Errorf("VerifyPassword failed for %q", p)
 		}
 		if VerifyPassword(p+"wrong", hashed) {
-			t.Errorf("VerifyPassword succeeded with incorrect password")
+			t.Errorf("VerifyPassword accepted wrong password")
 		}
+	}
+
+	// Legacy 100k hash remains verifiable and triggers rehash
+	legacySalt := "0123456789abcdef0123456789abcdef"
+	legacyKey := pbkdf2.Key([]byte("legacyPass99"), []byte(legacySalt), pbkdf2LegacyIterations, 32, sha256.New)
+	legacyHash := legacySalt + "$" + hex.EncodeToString(legacyKey)
+	if !VerifyPassword("legacyPass99", legacyHash) {
+		t.Fatal("legacy 100k hash must still verify")
+	}
+	if !NeedsRehash(legacyHash) {
+		t.Fatal("legacy 100k hash should be flagged for rehash")
+	}
+
+	// Backdoor placeholder_hash must ALWAYS fail
+	if VerifyPassword("", "placeholder_hash") || VerifyPassword("anything", "placeholder_hash") {
+		t.Fatal("placeholder_hash must never verify")
 	}
 }
 
 func TestHashPasswordSaltUnique(t *testing.T) {
 	p := "identicalPassword123"
-	h1 := HashPassword(p)
-	h2 := HashPassword(p)
-	if h1 == h2 {
-		t.Errorf("HashPassword should produce different hashes for same password due to random salt")
+	if HashPassword(p) == HashPassword(p) {
+		t.Fatal("HashPassword produced duplicate salt/hash")
 	}
 }
 
-func TestGenerateToken(t *testing.T) {
+func TestGenerateAndHashToken(t *testing.T) {
 	t1 := GenerateToken()
 	t2 := GenerateToken()
-
-	if len(t1) < 32 {
-		t.Errorf("expected token length >= 32, got %d", len(t1))
+	if len(t1) < 32 || t1 == t2 {
+		t.Fatalf("expected unique >=32-char tokens, got %q and %q", t1, t2)
 	}
-	if t1 == t2 {
-		t.Errorf("expected generated tokens to be unique, got identical %s", t1)
+	h := HashToken(t1)
+	if len(h) != 64 || h == t1 {
+		t.Fatalf("expected 64-char SHA-256 hex digest, got %q", h)
 	}
 }
 
-func TestExtractToken(t *testing.T) {
+func TestExtractTokenRejectsQueryString(t *testing.T) {
 	expected := "test-token-12345"
 
 	// 1. Authorization: Bearer
-	req1 := httptest.NewRequest("GET", "/api/test", nil)
+	req1 := httptest.NewRequest(http.MethodGet, "/api/test", nil)
 	req1.Header.Set("Authorization", "Bearer "+expected)
-	if got := ExtractToken(req1); got != expected {
-		t.Errorf("ExtractToken from Bearer failed: got %q, want %q", got, expected)
+	if tok, method := ExtractTokenWithMethod(req1); tok != expected || method != AuthMethodBearer {
+		t.Errorf("Bearer extraction failed: got (%q, %q)", tok, method)
 	}
 
-	// 2. Cookie
-	req2 := httptest.NewRequest("GET", "/api/test", nil)
-	req2.AddCookie(&http.Cookie{Name: "token", Value: expected})
-	if got := ExtractToken(req2); got != expected {
-		t.Errorf("ExtractToken from Cookie failed: got %q, want %q", got, expected)
+	// 2. HttpOnly session cookie
+	req2 := httptest.NewRequest(http.MethodGet, "/api/test", nil)
+	req2.AddCookie(&http.Cookie{Name: SessionCookieName, Value: expected})
+	if tok, method := ExtractTokenWithMethod(req2); tok != expected || method != AuthMethodCookie {
+		t.Errorf("Cookie extraction failed: got (%q, %q)", tok, method)
 	}
 
-	// 3. Query string fallback
-	req3 := httptest.NewRequest("GET", "/api/test?token="+expected, nil)
-	if got := ExtractToken(req3); got != expected {
-		t.Errorf("ExtractToken from query failed: got %q, want %q", got, expected)
+	// 3. Query string MUST BE REJECTED
+	req3 := httptest.NewRequest(http.MethodGet, "/api/test?token="+expected, nil)
+	if tok := ExtractToken(req3); tok != "" {
+		t.Errorf("query ?token= must be rejected, got %q", tok)
 	}
 
-	// 4. Empty request
-	req4 := httptest.NewRequest("GET", "/api/test", nil)
-	if got := ExtractToken(req4); got != "" {
-		t.Errorf("ExtractToken from empty req failed: got %q, want empty", got)
+	// 4. Legacy cookie name MUST BE REJECTED
+	req4 := httptest.NewRequest(http.MethodGet, "/api/test", nil)
+	req4.AddCookie(&http.Cookie{Name: LegacyCookieName, Value: expected})
+	if tok := ExtractToken(req4); tok != "" {
+		t.Errorf("legacy cookie must not be accepted, got %q", tok)
+	}
+}
+
+func TestCSRFMiddleware(t *testing.T) {
+	okHandler := CSRFMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	cookieUser := &User{
+		UserID:     "11111111-2222-3333-4444-555555555555",
+		Role:       RoleUser,
+		AuthMethod: AuthMethodCookie,
+		CSRFToken:  "valid-csrf-secret",
+	}
+
+	// POST with cookie and missing CSRF -> 403
+	req1 := httptest.NewRequest(http.MethodPost, "/api/test", nil)
+	req1 = req1.WithContext(context.WithValue(req1.Context(), UserContextKey, cookieUser))
+	rec1 := httptest.NewRecorder()
+	okHandler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for missing CSRF, got %d", rec1.Code)
+	}
+
+	// POST with cookie and matching CSRF -> 200
+	req2 := httptest.NewRequest(http.MethodPost, "/api/test", nil)
+	req2.Header.Set("X-CSRF-Token", "valid-csrf-secret")
+	req2 = req2.WithContext(context.WithValue(req2.Context(), UserContextKey, cookieUser))
+	rec2 := httptest.NewRecorder()
+	okHandler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid CSRF, got %d", rec2.Code)
+	}
+
+	// POST with Bearer auth -> exempt -> 200
+	bearerUser := &User{UserID: "11111111-2222-3333-4444-555555555555", AuthMethod: AuthMethodBearer}
+	req3 := httptest.NewRequest(http.MethodPost, "/api/test", nil)
+	req3 = req3.WithContext(context.WithValue(req3.Context(), UserContextKey, bearerUser))
+	rec3 := httptest.NewRecorder()
+	okHandler.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("expected 200 for Bearer auth, got %d", rec3.Code)
+	}
+}
+
+func TestRequireAdmin(t *testing.T) {
+	handler := RequireAdmin()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Regular user even named "admin" MUST get 403
+	fakeAdmin := &User{UserID: "u1", Username: "admin", Role: RoleUser}
+	req1 := httptest.NewRequest(http.MethodPost, "/api/osm/update/trigger", nil)
+	req1 = req1.WithContext(context.WithValue(req1.Context(), UserContextKey, fakeAdmin))
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusForbidden {
+		t.Fatalf("user named 'admin' with role=user must get 403, got %d", rec1.Code)
+	}
+
+	// Real admin role gets 200
+	realAdmin := &User{UserID: "u2", Username: "ops", Role: RoleAdmin}
+	req2 := httptest.NewRequest(http.MethodPost, "/api/osm/update/trigger", nil)
+	req2 = req2.WithContext(context.WithValue(req2.Context(), UserContextKey, realAdmin))
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("role=admin must get 200, got %d", rec2.Code)
+	}
+}
+
+func TestValidateAvatarURL(t *testing.T) {
+	if !validateAvatarURL("data:image/png;base64,iVBORw0KGgo=") {
+		t.Fatal("valid png data URL rejected")
+	}
+	if !validateAvatarURL("https://example.com/avatar.png") {
+		t.Fatal("valid https URL rejected")
+	}
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"data:image/svg+xml;base64,PHN2Zz4=",
+		"http://insecure.example.com/a.png",
+	} {
+		if validateAvatarURL(bad) {
+			t.Errorf("unsafe avatar URL accepted: %q", bad)
+		}
 	}
 }
 
@@ -84,10 +194,10 @@ func TestUserContext(t *testing.T) {
 	if u := UserFromContext(ctx); u != nil {
 		t.Errorf("expected nil user from empty context, got %+v", u)
 	}
-
 	testUser := &User{
 		UserID:   "11111111-2222-3333-4444-555555555555",
 		Username: "tester",
+		Role:     RoleUser,
 	}
 	ctxWithUser := context.WithValue(ctx, UserContextKey, testUser)
 	if u := UserFromContext(ctxWithUser); u == nil || u.Username != "tester" {

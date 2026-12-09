@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Service) querySearch(
@@ -102,9 +104,9 @@ func (s *Service) querySearch(
 		`)
 	}
 
-	baseCTE := fmt.Sprintf(`
-		WITH user_edge_cov AS (%s),
-		unit_cov AS (
+	cteParts := []string{fmt.Sprintf("user_edge_cov AS (%s)", userEdgeCovCTE(profileID))}
+	if levelKey == "all" || levelKey != LevelStreet {
+		cteParts = append(cteParts, `unit_cov AS (
 			SELECT v.unit_id,
 				SUM(uec.covered_m) AS cov_m,
 				COUNT(DISTINCT a.street_id) FILTER (WHERE a.street_id IS NOT NULL)::bigint AS visited_streets_count
@@ -116,26 +118,30 @@ func (s *Service) querySearch(
 			) AS v(unit_id)
 			WHERE v.unit_id IS NOT NULL
 			GROUP BY v.unit_id
-		),
-		street_cov AS (
+		)`)
+	}
+	if levelKey == "all" || levelKey == LevelStreet {
+		cteParts = append(cteParts, `street_cov AS (
 			SELECT a.street_id, SUM(uec.covered_m) AS cov_m
 			FROM user_edge_cov uec
 			JOIN osm_road_edge_admin a ON a.edge_id = uec.edge_id
 			WHERE a.street_id IS NOT NULL
 			GROUP BY a.street_id
-		),
-		candidates AS (%s)
-	`, userEdgeCovCTE(profileID), strings.Join(parts, " UNION ALL "))
+		)`)
+	}
+	cteParts = append(cteParts, fmt.Sprintf("candidates AS (%s)", strings.Join(parts, " UNION ALL ")))
+	baseCTE := "WITH " + strings.Join(cteParts, ",\n") + "\n"
 
 	visitedCond := "1=1"
 	if visitedOnly {
 		visitedCond = "covered_length_m > 0"
 	}
 
-	var total int64
-	if err := s.pool.QueryRow(ctx, baseCTE+fmt.Sprintf(`SELECT COUNT(*)::bigint FROM candidates WHERE %s;`, visitedCond), args...).Scan(&total); err != nil {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
 		return nil, err
 	}
+	defer tx.Rollback(ctx)
 
 	exactArg := nextArg
 	prefixArg := nextArg + 1
@@ -144,6 +150,7 @@ func (s *Service) querySearch(
 	pageArgs := append(append([]any{}, args...), qNorm, esc+"%", limit, offset)
 	pageSQL := baseCTE + fmt.Sprintf(`
 		SELECT
+			COUNT(*) OVER()::bigint AS total_count,
 			id, unit_id, street_id, level, name, parent_id, parent_name,
 			world_id, continent_id, country_id, voivodeship_id, county_id, commune_id, locality_id, district_id,
 			total_length_m, covered_length_m, total_streets_count, visited_streets_count,
@@ -166,12 +173,12 @@ func (s *Service) querySearch(
 		LIMIT $%d OFFSET $%d;
 	`, visitedCond, exactArg, prefixArg, limitArg, offsetArg)
 
-	rows, err := s.pool.Query(ctx, pageSQL, pageArgs...)
+	rows, err := tx.Query(ctx, pageSQL, pageArgs...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
+	var total int64
 	items := make([]DiscoveryItem, 0)
 	chains := make([]ancestorChain, 0)
 	neededIDs := make(map[int64]struct{})
@@ -180,12 +187,14 @@ func (s *Service) querySearch(
 		var ac ancestorChain
 		var cLon, cLat, minLon, minLat, maxLon, maxLat *float64
 		if err := rows.Scan(
+			&total,
 			&it.ID, &it.UnitID, &it.StreetID, &it.Level, &it.Name, &it.ParentID, &it.ParentName,
 			&ac.WorldID, &ac.ContinentID, &ac.CountryID, &ac.VoivodeshipID, &ac.CountyID, &ac.CommuneID, &ac.LocalityID, &ac.DistrictID,
 			&it.TotalLengthM, &it.CoveredLengthM, &it.TotalStreetsCount, &it.VisitedStreetsCount,
 			&it.ChildUnitsCount, &it.VisitedChildUnitsCount, &it.IsSynthetic, &it.HasFullOSMData, &it.Wikidata, &it.RoadRef,
 			&cLon, &cLat, &minLon, &minLat, &maxLon, &maxLat,
 		); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		if li, ok := ParseLevel(it.Level); ok {
@@ -198,13 +207,21 @@ func (s *Service) querySearch(
 			neededIDs[id] = struct{}{}
 		}
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	if err := s.populateBreadcrumbsText(ctx, items, chains, neededIDs); err != nil {
+	if len(items) == 0 && offset > 0 {
+		if err := tx.QueryRow(ctx, baseCTE+fmt.Sprintf(`SELECT COUNT(*)::bigint FROM candidates WHERE %s;`, visitedCond), args...).Scan(&total); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := s.populateBreadcrumbsText(ctx, tx, items, chains, neededIDs); err != nil {
 		return nil, err
 	}
+	_ = tx.Commit(ctx)
 
 	return &SearchResponse{
 		Q:      qRaw,
@@ -216,7 +233,11 @@ func (s *Service) querySearch(
 	}, nil
 }
 
-func (s *Service) populateBreadcrumbsText(ctx context.Context, items []DiscoveryItem, chains []ancestorChain, neededIDs map[int64]struct{}) error {
+type queryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func (s *Service) populateBreadcrumbsText(ctx context.Context, q queryer, items []DiscoveryItem, chains []ancestorChain, neededIDs map[int64]struct{}) error {
 	if len(items) == 0 || len(neededIDs) == 0 {
 		return nil
 	}
@@ -224,7 +245,7 @@ func (s *Service) populateBreadcrumbsText(ctx context.Context, items []Discovery
 	for id := range neededIDs {
 		ids = append(ids, id)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT unit_id, name FROM osm_admin_units WHERE unit_id = ANY($1::bigint[]);`, ids)
+	rows, err := q.Query(ctx, `SELECT unit_id, name FROM osm_admin_units WHERE unit_id = ANY($1::bigint[]);`, ids)
 	if err != nil {
 		return err
 	}

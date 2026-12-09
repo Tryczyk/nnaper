@@ -10,7 +10,27 @@ import (
 	"time"
 )
 
-// DDMToDD konwertuje format stopni i minut dziesiętnych NMEA (np. 5421.1234, N) na stopnie dziesiętne
+// VerifyNMEAChecksum validates the standard XOR checksum (*XX) on a raw NMEA sentence starting with '$'.
+func VerifyNMEAChecksum(rawLine string) bool {
+	if !strings.HasPrefix(rawLine, "$") {
+		return false
+	}
+	starIdx := strings.IndexByte(rawLine, '*')
+	if starIdx < 1 || starIdx+3 > len(rawLine) {
+		return false
+	}
+	expected, err := strconv.ParseUint(rawLine[starIdx+1:starIdx+3], 16, 8)
+	if err != nil {
+		return false
+	}
+	var sum byte
+	for i := 1; i < starIdx; i++ {
+		sum ^= rawLine[i]
+	}
+	return sum == byte(expected)
+}
+
+// DDMToDD converts NMEA degrees+decimal-minutes (e.g. "5421.1234", "N") to decimal degrees.
 func DDMToDD(ddmStr, dir string) (float64, bool) {
 	ddmStr = strings.TrimSpace(ddmStr)
 	if len(ddmStr) < 4 {
@@ -18,22 +38,45 @@ func DDMToDD(ddmStr, dir string) (float64, bool) {
 	}
 
 	val, err := strconv.ParseFloat(ddmStr, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val < 0 {
 		return 0, false
 	}
 
 	deg := math.Floor(val / 100.0)
 	mins := val - (deg * 100.0)
+	if mins < 0 || mins >= 60.0 {
+		return 0, false
+	}
 	dd := deg + (mins / 60.0)
 
 	dir = strings.ToUpper(strings.TrimSpace(dir))
-	if dir == "S" || dir == "W" {
-		dd = -dd
+	switch dir {
+	case "N":
+		if dd > 90.0 {
+			return 0, false
+		}
+		return dd, true
+	case "S":
+		if dd > 90.0 {
+			return 0, false
+		}
+		return -dd, true
+	case "E":
+		if dd > 180.0 {
+			return 0, false
+		}
+		return dd, true
+	case "W":
+		if dd > 180.0 {
+			return 0, false
+		}
+		return -dd, true
+	default:
+		return 0, false
 	}
-	return dd, true
 }
 
-// ParseNMEATime parsuje ciąg godziny NMEA np. "123456.789"
+// ParseNMEATime parses an NMEA UTC timestamp (HHMMSS[.sss]) with range validation.
 func ParseNMEATime(tStr string) (int, int, int, int, bool) {
 	tStr = strings.TrimSpace(tStr)
 	if len(tStr) < 6 {
@@ -43,8 +86,11 @@ func ParseNMEATime(tStr string) (int, int, int, int, bool) {
 	h, err1 := strconv.Atoi(tStr[0:2])
 	m, err2 := strconv.Atoi(tStr[2:4])
 	s, err3 := strconv.Atoi(tStr[4:6])
-	if err1 != nil || err2 != nil || err3 != nil {
+	if err1 != nil || err2 != nil || err3 != nil || h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 60 {
 		return 0, 0, 0, 0, false
+	}
+	if s == 60 {
+		s = 59
 	}
 
 	nanos := 0
@@ -56,14 +102,14 @@ func ParseNMEATime(tStr string) (int, int, int, int, bool) {
 		for len(fracStr) < 9 {
 			fracStr += "0"
 		}
-		if n, err := strconv.Atoi(fracStr); err == nil {
+		if n, err := strconv.Atoi(fracStr); err == nil && n >= 0 {
 			nanos = n
 		}
 	}
 	return h, m, s, nanos, true
 }
 
-// ParseNMEADate parsuje ciąg daty NMEA np. "141026" (dmy)
+// ParseNMEADate parses an NMEA DDMMYY date with calendar validation.
 func ParseNMEADate(dStr string) (int, int, int, bool) {
 	dStr = strings.TrimSpace(dStr)
 	if len(dStr) != 6 {
@@ -73,25 +119,27 @@ func ParseNMEADate(dStr string) (int, int, int, bool) {
 	d, err1 := strconv.Atoi(dStr[0:2])
 	m, err2 := strconv.Atoi(dStr[2:4])
 	y, err3 := strconv.Atoi(dStr[4:6])
-	if err1 != nil || err2 != nil || err3 != nil {
+	if err1 != nil || err2 != nil || err3 != nil || y < 0 || m < 1 || m > 12 || d < 1 || d > 31 {
 		return 0, 0, 0, false
 	}
-	// Rok: stulecie 2000
 	year := 2000 + y
 	if y > 80 {
 		year = 1900 + y
 	}
+	dt := time.Date(year, time.Month(m), d, 0, 0, 0, 0, time.UTC)
+	if dt.Year() != year || int(dt.Month()) != m || dt.Day() != d {
+		return 0, 0, 0, false
+	}
 	return year, m, d, true
 }
 
-// NMEAParser odpowiada za strumieniowe parsowanie plików NMEA / LOG
+// NMEAParser streams NMEA 0183 logs with low memory overhead.
 type NMEAParser struct {
 	profileID      string
 	filters        NMEAFilterOptions
 	lastPoint      *Point
 	lastTime       *time.Time
 	lastKnownDate  *time.Time
-	maxSpeedKmh    float64
 	totalBytes     int64
 	processedBytes int64
 	totalLines     int64
@@ -101,27 +149,39 @@ type NMEAParser struct {
 
 func NewNMEAParserWithFilters(profileID string, filters NMEAFilterOptions, lastTs *time.Time, lastLat, lastLon float64, totalBytes int64) *NMEAParser {
 	var p *Point
-	if lastLat != 0 || lastLon != 0 {
+	if (lastLat != 0 || lastLon != 0) && IsValidLatLon(lastLat, lastLon) {
 		p = &Point{Lat: lastLat, Lon: lastLon}
 	}
-	maxSpd := filters.MaxSpeedKmh
-	if maxSpd <= 0 {
-		maxSpd = 1000.0
+	var knownDate *time.Time
+	if lastTs != nil {
+		d := time.Date(lastTs.UTC().Year(), lastTs.UTC().Month(), lastTs.UTC().Day(), 0, 0, 0, 0, time.UTC)
+		knownDate = &d
 	}
 	return &NMEAParser{
 		profileID:     profileID,
 		filters:       filters,
 		lastPoint:     p,
 		lastTime:      lastTs,
-		lastKnownDate: lastTs,
-		maxSpeedKmh:   maxSpd,
+		lastKnownDate: knownDate,
 		totalBytes:    totalBytes,
 		startTime:     time.Now(),
 		lastYieldTime: time.Now(),
 	}
 }
 
-// ParseStream czyta plik NMEA linijka po linijce ze znikomym zużyciem pamięci RAM
+func findNMEAStart(line string) int {
+	for _, prefix := range []string{"$GP", "$GN", "$GL", "$GA", "$GB", "$BD", "$GS"} {
+		if idx := strings.Index(line, prefix); idx >= 0 {
+			return idx
+		}
+	}
+	if strings.HasPrefix(line, "$") {
+		return 0
+	}
+	return -1
+}
+
+// ParseStream parses an NMEA byte stream line by line.
 func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) error, onProgress func(ProgressEvent)) error {
 	scanner := bufio.NewScanner(r)
 	buf := make([]byte, 1024*1024)
@@ -135,7 +195,6 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 		rmcDate       string
 		rmcLat        float64
 		rmcLon        float64
-		rmcSpeedKmh   float64
 		rmcValid      bool
 		hasGGA        bool
 		ggaTime       string
@@ -156,12 +215,34 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 
 	curBuilder := &rawEpochBuilder{}
 	var lastCompleteSatellites []SatelliteData
-	var gsvAccumulator []SatelliteData
-	var batch []*Epoch
-	batchSize := 2000
+	// Track GSV per talker (GP, GL, GA, BD, GN) so multi-constellation blocks do not wipe each other.
+	gsvByTalker := make(map[string][]SatelliteData)
+	gsvCompleteByTalker := make(map[string][]SatelliteData)
 
-	// Natychmiastowy początkowy sygnał rozpoczęcia parsowania
+	var batch []*Epoch
+	const batchSize = 2000
+
 	np.reportProgress(onProgress, "parsing")
+
+	combineCompleteSats := func() []SatelliteData {
+		var merged []SatelliteData
+		for _, list := range gsvCompleteByTalker {
+			merged = append(merged, list...)
+		}
+		return merged
+	}
+
+	// Build timestamp using lastKnownDate and handle UTC midnight rollover cleanly.
+	buildTimeWithRollover := func(h, mi, s, ns int) time.Time {
+		dt := time.Date(np.lastKnownDate.Year(), np.lastKnownDate.Month(), np.lastKnownDate.Day(), h, mi, s, ns, time.UTC)
+		if np.lastTime != nil && dt.Before(*np.lastTime) && np.lastTime.Sub(dt) > 12*time.Hour {
+			// Rolled past 23:59:59 UTC into next calendar day
+			nextDay := np.lastKnownDate.AddDate(0, 0, 1)
+			np.lastKnownDate = &nextDay
+			dt = time.Date(nextDay.Year(), nextDay.Month(), nextDay.Day(), h, mi, s, ns, time.UTC)
+		}
+		return dt
+	}
 
 	flushBuilder := func() {
 		var epTimestamp *time.Time
@@ -169,14 +250,15 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 		hasCoord := false
 		speedKmh := 0.0
 
-		// Filtrowanie RMC: czy wymagać statusu Valid 'A'
 		if np.filters.RequireValidRMC && curBuilder.hasRMC && !curBuilder.rmcValid {
 			curBuilder = &rawEpochBuilder{}
 			return
 		}
 
-		// Filtrowanie jakości Fix i błędów z GGA
-		if curBuilder.hasGGA {
+		// Only apply GGA quality filters if GGA belongs to the same epoch time as RMC (when both present).
+		ggaMatchesRMC := !curBuilder.hasRMC || !curBuilder.hasGGA || curBuilder.rmcTime == "" || curBuilder.ggaTime == "" || curBuilder.rmcTime == curBuilder.ggaTime
+
+		if curBuilder.hasGGA && ggaMatchesRMC {
 			if np.filters.EnableFixQuality && np.filters.MinFixQuality > 0 && curBuilder.ggaFixQuality < np.filters.MinFixQuality {
 				curBuilder = &rawEpochBuilder{}
 				return
@@ -197,7 +279,6 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 			}
 		}
 
-		// Filtrowanie błędu przestrzennego PDOP / HDOP z GSA
 		if curBuilder.hasGSA {
 			if np.filters.EnablePDOP && np.filters.MaxPDOP > 0 && curBuilder.gsaPDOP > 0 && curBuilder.gsaPDOP > np.filters.MaxPDOP {
 				curBuilder = &rawEpochBuilder{}
@@ -225,9 +306,8 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 				}
 			}
 			if epTimestamp == nil && np.lastKnownDate != nil && len(curBuilder.rmcTime) >= 6 {
-				h, mi, s, ns, okTime := ParseNMEATime(curBuilder.rmcTime)
-				if okTime {
-					dt := time.Date(np.lastKnownDate.Year(), np.lastKnownDate.Month(), np.lastKnownDate.Day(), h, mi, s, ns, time.UTC)
+				if h, mi, s, ns, okTime := ParseNMEATime(curBuilder.rmcTime); okTime {
+					dt := buildTimeWithRollover(h, mi, s, ns)
 					epTimestamp = &dt
 				}
 			}
@@ -237,21 +317,20 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 			hasCoord = true
 
 			if np.lastKnownDate != nil && len(curBuilder.ggaTime) >= 6 {
-				h, mi, s, ns, okTime := ParseNMEATime(curBuilder.ggaTime)
-				if okTime {
-					dt := time.Date(np.lastKnownDate.Year(), np.lastKnownDate.Month(), np.lastKnownDate.Day(), h, mi, s, ns, time.UTC)
+				if h, mi, s, ns, okTime := ParseNMEATime(curBuilder.ggaTime); okTime {
+					dt := buildTimeWithRollover(h, mi, s, ns)
 					epTimestamp = &dt
 				}
 			}
 		}
 
-		if !hasCoord || (lat == 0 && lon == 0) {
+		if !hasCoord || !IsValidLatLon(lat, lon) || (lat == 0 && lon == 0) {
 			curBuilder = &rawEpochBuilder{}
 			return
 		}
 
-		// Prędkość ZAWSZE liczymy wyłącznie ze skoku geometrycznego (Haversine / dt), NIGDY z danych wejściowych
-		speedKmh = 0.0
+		// Compute geometric jump speed from consecutive points inside this file.
+		exceededSpeed := false
 		if np.lastPoint != nil && np.lastTime != nil && epTimestamp != nil {
 			dtSec := epTimestamp.Sub(*np.lastTime).Seconds()
 			distM := HaversineMeters(np.lastPoint.Lat, np.lastPoint.Lon, lat, lon)
@@ -259,75 +338,69 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 				speedKmh = (distM / dtSec) * 3.6
 			} else if dtSec == 0 {
 				if distM > 0.01 {
-					// Natychmiastowy skok pozycji w zerowym czasie = prędkość nieskończona
-					speedKmh = math.MaxFloat64
-				} else {
 					speedKmh = 0.0
+					exceededSpeed = true
 				}
 			} else {
-				// Czas się cofnął przy zmianie współrzędnych
-				speedKmh = math.MaxFloat64
+				// Out-of-order timestamp jump inside stream: reset speed to 0 for the new segment
+				// instead of permanently discarding all subsequent points!
+				speedKmh = 0.0
 			}
 		}
 
-		maxSpd := np.filters.MaxSpeedKmh
-		if !np.filters.EnableMaxSpeed || maxSpd <= 0 {
-			maxSpd = np.maxSpeedKmh
-		}
-		if maxSpd <= 0 {
-			maxSpd = 1000.0
-		}
-
-		if speedKmh <= maxSpd {
-			pt := Point{Lon: lon, Lat: lat}
-			sats := curBuilder.satellites
-			if len(sats) == 0 && len(lastCompleteSatellites) > 0 {
-				sats = lastCompleteSatellites
+		if np.filters.EnableMaxSpeed && np.filters.MaxSpeedKmh > 0 {
+			if exceededSpeed || speedKmh > np.filters.MaxSpeedKmh {
+				curBuilder = &rawEpochBuilder{}
+				return
 			}
-			ep := &Epoch{
-				ID:         NewUUID(),
-				ProfileID:  np.profileID,
-				Timestamp:  epTimestamp,
-				Lat:        lat,
-				Lon:        lon,
-				GeomWKT:    pt.WKT(),
-				SpeedKmh:   math.Round(speedKmh*100) / 100,
-				Satellites: sats,
-			}
-			if curBuilder.hasAlt {
-				alt := math.Round(curBuilder.ggaAlt*100) / 100
-				ep.AltitudeM = &alt
-			}
-			if curBuilder.hasGGA && curBuilder.ggaHDOP > 0 {
-				hdop := math.Round(curBuilder.ggaHDOP*100) / 100
-				ep.HDOP = &hdop
-			} else if curBuilder.hasGSA && curBuilder.gsaHDOP > 0 {
-				hdop := math.Round(curBuilder.gsaHDOP*100) / 100
-				ep.HDOP = &hdop
-			}
-			if curBuilder.hasGGA && curBuilder.ggaNumSats > 0 {
-				sats := int16(curBuilder.ggaNumSats)
-				ep.NumSatellites = &sats
-			}
-			if curBuilder.hasGGA && curBuilder.ggaFixQuality > 0 {
-				fq := int16(curBuilder.ggaFixQuality)
-				ep.FixQuality = &fq
-			}
-			if curBuilder.hasSensord {
-				gx := curBuilder.gx
-				gy := curBuilder.gy
-				gz := curBuilder.gz
-				ep.GX = &gx
-				ep.GY = &gy
-				ep.GZ = &gz
-			}
-			np.lastPoint = &pt
-			if epTimestamp != nil {
-				np.lastTime = epTimestamp
-			}
-			batch = append(batch, ep)
 		}
 
+		pt := Point{Lon: lon, Lat: lat}
+		sats := curBuilder.satellites
+		if len(sats) == 0 && len(lastCompleteSatellites) > 0 {
+			sats = lastCompleteSatellites
+		}
+		ep := &Epoch{
+			ID:         NewUUID(),
+			ProfileID:  np.profileID,
+			Timestamp:  epTimestamp,
+			Lat:        lat,
+			Lon:        lon,
+			GeomWKT:    pt.WKT(),
+			SpeedKmh:   math.Round(speedKmh*100) / 100,
+			Satellites: sats,
+		}
+		if curBuilder.hasAlt && ggaMatchesRMC {
+			alt := math.Round(curBuilder.ggaAlt*100) / 100
+			ep.AltitudeM = &alt
+		}
+		if curBuilder.hasGGA && ggaMatchesRMC && curBuilder.ggaHDOP > 0 {
+			hdop := math.Round(curBuilder.ggaHDOP*100) / 100
+			ep.HDOP = &hdop
+		} else if curBuilder.hasGSA && curBuilder.gsaHDOP > 0 {
+			hdop := math.Round(curBuilder.gsaHDOP*100) / 100
+			ep.HDOP = &hdop
+		}
+		if curBuilder.hasGGA && ggaMatchesRMC && curBuilder.ggaNumSats > 0 {
+			ns := int16(curBuilder.ggaNumSats)
+			ep.NumSatellites = &ns
+		}
+		if curBuilder.hasGGA && ggaMatchesRMC && curBuilder.ggaFixQuality > 0 {
+			fq := int16(curBuilder.ggaFixQuality)
+			ep.FixQuality = &fq
+		}
+		if curBuilder.hasSensord {
+			gx, gy, gz := curBuilder.gx, curBuilder.gy, curBuilder.gz
+			ep.GX = &gx
+			ep.GY = &gy
+			ep.GZ = &gz
+		}
+
+		np.lastPoint = &pt
+		if epTimestamp != nil {
+			np.lastTime = epTimestamp
+		}
+		batch = append(batch, ep)
 		curBuilder = &rawEpochBuilder{}
 	}
 
@@ -341,16 +414,16 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 			continue
 		}
 
-		// Obsługa prefiksów czasowych przed znakiem $
-		dollarIdx := strings.Index(rawLine, "$G")
-		if dollarIdx >= 0 {
-			rawLine = rawLine[dollarIdx:]
-		} else if !strings.HasPrefix(rawLine, "$") {
+		startIdx := findNMEAStart(rawLine)
+		if startIdx < 0 {
 			continue
 		}
+		rawLine = rawLine[startIdx:]
 
-		// Usunięcie sumy kontrolnej *XX
-		if starIdx := strings.Index(rawLine, "*"); starIdx >= 0 {
+		if starIdx := strings.IndexByte(rawLine, '*'); starIdx >= 0 {
+			if np.filters.VerifyChecksum && !VerifyNMEAChecksum(rawLine) {
+				continue
+			}
 			rawLine = rawLine[:starIdx]
 		}
 
@@ -360,23 +433,28 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 		}
 		tag := strings.ToUpper(parts[0])
 
-		if strings.HasSuffix(tag, "SENSORD") || tag == "$GSENSORD" {
+		switch {
+		case strings.HasSuffix(tag, "SENSORD") || tag == "$GSENSORD":
 			if len(parts) >= 4 {
 				if curBuilder.hasSensord {
 					flushBuilder()
 				}
-				gx, _ := strconv.ParseFloat(parts[1], 64)
-				gy, _ := strconv.ParseFloat(parts[2], 64)
-				gz, _ := strconv.ParseFloat(parts[3], 64)
-				curBuilder.hasSensord = true
-				curBuilder.gx = gx
-				curBuilder.gy = gy
-				curBuilder.gz = gz
+				gx, err1 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+				gy, err2 := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
+				gz, err3 := strconv.ParseFloat(strings.TrimSpace(parts[3]), 64)
+				if err1 == nil && err2 == nil && err3 == nil &&
+					!math.IsNaN(gx) && !math.IsNaN(gy) && !math.IsNaN(gz) &&
+					!math.IsInf(gx, 0) && !math.IsInf(gy, 0) && !math.IsInf(gz, 0) {
+					curBuilder.hasSensord = true
+					curBuilder.gx = gx
+					curBuilder.gy = gy
+					curBuilder.gz = gz
+				}
 			}
 
-		} else if strings.HasSuffix(tag, "RMC") {
+		case strings.HasSuffix(tag, "RMC"):
 			if len(parts) >= 10 {
-				if curBuilder.hasRMC {
+				if curBuilder.hasRMC || (curBuilder.hasGGA && curBuilder.ggaTime != "" && parts[1] != "" && curBuilder.ggaTime != parts[1]) {
 					flushBuilder()
 				}
 				curBuilder.hasRMC = true
@@ -394,9 +472,9 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 				}
 			}
 
-		} else if strings.HasSuffix(tag, "GGA") {
+		case strings.HasSuffix(tag, "GGA"):
 			if len(parts) >= 6 {
-				if curBuilder.hasGGA {
+				if curBuilder.hasGGA || (curBuilder.hasRMC && curBuilder.rmcTime != "" && parts[1] != "" && curBuilder.rmcTime != parts[1]) {
 					flushBuilder()
 				}
 				curBuilder.hasGGA = true
@@ -417,12 +495,12 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 							}
 						}
 						if len(parts) > 8 && parts[8] != "" {
-							if hd, err := strconv.ParseFloat(parts[8], 64); err == nil {
+							if hd, err := strconv.ParseFloat(parts[8], 64); err == nil && !math.IsNaN(hd) && !math.IsInf(hd, 0) {
 								curBuilder.ggaHDOP = hd
 							}
 						}
 						if len(parts) > 9 && parts[9] != "" {
-							if alt, err := strconv.ParseFloat(parts[9], 64); err == nil {
+							if alt, err := strconv.ParseFloat(parts[9], 64); err == nil && !math.IsNaN(alt) && !math.IsInf(alt, 0) {
 								curBuilder.ggaAlt = alt
 								curBuilder.hasAlt = true
 							}
@@ -431,32 +509,36 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 				}
 			}
 
-		} else if strings.HasSuffix(tag, "GSA") {
+		case strings.HasSuffix(tag, "GSA"):
 			if len(parts) >= 16 {
 				curBuilder.hasGSA = true
 				if len(parts) > 15 && parts[15] != "" {
-					if pd, err := strconv.ParseFloat(parts[15], 64); err == nil {
+					if pd, err := strconv.ParseFloat(parts[15], 64); err == nil && !math.IsNaN(pd) && !math.IsInf(pd, 0) {
 						curBuilder.gsaPDOP = pd
 					}
 				}
 				if len(parts) > 16 && parts[16] != "" {
-					if hd, err := strconv.ParseFloat(parts[16], 64); err == nil {
+					if hd, err := strconv.ParseFloat(parts[16], 64); err == nil && !math.IsNaN(hd) && !math.IsInf(hd, 0) {
 						curBuilder.gsaHDOP = hd
 					}
 				}
 				if len(parts) > 17 && parts[17] != "" {
-					if vd, err := strconv.ParseFloat(parts[17], 64); err == nil {
+					if vd, err := strconv.ParseFloat(parts[17], 64); err == nil && !math.IsNaN(vd) && !math.IsInf(vd, 0) {
 						curBuilder.gsaVDOP = vd
 					}
 				}
 			}
 
-		} else if strings.HasSuffix(tag, "GSV") {
+		case strings.HasSuffix(tag, "GSV"):
 			if len(parts) >= 4 {
+				talker := tag
+				if len(talker) >= 3 {
+					talker = talker[1:3]
+				}
 				totMsg, _ := strconv.Atoi(parts[1])
 				msgNum, _ := strconv.Atoi(parts[2])
 				if msgNum == 1 {
-					gsvAccumulator = nil
+					gsvByTalker[talker] = nil
 				}
 				if len(parts) >= 8 {
 					for sIdx := 4; sIdx+3 < len(parts); sIdx += 4 {
@@ -464,7 +546,7 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 						elev, _ := strconv.Atoi(parts[sIdx+1])
 						azim, _ := strconv.Atoi(parts[sIdx+2])
 						if prn > 0 {
-							gsvAccumulator = append(gsvAccumulator, SatelliteData{
+							gsvByTalker[talker] = append(gsvByTalker[talker], SatelliteData{
 								PRN:       int16(prn),
 								Elevation: int16(elev),
 								Azimuth:   int16(azim),
@@ -472,20 +554,21 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 						}
 					}
 				}
-				if totMsg > 0 && msgNum >= totMsg && len(gsvAccumulator) > 0 {
-					lastCompleteSatellites = make([]SatelliteData, len(gsvAccumulator))
-					copy(lastCompleteSatellites, gsvAccumulator)
+				if totMsg > 0 && msgNum >= totMsg {
+					acc := gsvByTalker[talker]
+					copied := make([]SatelliteData, len(acc))
+					copy(copied, acc)
+					gsvCompleteByTalker[talker] = copied
+					lastCompleteSatellites = combineCompleteSats()
 					curBuilder.satellites = lastCompleteSatellites
 				}
 			}
 		}
 
-		// Ciągłe raportowanie postępu co ~800ms
 		if time.Since(np.lastYieldTime) > 800*time.Millisecond {
 			np.reportProgress(onProgress, "parsing")
 		}
 
-		// Okresowy flush partii do OSRM i bazy
 		if len(batch) >= batchSize {
 			np.reportProgress(onProgress, "matching")
 			if err := onBatch(batch); err != nil {
@@ -503,7 +586,6 @@ func (np *NMEAParser) ParseStream(r io.Reader, onBatch func(epochs []*Epoch) err
 		}
 	}
 
-	np.reportProgress(onProgress, "done")
 	return scanner.Err()
 }
 
@@ -515,7 +597,7 @@ func (np *NMEAParser) reportProgress(onProgress func(ProgressEvent), stage strin
 	elapsed := time.Since(np.startTime).Seconds()
 	var speedMB float64
 	var etaSec int64
-	var etaStr = "--:--"
+	etaStr := "--:--"
 	pct := 1
 
 	if np.totalBytes > 0 {
@@ -561,4 +643,3 @@ func (np *NMEAParser) reportProgress(onProgress func(ProgressEvent), stage strin
 		Message:        fmt.Sprintf("Przetwarzanie (ETA: ~%s, %.1f MB/s)...", etaStr, speedMB),
 	})
 }
-

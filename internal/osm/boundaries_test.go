@@ -40,8 +40,9 @@ func TestAdminLevelMeta(t *testing.T) {
 		"4": {"voivodeship", 4},
 		"6": {"county", 5},
 		"7": {"commune", 6},
-		"8": {"locality", 7},
-		"9": {"district", 8},
+		"8":  {"locality", 7},
+		"10": {"locality", 7},
+		"9":  {"district", 8},
 	}
 	for k, want := range valid {
 		lvl, ord, _, ok := adminLevelMeta(k)
@@ -49,7 +50,7 @@ func TestAdminLevelMeta(t *testing.T) {
 			t.Errorf("adminLevelMeta(%q) = (%q, %d, %v), want (%q, %d, true)", k, lvl, ord, ok, want.level, want.order)
 		}
 	}
-	for _, bad := range []string{"", "3", "5", "10", "11"} {
+	for _, bad := range []string{"", "3", "5", "11"} {
 		if _, _, _, ok := adminLevelMeta(bad); ok {
 			t.Errorf("adminLevelMeta(%q) expected false", bad)
 		}
@@ -149,6 +150,22 @@ func TestStreetNameAndDiscoverySchemaHelpers(t *testing.T) {
 	v := int64(42)
 	if got := firstNonNilInt64(nil, &v, nil); got == nil || *got != 42 {
 		t.Errorf("firstNonNilInt64 failed: %v", got)
+	}
+	// Tie-breaker test: DK91 (priority 3) must beat DW211 (priority 4) and 211 (priority 4) even if lexicographically larger
+	if got := pickBestRoadRef(map[string]int{"211": 5, "DK91": 5}, 10); got != "DK91" {
+		t.Errorf("pickBestRoadRef priority tie-breaker = %q, want DK91", got)
+	}
+	if got := pickBestRoadRef(map[string]int{"S7": 2, "A1": 2}, 4); got != "A1" {
+		t.Errorf("pickBestRoadRef A1 vs S7 = %q, want A1", got)
+	}
+	if mph := parseRoadSpeed("secondary", "50 mph"); mph < 80 || mph > 81 {
+		t.Errorf("parseRoadSpeed(50 mph) = %.2f, want ~80.47", mph)
+	}
+	if got := normalizeSearchText("Gdańsk", "ul. Świętojańska"); got != "gdansk ul. swietojanska" {
+		t.Errorf("normalizeSearchText = %q", got)
+	}
+	if d := haversineMeters(0, 0, 0, 180); d < 20000000 {
+		t.Errorf("haversineMeters antipodal = %f", d)
 	}
 	if err := db.EnsureDiscoverySchema(context.Background(), nil); err == nil {
 		t.Errorf("expected error for nil pool in EnsureDiscoverySchema")

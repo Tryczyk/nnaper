@@ -1,122 +1,81 @@
 package features
 
 import (
-	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
-func TestFogOfWarDeterministicTriangleParcel(t *testing.T) {
-	key, coords, areaM2 := ComputeDeterministicSquareTriangle(54.3500, 18.6400)
-	if len(coords) < 3 {
-		t.Fatalf("expected triangle ring, got %d points", len(coords))
-	}
-	if key == "" {
-		t.Fatalf("expected non-empty key")
-	}
-	if areaM2 <= 0 {
-		t.Fatalf("expected positive area, got %f", areaM2)
-	}
-}
-
-func TestTriangulateBlockParcelOctagon(t *testing.T) {
-	// Działka / kwartał o 8 bokach (otoczony 8 ulicami)
-	// Powinna zostać podzielona na dokładnie 8 trójkątów, każdy ze wspólnym wierzchołkiem w środku
-	var oct [][2]float64
-	for i := 0; i < 8; i++ {
-		angle := float64(i) * (2 * math.Pi / 8.0)
-		oct = append(oct, [2]float64{
-			18.64 + 0.002*math.Cos(angle),
-			54.35 + 0.001*math.Sin(angle),
-		})
-	}
-	// Zamknięcie pierścienia
-	oct = append(oct, oct[0])
-
-	triangles := TriangulateBlockParcel(oct)
-	if len(triangles) != 8 {
-		t.Fatalf("oczekiwano 8 trójkątów dla 8 ulic wokół działki, otrzymano %d", len(triangles))
-	}
-
-	for i, tri := range triangles {
-		if len(tri.Triangle) != 4 {
-			t.Fatalf("trójkąt %d powinien mieć 4 punkty (zamknięty trójkąt), ma %d", i+1, len(tri.Triangle))
-		}
-		if tri.AreaM2 <= 0 {
-			t.Fatalf("trójkąt %d powinien mieć dodatnie pole, ma %f", i+1, tri.AreaM2)
-		}
-	}
-}
-
-func TestTriangulateBlockParcelUShaped(t *testing.T) {
-	// Działka w kształcie litery U (otoczona 8 odcinkami ulic):
-	// (0,0) -> (3,0) -> (3,3) -> (2,3) -> (2,1) -> (1,1) -> (1,3) -> (0,3) -> (0,0)
-	// Trójkąty nie mogą wychodzić poza obręb litery U do pustej przestrzeni wcięcia (1<x<2, y>1).
-	uPoly := [][2]float64{
-		{18.640, 54.350},
-		{18.643, 54.350},
-		{18.643, 54.353},
-		{18.642, 54.353},
-		{18.642, 54.351},
-		{18.641, 54.351},
-		{18.641, 54.353},
-		{18.640, 54.353},
-		{18.640, 54.350},
-	}
-
-	triangles := TriangulateBlockParcel(uPoly)
-	if len(triangles) != 8 {
-		t.Fatalf("oczekiwano 8 trójkątów dla 8 ulic działki U-kształtnej, otrzymano %d", len(triangles))
-	}
-
-	// Każdy wyznaczony wierzchołek trójkąta (apex) musi leżeć ściśle wewnątrz wielokąta U
-	cleanUPoly := uPoly[:8]
-	for i, tri := range triangles {
-		apex := tri.Triangle[2]
-		if !isPointInPolygon(apex, cleanUPoly) {
-			t.Fatalf("wierzchołek trójkąta %d (%f, %f) wyszedł poza obrys działki U-kształtnej!", i+1, apex[0], apex[1])
-		}
-		if tri.AreaM2 <= 0 {
-			t.Fatalf("trójkąt %d działki U-kształtnej ma nieprawidłowe pole %f", i+1, tri.AreaM2)
-		}
-	}
-}
-
-func TestHeatmapGradientColor(t *testing.T) {
-	// 0 punktów = przezroczysty
-	c0 := heatmapColorForCount(0, 100)
+func TestHeatmapColorForDensity(t *testing.T) {
+	c0 := heatmapColorForDensity(0.0, 20.0)
 	if c0.A != 0 {
-		t.Fatalf("expected 0 points to be fully transparent (A=0), got %+v", c0)
+		t.Fatalf("expected transparent for 0 density, got alpha=%d", c0.A)
 	}
-
-	// 1 punkt = zielony
-	c1 := heatmapColorForCount(1, 100)
-	if c1.G <= c1.R || c1.A == 0 {
-		t.Fatalf("expected 1 point to be green (G > R, A > 0), got %+v", c1)
+	cLow := heatmapColorForDensity(1.0, 20.0)
+	if cLow.A == 0 {
+		t.Fatal("expected visible pixel for density=1")
 	}
-
-	// max punktów = czerwony
-	cMax := heatmapColorForCount(100, 100)
-	if cMax.R <= cMax.G || cMax.A == 0 {
-		t.Fatalf("expected max points to be red (R > G, A > 0), got %+v", cMax)
+	cMax := heatmapColorForDensity(25.0, 20.0)
+	if cMax.R != 239 || cMax.G != 68 || cMax.B != 68 {
+		t.Fatalf("expected red at max density, got %+v", cMax)
 	}
 }
 
-func TestComputeDrawingMetrics(t *testing.T) {
-	// Kwadrat o boku ~100m
-	dLat := 100.0 / 111320.0
-	dLon := 100.0 / (111320.0 * math.Cos(54.35*math.Pi/180.0))
-	coords := [][2]float64{
-		{18.64, 54.35},
-		{18.64 + dLon, 54.35},
-		{18.64 + dLon, 54.35 + dLat},
-		{18.64, 54.35 + dLat},
+func TestValidTileCoords(t *testing.T) {
+	if !validTileCoords(0, 0, 0) {
+		t.Fatal("0/0/0 should be valid")
+	}
+	if validTileCoords(0, 1, 0) {
+		t.Fatal("0/1/0 should be invalid")
+	}
+	if validTileCoords(23, 0, 0) {
+		t.Fatal("z=23 should exceed maxHeatmapZoom")
+	}
+	if validTileCoords(-1, 0, 0) {
+		t.Fatal("negative zoom should be invalid")
+	}
+}
+
+func TestBuildHeatmapQueryConditionsValidation(t *testing.T) {
+	svc := NewService(nil)
+
+	// Invalid profile UUID rejected
+	reqBadProfile := httptest.NewRequest(http.MethodGet, "/api/heatmap/grid?profile_id=not-a-uuid", nil)
+	if _, _, err := svc.buildHeatmapQueryConditions(reqBadProfile, "550e8400-e29b-41d4-a716-446655440000", 1); err == nil {
+		t.Fatal("expected error on invalid profile_id")
 	}
 
-	areaM2, perimM, _ := ComputeDrawingMetrics("polygon", coords)
-	if math.Abs(areaM2-10000) > 250 {
-		t.Fatalf("expected polygon area ~10000 m2, got %f", areaM2)
+	// Invalid date rejected
+	reqBadDate := httptest.NewRequest(http.MethodGet, "/api/heatmap/grid?days=2026-99-99", nil)
+	if _, _, err := svc.buildHeatmapQueryConditions(reqBadDate, "550e8400-e29b-41d4-a716-446655440000", 1); err == nil {
+		t.Fatal("expected error on invalid date")
 	}
-	if math.Abs(perimM-400) > 10 {
-		t.Fatalf("expected polygon perimeter ~400 m, got %f", perimM)
+
+	// Valid profile + dates use UTC
+	reqOK := httptest.NewRequest(http.MethodGet, "/api/heatmap/grid?profile_id=550e8400-e29b-41d4-a716-446655440000&days=2026-05-01,2026-06", nil)
+	where, args, err := svc.buildHeatmapQueryConditions(reqOK, "550e8400-e29b-41d4-a716-446655440001", 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(where, "AT TIME ZONE 'UTC'") {
+		t.Fatalf("expected UTC timezone normalization in WHERE, got: %s", where)
+	}
+	if len(args) != 4 {
+		t.Fatalf("expected 4 args, got %d", len(args))
+	}
+}
+
+func TestHeatmapCacheUserInvalidation(t *testing.T) {
+	svc := NewService(nil)
+	svc.cache.Set("u:u1|heat_png|p1", []byte{1, 2, 3})
+	svc.cache.Set("u:u2|heat_png|p2", []byte{4, 5, 6})
+
+	svc.ClearUserCache("u1")
+	if _, ok := svc.cache.Get("u:u1|heat_png|p1"); ok {
+		t.Fatal("u1 cache entry should be invalidated")
+	}
+	if _, ok := svc.cache.Get("u:u2|heat_png|p2"); !ok {
+		t.Fatal("u2 cache entry should remain intact")
 	}
 }

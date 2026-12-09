@@ -250,6 +250,11 @@ func (s *Service) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if osm.IsBoundariesIndexing() {
+		writeDetailError(w, http.StatusConflict, "Trwa indeksowanie granic OSM. Spróbuj ponownie za chwilę.")
+		return
+	}
+
 	count, err := RefreshUserCoverage(r.Context(), s.pool, user.UserID, profileID)
 	if err != nil {
 		writeDetailError(w, http.StatusInternalServerError, "Błąd odświeżania pokrycia dróg.")

@@ -2,35 +2,68 @@ package parser
 
 import (
 	"bufio"
+	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// ParseCSVStream strumieniowo parsuje pliki CSV z automatycznym wykrywaniem kolumn
+func parseCSVFloat(raw string) (float64, bool) {
+	cleaned := strings.Replace(strings.TrimSpace(raw), ",", ".", 1)
+	if cleaned == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(cleaned, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+// ParseCSVStream streams CSV files using encoding/csv with UTF-8 BOM stripping,
+// semicolon/comma delimiter autodetection, and strict coordinate validation.
 func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch func([]*Epoch) error, onProgress func(ProgressEvent)) error {
-	scanner := bufio.NewScanner(r)
-	buf := make([]byte, 1024*1024)
-	scanner.Buffer(buf, 10*1024*1024)
+	br := bufio.NewReaderSize(r, 256*1024)
 
-	if !scanner.Scan() {
-		return fmt.Errorf("pusty plik CSV")
+	// Strip optional UTF-8 BOM (EF BB BF) before reading header.
+	if bom, err := br.Peek(3); err == nil && len(bom) == 3 && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF {
+		_, _ = br.Discard(3)
 	}
 
-	headerLine := scanner.Text()
-	delim := ","
-	if strings.Contains(headerLine, ";") && strings.Count(headerLine, ";") > strings.Count(headerLine, ",") {
-		delim = ";"
+	// Peek first line to detect ',' vs ';' delimiter.
+	peekBytes, _ := br.Peek(4096)
+	firstLine := string(peekBytes)
+	if idx := strings.IndexByte(firstLine, '\n'); idx >= 0 {
+		firstLine = firstLine[:idx]
+	}
+	delim := ','
+	if strings.Count(firstLine, ";") > strings.Count(firstLine, ",") {
+		delim = ';'
 	}
 
-	rawHeaders := strings.Split(headerLine, delim)
+	cr := csv.NewReader(br)
+	cr.Comma = delim
+	cr.FieldsPerRecord = -1
+	cr.LazyQuotes = true
+
+	rawHeaders, err := cr.Read()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return fmt.Errorf("pusty plik CSV")
+		}
+		return fmt.Errorf("błąd odczytu nagłówka CSV: %w", err)
+	}
+
 	latIdx, lonIdx, timeIdx, altIdx := -1, -1, -1, -1
 	gxIdx, gyIdx, gzIdx := -1, -1, -1
 
 	for i, h := range rawHeaders {
-		norm := strings.ToLower(strings.Trim(strings.TrimSpace(h), `"'`))
+		norm := strings.TrimPrefix(strings.TrimSpace(h), "\ufeff")
+		norm = strings.ToLower(strings.Trim(norm, `"'`))
 		norm = strings.ReplaceAll(norm, "-", "_")
 		norm = strings.ReplaceAll(norm, " ", "_")
 
@@ -57,38 +90,35 @@ func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 	}
 
 	var batch []*Epoch
-	batchSize := 4000
+	const batchSize = 4000
 	var lines int64
-	var processedBytes int64 = int64(len(headerLine) + 1)
 	startTime := time.Now()
 	lastYield := time.Now()
 
-	for scanner.Scan() {
-		lines++
-		lineBytes := scanner.Bytes()
-		processedBytes += int64(len(lineBytes) + 1)
-
-		lineStr := string(lineBytes)
-		if len(strings.TrimSpace(lineStr)) == 0 {
+	for {
+		parts, readErr := cr.Read()
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			// Skip malformed CSV rows rather than aborting the whole file.
 			continue
 		}
+		lines++
 
-		parts := strings.Split(lineStr, delim)
 		if len(parts) <= latIdx || len(parts) <= lonIdx {
 			continue
 		}
 
-		latStr := strings.Replace(strings.Trim(parts[latIdx], `"' `), ",", ".", 1)
-		lonStr := strings.Replace(strings.Trim(parts[lonIdx], `"' `), ",", ".", 1)
-		lat, errLat := strconv.ParseFloat(latStr, 64)
-		lon, errLon := strconv.ParseFloat(lonStr, 64)
-		if errLat != nil || errLon != nil {
+		lat, okLat := parseCSVFloat(parts[latIdx])
+		lon, okLon := parseCSVFloat(parts[lonIdx])
+		if !okLat || !okLon || !IsValidLatLon(lat, lon) {
 			continue
 		}
 
 		var ts *time.Time
 		if timeIdx >= 0 && timeIdx < len(parts) {
-			tStr := strings.Trim(parts[timeIdx], `"' `)
+			tStr := strings.TrimSpace(parts[timeIdx])
 			if tStr != "" {
 				clean := strings.Replace(tStr, "Z", "+00:00", 1)
 				for _, layout := range []string{
@@ -108,31 +138,30 @@ func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 
 		var alt *float64
 		if altIdx >= 0 && altIdx < len(parts) {
-			cleanAlt := strings.Replace(strings.Trim(parts[altIdx], `"' `), ",", ".", 1)
-			if v, err := strconv.ParseFloat(cleanAlt, 64); err == nil {
+			if v, ok := parseCSVFloat(parts[altIdx]); ok {
 				alt = &v
 			}
 		}
 
 		var gx, gy, gz *float64
 		if gxIdx >= 0 && gxIdx < len(parts) {
-			if v, err := strconv.ParseFloat(strings.Trim(parts[gxIdx], `"' `), 64); err == nil {
+			if v, ok := parseCSVFloat(parts[gxIdx]); ok {
 				gx = &v
 			}
 		}
 		if gyIdx >= 0 && gyIdx < len(parts) {
-			if v, err := strconv.ParseFloat(strings.Trim(parts[gyIdx], `"' `), 64); err == nil {
+			if v, ok := parseCSVFloat(parts[gyIdx]); ok {
 				gy = &v
 			}
 		}
 		if gzIdx >= 0 && gzIdx < len(parts) {
-			if v, err := strconv.ParseFloat(strings.Trim(parts[gzIdx], `"' `), 64); err == nil {
+			if v, ok := parseCSVFloat(parts[gzIdx]); ok {
 				gz = &v
 			}
 		}
 
 		p := Point{Lon: lon, Lat: lat}
-		ep := &Epoch{
+		batch = append(batch, &Epoch{
 			ID:        NewUUID(),
 			ProfileID: profileID,
 			Timestamp: ts,
@@ -143,8 +172,7 @@ func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 			GX:        gx,
 			GY:        gy,
 			GZ:        gz,
-		}
-		batch = append(batch, ep)
+		})
 
 		if len(batch) >= batchSize {
 			if err := onBatch(batch); err != nil {
@@ -154,7 +182,7 @@ func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 
 			if time.Since(lastYield) > 800*time.Millisecond {
 				lastYield = time.Now()
-				reportGenericProgress(onProgress, startTime, processedBytes, totalBytes, lines, "matching")
+				reportGenericProgress(onProgress, startTime, cr.InputOffset(), totalBytes, lines, "matching")
 			}
 		}
 	}
@@ -165,7 +193,5 @@ func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 		}
 	}
 
-	reportGenericProgress(onProgress, startTime, totalBytes, totalBytes, lines, "done")
-	return scanner.Err()
+	return nil
 }
-

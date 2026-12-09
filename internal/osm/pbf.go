@@ -9,6 +9,12 @@ import (
 	"os"
 )
 
+const (
+	maxBlobHeaderSize   = 64 * 1024
+	maxBlobEncodedSize  = 64 * 1024 * 1024
+	maxBlobDecodedBytes = 64 * 1024 * 1024
+)
+
 // NodeData reprezentuje węzeł OSM z współrzędnymi i tagami.
 type NodeData struct {
 	ID   int64
@@ -60,14 +66,14 @@ func ReadPBFFromReader(r io.Reader, cb Callbacks) error {
 	lenBuf := make([]byte, 4)
 	for {
 		_, err := io.ReadFull(r, lenBuf)
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
+		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("błąd odczytu długości nagłówka BlobHeader: %w", err)
 		}
 		headerSize := int(binary.BigEndian.Uint32(lenBuf))
-		if headerSize <= 0 || headerSize > 64*1024 {
+		if headerSize <= 0 || headerSize > maxBlobHeaderSize {
 			return fmt.Errorf("nieprawidłowy rozmiar BlobHeader: %d", headerSize)
 		}
 
@@ -80,7 +86,7 @@ func ReadPBFFromReader(r io.Reader, cb Callbacks) error {
 		if err != nil {
 			return err
 		}
-		if dataSize <= 0 || dataSize > 64*1024*1024 {
+		if dataSize <= 0 || dataSize > maxBlobEncodedSize {
 			return fmt.Errorf("nieprawidłowy rozmiar Blob: %d", dataSize)
 		}
 
@@ -90,6 +96,9 @@ func ReadPBFFromReader(r io.Reader, cb Callbacks) error {
 		}
 
 		if blobType != "OSMData" {
+			continue
+		}
+		if cb.OnNode == nil && cb.OnWay == nil && cb.OnRelation == nil {
 			continue
 		}
 
@@ -124,6 +133,9 @@ func parseBlobHeader(b []byte) (blobType string, dataSize int, err error) {
 			}
 			pos += vn
 			if fieldNum == 3 {
+				if val > maxBlobEncodedSize {
+					return "", 0, fmt.Errorf("nieprawidłowy rozmiar Blob: %d", val)
+				}
 				dataSize = int(val)
 			}
 		case 2:
@@ -150,7 +162,7 @@ func decodeBlob(b []byte) ([]byte, error) {
 	pos := 0
 	var rawData []byte
 	var zlibData []byte
-	var rawSize int
+	var rawSize uint64
 
 	for pos < len(b) {
 		tag, n := readUvarint(b[pos:])
@@ -169,7 +181,7 @@ func decodeBlob(b []byte) ([]byte, error) {
 			}
 			pos += vn
 			if fieldNum == 2 {
-				rawSize = int(val)
+				rawSize = val
 			}
 		case 2:
 			sub, sn := readLengthDelimited(b[pos:])
@@ -192,28 +204,43 @@ func decodeBlob(b []byte) ([]byte, error) {
 	}
 
 	if len(rawData) > 0 {
+		if len(rawData) > maxBlobDecodedBytes {
+			return nil, fmt.Errorf("rozmiar surowego bloku przekracza limit %d bajtów", maxBlobDecodedBytes)
+		}
 		return rawData, nil
 	}
 	if len(zlibData) > 0 {
+		if rawSize > maxBlobDecodedBytes {
+			return nil, fmt.Errorf("deklarowany rozmiar bloku zlib (%d) przekracza limit %d bajtów", rawSize, maxBlobDecodedBytes)
+		}
 		zr, err := zlib.NewReader(bytes.NewReader(zlibData))
 		if err != nil {
 			return nil, err
 		}
 		defer zr.Close()
-		if rawSize > 0 && rawSize < 64*1024*1024 {
-			out := make([]byte, rawSize)
-			_, err := io.ReadFull(zr, out)
-			if err == nil {
-				return out, nil
+
+		var buf bytes.Buffer
+		if rawSize > 0 {
+			hint := int(rawSize)
+			if hint > 4*1024*1024 {
+				hint = 4 * 1024 * 1024
 			}
+			buf.Grow(hint)
 		}
-		return io.ReadAll(zr)
+		limited := io.LimitReader(zr, maxBlobDecodedBytes+1)
+		if _, err := buf.ReadFrom(limited); err != nil {
+			return nil, fmt.Errorf("błąd dekompresji bloku zlib: %w", err)
+		}
+		if buf.Len() > maxBlobDecodedBytes {
+			return nil, fmt.Errorf("zdekompresowany blok przekracza limit %d bajtów", maxBlobDecodedBytes)
+		}
+		return buf.Bytes(), nil
 	}
 	return nil, fmt.Errorf("pusty blok Blob")
 }
 
 func parsePrimitiveBlock(b []byte, cb Callbacks) error {
-	var stringTable []string
+	var rawStringTable []byte
 	var groups [][]byte
 	granularity := int64(100)
 	latOffset := int64(0)
@@ -252,7 +279,7 @@ func parsePrimitiveBlock(b []byte, cb Callbacks) error {
 			pos += sn
 			switch fieldNum {
 			case 1:
-				stringTable = parseStringTable(sub)
+				rawStringTable = sub
 			case 2:
 				groups = append(groups, sub)
 			}
@@ -265,8 +292,18 @@ func parsePrimitiveBlock(b []byte, cb Callbacks) error {
 		}
 	}
 
+	var stringTable []string
+	stringTableDecoded := false
+	getStringTable := func() []string {
+		if !stringTableDecoded {
+			stringTable = parseStringTable(rawStringTable)
+			stringTableDecoded = true
+		}
+		return stringTable
+	}
+
 	for _, g := range groups {
-		parsePrimitiveGroup(g, stringTable, granularity, latOffset, lonOffset, cb)
+		parsePrimitiveGroup(g, getStringTable, granularity, latOffset, lonOffset, cb)
 	}
 	return nil
 }
@@ -302,7 +339,7 @@ func parseStringTable(b []byte) []string {
 	return out
 }
 
-func parsePrimitiveGroup(b []byte, st []string, granularity, latOffset, lonOffset int64, cb Callbacks) {
+func parsePrimitiveGroup(b []byte, getST func() []string, granularity, latOffset, lonOffset int64, cb Callbacks) {
 	pos := 0
 	for pos < len(b) {
 		tag, n := readUvarint(b[pos:])
@@ -331,23 +368,23 @@ func parsePrimitiveGroup(b []byte, st []string, granularity, latOffset, lonOffse
 		switch fieldNum {
 		case 1:
 			if cb.OnNode != nil {
-				if n, ok := parseSingleNode(sub, st, granularity, latOffset, lonOffset); ok {
+				if n, ok := parseSingleNode(sub, getST(), granularity, latOffset, lonOffset); ok {
 					cb.OnNode(n)
 				}
 			}
 		case 2:
 			if cb.OnNode != nil {
-				parseDenseNodes(sub, st, granularity, latOffset, lonOffset, cb.OnNode)
+				parseDenseNodes(sub, getST(), granularity, latOffset, lonOffset, cb.OnNode)
 			}
 		case 3:
 			if cb.OnWay != nil {
-				if w, ok := parseWay(sub, st); ok {
+				if w, ok := parseWay(sub, getST()); ok {
 					cb.OnWay(w)
 				}
 			}
 		case 4:
 			if cb.OnRelation != nil {
-				if r, ok := parseRelation(sub, st); ok {
+				if r, ok := parseRelation(sub, getST()); ok {
 					cb.OnRelation(r)
 				}
 			}
@@ -377,6 +414,10 @@ func parseSingleNode(b []byte, st []string, granularity, latOffset, lonOffset in
 			switch fieldNum {
 			case 1:
 				id = decodeZigZag(val)
+			case 2:
+				keys = append(keys, uint32(val))
+			case 3:
+				vals = append(vals, uint32(val))
 			case 8:
 				rawLat = decodeZigZag(val)
 			case 9:
@@ -390,9 +431,9 @@ func parseSingleNode(b []byte, st []string, granularity, latOffset, lonOffset in
 			pos += sn
 			switch fieldNum {
 			case 2:
-				keys = unpackUint32(sub)
+				keys = append(keys, unpackUint32(sub)...)
 			case 3:
-				vals = unpackUint32(sub)
+				vals = append(vals, unpackUint32(sub)...)
 			}
 		default:
 			sn := skipField(b[pos:], wireType)
@@ -405,9 +446,10 @@ func parseSingleNode(b []byte, st []string, granularity, latOffset, lonOffset in
 	var tags map[string]string
 	if len(keys) > 0 && len(keys) == len(vals) {
 		tags = make(map[string]string, len(keys))
+		stLen := uint64(len(st))
 		for i := range keys {
-			kIdx, vIdx := int(keys[i]), int(vals[i])
-			if kIdx < len(st) && vIdx < len(st) {
+			kIdx, vIdx := uint64(keys[i]), uint64(vals[i])
+			if kIdx < stLen && vIdx < stLen {
 				tags[st[kIdx]] = st[vIdx]
 			}
 		}
@@ -455,6 +497,7 @@ func parseDenseNodes(b []byte, st []string, granularity, latOffset, lonOffset in
 
 	var curID, curLat, curLon int64
 	idPos, latPos, lonPos, kvPos := 0, 0, 0, 0
+	stLen := uint64(len(st))
 
 	for idPos < len(idBytes) && latPos < len(latBytes) && lonPos < len(lonBytes) {
 		dID, n1 := readUvarint(idBytes[idPos:])
@@ -491,8 +534,8 @@ func parseDenseNodes(b []byte, st []string, granularity, latOffset, lonOffset in
 			if tags == nil {
 				tags = make(map[string]string)
 			}
-			if int(kIdx) < len(st) && int(vIdx) < len(st) {
-				tags[st[int(kIdx)]] = st[int(vIdx)]
+			if kIdx < stLen && vIdx < stLen {
+				tags[st[kIdx]] = st[vIdx]
 			}
 		}
 
@@ -510,7 +553,8 @@ func parseDenseNodes(b []byte, st []string, granularity, latOffset, lonOffset in
 func parseWay(b []byte, st []string) (WayData, bool) {
 	var id int64
 	var keys, vals []uint32
-	var refsBytes []byte
+	var nodeIDs []int64
+	var curRef int64
 	pos := 0
 	for pos < len(b) {
 		tag, n := readUvarint(b[pos:])
@@ -527,8 +571,16 @@ func parseWay(b []byte, st []string) (WayData, bool) {
 				return WayData{}, false
 			}
 			pos += vn
-			if fieldNum == 1 {
+			switch fieldNum {
+			case 1:
 				id = int64(val)
+			case 2:
+				keys = append(keys, uint32(val))
+			case 3:
+				vals = append(vals, uint32(val))
+			case 8:
+				curRef += decodeZigZag(val)
+				nodeIDs = append(nodeIDs, curRef)
 			}
 		case 2:
 			sub, sn := readLengthDelimited(b[pos:])
@@ -538,11 +590,20 @@ func parseWay(b []byte, st []string) (WayData, bool) {
 			pos += sn
 			switch fieldNum {
 			case 2:
-				keys = unpackUint32(sub)
+				keys = append(keys, unpackUint32(sub)...)
 			case 3:
-				vals = unpackUint32(sub)
+				vals = append(vals, unpackUint32(sub)...)
 			case 8:
-				refsBytes = sub
+				rPos := 0
+				for rPos < len(sub) {
+					dRef, rn := readUvarint(sub[rPos:])
+					if rn <= 0 {
+						break
+					}
+					rPos += rn
+					curRef += decodeZigZag(dRef)
+					nodeIDs = append(nodeIDs, curRef)
+				}
 			}
 		default:
 			sn := skipField(b[pos:], wireType)
@@ -553,25 +614,13 @@ func parseWay(b []byte, st []string) (WayData, bool) {
 		}
 	}
 
-	var nodeIDs []int64
-	var curRef int64
-	rPos := 0
-	for rPos < len(refsBytes) {
-		dRef, n := readUvarint(refsBytes[rPos:])
-		if n <= 0 {
-			break
-		}
-		rPos += n
-		curRef += decodeZigZag(dRef)
-		nodeIDs = append(nodeIDs, curRef)
-	}
-
 	var tags map[string]string
 	if len(keys) > 0 && len(keys) == len(vals) {
 		tags = make(map[string]string, len(keys))
+		stLen := uint64(len(st))
 		for i := range keys {
-			kIdx, vIdx := int(keys[i]), int(vals[i])
-			if kIdx < len(st) && vIdx < len(st) {
+			kIdx, vIdx := uint64(keys[i]), uint64(vals[i])
+			if kIdx < stLen && vIdx < stLen {
 				tags[st[kIdx]] = st[vIdx]
 			}
 		}
@@ -582,7 +631,8 @@ func parseWay(b []byte, st []string) (WayData, bool) {
 func parseRelation(b []byte, st []string) (RelationData, bool) {
 	var id int64
 	var keys, vals, rolesIdx, typesList []uint32
-	var memidsBytes []byte
+	var memIDs []int64
+	var curMem int64
 	pos := 0
 	for pos < len(b) {
 		tag, n := readUvarint(b[pos:])
@@ -599,8 +649,20 @@ func parseRelation(b []byte, st []string) (RelationData, bool) {
 				return RelationData{}, false
 			}
 			pos += vn
-			if fieldNum == 1 {
+			switch fieldNum {
+			case 1:
 				id = int64(val)
+			case 2:
+				keys = append(keys, uint32(val))
+			case 3:
+				vals = append(vals, uint32(val))
+			case 8:
+				rolesIdx = append(rolesIdx, uint32(val))
+			case 9:
+				curMem += decodeZigZag(val)
+				memIDs = append(memIDs, curMem)
+			case 10:
+				typesList = append(typesList, uint32(val))
 			}
 		case 2:
 			sub, sn := readLengthDelimited(b[pos:])
@@ -610,15 +672,24 @@ func parseRelation(b []byte, st []string) (RelationData, bool) {
 			pos += sn
 			switch fieldNum {
 			case 2:
-				keys = unpackUint32(sub)
+				keys = append(keys, unpackUint32(sub)...)
 			case 3:
-				vals = unpackUint32(sub)
+				vals = append(vals, unpackUint32(sub)...)
 			case 8:
-				rolesIdx = unpackUint32(sub)
+				rolesIdx = append(rolesIdx, unpackUint32(sub)...)
 			case 9:
-				memidsBytes = sub
+				mPos := 0
+				for mPos < len(sub) {
+					dMem, mn := readUvarint(sub[mPos:])
+					if mn <= 0 {
+						break
+					}
+					mPos += mn
+					curMem += decodeZigZag(dMem)
+					memIDs = append(memIDs, curMem)
+				}
 			case 10:
-				typesList = unpackUint32(sub)
+				typesList = append(typesList, unpackUint32(sub)...)
 			}
 		default:
 			sn := skipField(b[pos:], wireType)
@@ -629,24 +700,12 @@ func parseRelation(b []byte, st []string) (RelationData, bool) {
 		}
 	}
 
-	var memIDs []int64
-	var curMem int64
-	mPos := 0
-	for mPos < len(memidsBytes) {
-		dMem, n := readUvarint(memidsBytes[mPos:])
-		if n <= 0 {
-			break
-		}
-		mPos += n
-		curMem += decodeZigZag(dMem)
-		memIDs = append(memIDs, curMem)
-	}
-
-	var members []RelationMember
+	stLen := uint64(len(st))
+	members := make([]RelationMember, 0, len(memIDs))
 	for i := 0; i < len(memIDs); i++ {
 		role := ""
-		if i < len(rolesIdx) && int(rolesIdx[i]) < len(st) {
-			role = st[int(rolesIdx[i])]
+		if i < len(rolesIdx) && uint64(rolesIdx[i]) < stLen {
+			role = st[rolesIdx[i]]
 		}
 		mType := 0
 		if i < len(typesList) {
@@ -663,8 +722,8 @@ func parseRelation(b []byte, st []string) (RelationData, bool) {
 	if len(keys) > 0 && len(keys) == len(vals) {
 		tags = make(map[string]string, len(keys))
 		for i := range keys {
-			kIdx, vIdx := int(keys[i]), int(vals[i])
-			if kIdx < len(st) && vIdx < len(st) {
+			kIdx, vIdx := uint64(keys[i]), uint64(vals[i])
+			if kIdx < stLen && vIdx < stLen {
 				tags[st[kIdx]] = st[vIdx]
 			}
 		}
@@ -697,10 +756,10 @@ func readLengthDelimited(b []byte) ([]byte, int) {
 	if n <= 0 {
 		return nil, -1
 	}
-	end := n + int(length)
-	if end < n || end > len(b) {
+	if length > uint64(len(b)-n) {
 		return nil, -1
 	}
+	end := n + int(length)
 	return b[n:end], end
 }
 
@@ -740,4 +799,3 @@ func unpackUint32(b []byte) []uint32 {
 	}
 	return out
 }
-

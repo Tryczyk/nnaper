@@ -1,60 +1,87 @@
 package epochs
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"nnaper/internal/auth"
 	"nnaper/internal/discovery"
+	"nnaper/internal/httpx"
 	"nnaper/internal/tiles"
+)
 
-	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+const (
+	maxBatchEpochIDs = 5000
+	maxPlaybackLimit = 50000
 )
 
 type Service struct {
-	pool  *pgxpool.Pool
-	tiles *tiles.Service
+	pool              *pgxpool.Pool
+	tiles             *tiles.Service
+	onUserDataChanged func(userID string)
 }
 
-func NewService(pool *pgxpool.Pool, tilesService *tiles.Service) *Service {
-	return &Service{
-		pool:  pool,
-		tiles: tilesService,
+func NewService(pool *pgxpool.Pool, tilesService *tiles.Service, onUserDataChanged ...func(userID string)) *Service {
+	var cb func(string)
+	if len(onUserDataChanged) > 0 {
+		cb = onUserDataChanged[0]
 	}
+	return &Service{
+		pool:              pool,
+		tiles:             tilesService,
+		onUserDataChanged: cb,
+	}
+}
+
+func (s *Service) invalidateCaches(userID string) {
+	if s.tiles != nil {
+		s.tiles.ClearUserCache(userID)
+	}
+	if s.onUserDataChanged != nil {
+		s.onUserDataChanged(userID)
+	}
+}
+
+func isFiniteCoord(lat, lon float64) bool {
+	return !math.IsNaN(lat) && !math.IsInf(lat, 0) &&
+		!math.IsNaN(lon) && !math.IsInf(lon, 0) &&
+		lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
 }
 
 func (s *Service) HandleGetEpoch(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
 	if userID == "" {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":"Brak autoryzacji"}`))
+		httpx.WriteError(w, http.StatusUnauthorized, "Brak autoryzacji.")
 		return
 	}
 
-	epochID := chi.URLParam(r, "epoch_id")
+	epochID := strings.TrimSpace(chi.URLParam(r, "epoch_id"))
+	if !httpx.IsValidUUID(epochID) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator punktu.")
+		return
+	}
 
 	query := `
 		SELECT json_build_object(
 			'epoch_id', e.epoch_id,
 			'profile_id', e.profile_id,
-			'timestamp', e.timestamp,
+			'timestamp', to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
 			'latitude', round(ST_Y(e.geom)::numeric, 6),
 			'longitude', round(ST_X(e.geom)::numeric, 6),
 			'snapped_latitude', CASE WHEN e.geom_snapped IS NOT NULL THEN round(ST_Y(e.geom_snapped)::numeric, 6) ELSE NULL END,
 			'snapped_longitude', CASE WHEN e.geom_snapped IS NOT NULL THEN round(ST_X(e.geom_snapped)::numeric, 6) ELSE NULL END,
 			'altitude', e.altitude_m,
-			'speed_kmh', LEAST(COALESCE(e.speed_kmh, 0), 220.0),
+			'speed_kmh', COALESCE(e.speed_kmh, 0),
 			'g_x', e.g_x,
 			'g_y', e.g_y,
 			'g_z', e.g_z,
@@ -67,10 +94,16 @@ func (s *Service) HandleGetEpoch(w http.ResponseWriter, r *http.Request) {
 
 	var epochJSON *string
 	err := s.pool.QueryRow(ctx, query, epochID, userID).Scan(&epochJSON)
-	if err != nil || epochJSON == nil {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"Epoch not found"}`))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, http.StatusNotFound, "Nie znaleziono punktu.")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd pobierania punktu.", err)
+		return
+	}
+	if epochJSON == nil {
+		httpx.WriteError(w, http.StatusNotFound, "Nie znaleziono punktu.")
 		return
 	}
 
@@ -81,71 +114,76 @@ func (s *Service) HandleGetEpoch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) HandleDeleteEpoch(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
 	if userID == "" {
-		http.Error(w, `{"detail":"Brak autoryzacji"}`, http.StatusUnauthorized)
+		httpx.WriteError(w, http.StatusUnauthorized, "Brak autoryzacji.")
 		return
 	}
 
-	epochID := chi.URLParam(r, "epoch_id")
+	epochID := strings.TrimSpace(chi.URLParam(r, "epoch_id"))
+	if !httpx.IsValidUUID(epochID) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator punktu.")
+		return
+	}
 
-	query := `
+	var deletedID, deletedProfileID string
+	err := s.pool.QueryRow(ctx, `
 		DELETE FROM epochs
 		WHERE epoch_id = $1::uuid
 		  AND profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $2::uuid)
-		RETURNING epoch_id, COALESCE(profile_id::text, '');
-	`
-
-	var deletedID, deletedProfileID string
-	err := s.pool.QueryRow(ctx, query, epochID, userID).Scan(&deletedID, &deletedProfileID)
+		RETURNING epoch_id::text, COALESCE(profile_id::text, '');
+	`, epochID, userID).Scan(&deletedID, &deletedProfileID)
 	if err != nil {
-		http.Error(w, `{"detail":"Punkt nie istnieje lub brak uprawnień do jego usunięcia"}`, http.StatusNotFound)
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, http.StatusNotFound, "Punkt nie istnieje lub brak uprawnień do jego usunięcia.")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd usuwania punktu.", err)
 		return
 	}
 
-	s.tiles.ClearCache()
-	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id), stats_updated_at = NULL WHERE p.user_id = $1::uuid`, userID)
+	s.invalidateCaches(userID)
 	if deletedProfileID != "" {
+		_, _ = s.pool.Exec(ctx, `UPDATE profiles SET epochs_count = GREATEST(epochs_count - 1, 0), stats_updated_at = NULL WHERE profile_id = $1::uuid`, deletedProfileID)
 		_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, deletedProfileID)
 	} else {
+		_, _ = s.pool.Exec(ctx, `UPDATE profiles SET stats_updated_at = NULL WHERE user_id = $1::uuid`, userID)
 		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"success":  true,
-		"message":  "Punkt został trwale usunięty z bazy",
-		"epoch_id": epochID,
+		"message":  "Punkt został trwale usunięty z bazy.",
+		"epoch_id": deletedID,
 	})
 }
 
 func (s *Service) HandleDeleteEpochsDay(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
 	if userID == "" {
-		http.Error(w, `{"detail":"Brak autoryzacji"}`, http.StatusUnauthorized)
+		httpx.WriteError(w, http.StatusUnauthorized, "Brak autoryzacji.")
 		return
 	}
 
-	day := r.URL.Query().Get("day")
+	day := strings.TrimSpace(r.URL.Query().Get("day"))
 	if day == "" {
-		http.Error(w, `{"detail":"Brak parametru day"}`, http.StatusBadRequest)
+		httpx.WriteError(w, http.StatusBadRequest, "Brak parametru day.")
 		return
 	}
-	profileID := r.URL.Query().Get("profile_id")
+
+	profileID := strings.TrimSpace(r.URL.Query().Get("profile_id"))
+	if httpx.IsBlankParam(profileID) {
+		profileID = ""
+	} else if !httpx.IsValidUUID(profileID) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator profilu.")
+		return
+	}
 
 	var whereProfile string
-	var args []interface{}
+	var args []any
 	nextArg := 1
-
-	if profileID != "" && profileID != "all" && profileID != "__all__" {
+	if profileID != "" {
 		whereProfile = fmt.Sprintf("profile_id = $%d::uuid AND profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $%d::uuid)", nextArg, nextArg+1)
 		args = append(args, profileID, userID)
 		nextArg += 2
@@ -159,40 +197,34 @@ func (s *Service) HandleDeleteEpochsDay(w http.ResponseWriter, r *http.Request) 
 	if day == "None" || day == "null" {
 		whereTime = "timestamp IS NULL"
 	} else {
-		if _, err := time.Parse("2006-01-02", day); err != nil {
-			http.Error(w, `{"detail":"Nieprawidłowy format daty. Oczekiwano YYYY-MM-DD lub None."}`, http.StatusBadRequest)
+		if _, ok := httpx.ParseDateYYYYMMDD(day); !ok {
+			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy format daty. Oczekiwano YYYY-MM-DD lub None.")
 			return
 		}
-		whereTime = fmt.Sprintf("timestamp >= $%d::date AND timestamp < ($%d::date + INTERVAL '1 day')", nextArg, nextArg)
+		whereTime = fmt.Sprintf("timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND timestamp < (($%d::date + 1)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg)
 		args = append(args, day)
 		nextArg++
 	}
 
-	query := fmt.Sprintf(`
-		DELETE FROM epochs
-		WHERE %s
-		  AND %s
-		RETURNING epoch_id;
-	`, whereProfile, whereTime)
-
+	query := fmt.Sprintf(`DELETE FROM epochs WHERE %s AND %s;`, whereProfile, whereTime)
 	tag, err := s.pool.Exec(ctx, query, args...)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"detail":"Błąd bazy danych: %v"}`, err), http.StatusInternalServerError)
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd usuwania punktów z wybranego dnia.", err)
 		return
 	}
 
-	s.tiles.ClearCache()
-	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id), stats_updated_at = NULL WHERE p.user_id = $1::uuid`, userID)
 	if tag.RowsAffected() > 0 {
-		if profileID != "" && profileID != "all" && profileID != "__all__" {
+		s.invalidateCaches(userID)
+		if profileID != "" {
+			_, _ = s.pool.Exec(ctx, `UPDATE profiles SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = $1::uuid), stats_updated_at = NULL WHERE profile_id = $1::uuid`, profileID)
 			_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, profileID)
 		} else {
+			_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id), stats_updated_at = NULL WHERE p.user_id = $1::uuid`, userID)
 			_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
 		}
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"success":       true,
 		"deleted_count": tag.RowsAffected(),
 		"day":           day,
@@ -205,48 +237,49 @@ type BatchDeletePayload struct {
 
 func (s *Service) HandleDeleteEpochsBatch(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
 	if userID == "" {
-		http.Error(w, `{"detail":"Brak autoryzacji"}`, http.StatusUnauthorized)
+		httpx.WriteError(w, http.StatusUnauthorized, "Brak autoryzacji.")
 		return
 	}
 
 	var payload BatchDeletePayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, `{"detail":"Niepoprawne dane JSON"}`, http.StatusBadRequest)
+	if err := httpx.DecodeJSON(w, r, &payload, 1<<20); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "Niepoprawne dane JSON.")
 		return
 	}
-
 	if len(payload.EpochIDs) == 0 {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte(`{"success":true,"deleted_count":0}`))
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "deleted_count": 0})
 		return
 	}
+	if len(payload.EpochIDs) > maxBatchEpochIDs {
+		httpx.WriteError(w, http.StatusBadRequest, fmt.Sprintf("Zbyt wiele punktów w jednym żądaniu (maks. %d).", maxBatchEpochIDs))
+		return
+	}
+	for _, id := range payload.EpochIDs {
+		if !httpx.IsValidUUID(id) {
+			httpx.WriteError(w, http.StatusBadRequest, "Lista zawiera nieprawidłowy identyfikator UUID.")
+			return
+		}
+	}
 
-	query := `
+	tag, err := s.pool.Exec(ctx, `
 		DELETE FROM epochs
 		WHERE epoch_id = ANY($1::uuid[])
-		  AND profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $2::uuid)
-		RETURNING epoch_id;
-	`
-
-	tag, err := s.pool.Exec(ctx, query, payload.EpochIDs, userID)
+		  AND profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $2::uuid);
+	`, payload.EpochIDs, userID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"detail":"Błąd bazy danych: %v"}`, err), http.StatusInternalServerError)
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd usuwania zaznaczonych punktów.", err)
 		return
 	}
 
-	s.tiles.ClearCache()
-	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id), stats_updated_at = NULL WHERE p.user_id = $1::uuid`, userID)
 	if tag.RowsAffected() > 0 {
+		s.invalidateCaches(userID)
+		_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id), stats_updated_at = NULL WHERE p.user_id = $1::uuid`, userID)
 		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"success":       true,
 		"deleted_count": tag.RowsAffected(),
 	})
@@ -254,32 +287,30 @@ func (s *Service) HandleDeleteEpochsBatch(w http.ResponseWriter, r *http.Request
 
 func (s *Service) HandlePlaybackDay(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	day := r.URL.Query().Get("day")
+	day := strings.TrimSpace(r.URL.Query().Get("day"))
 	if day == "" {
-		http.Error(w, `{"detail":"Brak parametru day"}`, http.StatusBadRequest)
+		httpx.WriteError(w, http.StatusBadRequest, "Brak parametru day.")
 		return
 	}
 
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
 	if userID == "" {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte("[]"))
+		httpx.WriteError(w, http.StatusUnauthorized, "Wymagane logowanie.")
 		return
 	}
 
 	snapped := r.URL.Query().Get("snapped") == "true"
 	profileID := strings.TrimSpace(r.URL.Query().Get("profile_id"))
-	if profileID == "undefined" || profileID == "null" || profileID == "all" || profileID == "__all__" || len(profileID) != 36 {
+	if httpx.IsBlankParam(profileID) {
 		profileID = ""
+	} else if !httpx.IsValidUUID(profileID) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator profilu.")
+		return
 	}
 
 	var whereProfile string
-	var args []interface{}
+	var args []any
 	nextArg := 1
-
 	if profileID != "" {
 		whereProfile = fmt.Sprintf("e.profile_id = $%d::uuid AND e.profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $%d::uuid)", nextArg, nextArg+1)
 		args = append(args, profileID, userID)
@@ -291,52 +322,51 @@ func (s *Service) HandlePlaybackDay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var whereTime, orderClauseCTE string
-	day = strings.TrimSpace(day)
-	if day == "None" || day == "null" {
+	switch {
+	case day == "None" || day == "null":
 		whereTime = "e.timestamp IS NULL"
 		orderClauseCTE = "e.epoch_id ASC"
-	} else if day == "all" || day == "0" || day == "all-history" {
+	case day == "all" || day == "0" || day == "all-history":
 		whereTime = "1=1"
-		orderClauseCTE = "e.timestamp ASC, e.epoch_id ASC"
-	} else if len(day) == 4 && regexp.MustCompile(`^\d{4}$`).MatchString(day) {
-		whereTime = fmt.Sprintf("e.timestamp >= $%d::date AND e.timestamp < ($%d::date + INTERVAL '1 year')", nextArg, nextArg)
-		args = append(args, day+"-01-01")
-		orderClauseCTE = "e.timestamp ASC, e.epoch_id ASC"
-		nextArg++
-	} else if len(day) == 7 && regexp.MustCompile(`^\d{4}-\d{2}$`).MatchString(day) {
-		whereTime = fmt.Sprintf("e.timestamp >= $%d::date AND e.timestamp < ($%d::date + INTERVAL '1 month')", nextArg, nextArg)
-		args = append(args, day+"-01")
-		orderClauseCTE = "e.timestamp ASC, e.epoch_id ASC"
-		nextArg++
-	} else {
-		if _, err := time.Parse("2006-01-02", day); err != nil {
-			http.Error(w, `{"detail":"Nieprawidłowy format daty. Oczekiwano YYYY-MM-DD, YYYY-MM, YYYY, 0 lub None."}`, http.StatusBadRequest)
+		orderClauseCTE = "e.timestamp ASC NULLS LAST, e.epoch_id ASC"
+	default:
+		if _, ok := httpx.ParseYear(day); ok {
+			whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < ((($%d::date + INTERVAL '1 year')::date)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg)
+			args = append(args, day+"-01-01")
+			orderClauseCTE = "e.timestamp ASC, e.epoch_id ASC"
+			nextArg++
+		} else if _, _, ok := httpx.ParseYearMonth(day); ok {
+			whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < ((($%d::date + INTERVAL '1 month')::date)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg)
+			args = append(args, day+"-01")
+			orderClauseCTE = "e.timestamp ASC, e.epoch_id ASC"
+			nextArg++
+		} else if _, ok := httpx.ParseDateYYYYMMDD(day); ok {
+			whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg)
+			args = append(args, day)
+			orderClauseCTE = "e.timestamp ASC, e.epoch_id ASC"
+			nextArg++
+		} else {
+			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy format daty. Oczekiwano YYYY-MM-DD, YYYY-MM, YYYY, 0 lub None.")
 			return
 		}
-		whereTime = fmt.Sprintf("e.timestamp >= $%d::date AND e.timestamp < ($%d::date + INTERVAL '1 day')", nextArg, nextArg)
-		args = append(args, day)
-		orderClauseCTE = "e.timestamp ASC, e.epoch_id ASC"
-		nextArg++
 	}
 
-	// 1. Tryb samych metadanych (liczba punktów, zakres dat) dla streamingu / paska buforowania
 	if r.URL.Query().Get("meta_only") == "true" {
 		metaQuery := fmt.Sprintf(`
-			SELECT 
+			SELECT
 				count(*),
-				COALESCE(to_char(min(e.timestamp), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
-				COALESCE(to_char(max(e.timestamp), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '')
+				COALESCE(to_char(min(e.timestamp) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), ''),
+				COALESCE(to_char(max(e.timestamp) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '')
 			FROM epochs e
 			WHERE %s AND %s
 		`, whereProfile, whereTime)
 		var totalCount int64
 		var minTime, maxTime string
 		if err := s.pool.QueryRow(ctx, metaQuery, args...).Scan(&totalCount, &minTime, &maxTime); err != nil {
-			http.Error(w, fmt.Sprintf(`{"detail":"Błąd pobierania metadanych: %v"}`, err), http.StatusInternalServerError)
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd pobierania metadanych odtwarzania.", err)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
 			"total":    totalCount,
 			"min_time": minTime,
 			"max_time": maxTime,
@@ -344,12 +374,11 @@ func (s *Service) HandlePlaybackDay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. Obsługa stronicowania / buforowania strumieniowego (Streaming Buffer)
-	limit := 50000
+	limit := maxPlaybackLimit
 	if lStr := r.URL.Query().Get("limit"); lStr != "" {
 		if l, err := strconv.Atoi(lStr); err == nil && l > 0 {
-			if l > 50000 {
-				limit = 50000
+			if l > maxPlaybackLimit {
+				limit = maxPlaybackLimit
 			} else {
 				limit = l
 			}
@@ -366,11 +395,22 @@ func (s *Service) HandlePlaybackDay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	afterTS := strings.TrimSpace(r.URL.Query().Get("after_ts"))
+	afterID := strings.TrimSpace(r.URL.Query().Get("after_id"))
 	if afterTS != "" {
-		whereTime += fmt.Sprintf(" AND e.timestamp > $%d::timestamptz", nextArg)
-		args = append(args, afterTS)
-		nextArg++
-		offset = 0 // Przy stronicowaniu keyset (after_ts) nie stosujemy podwójnego przeskakiwania przez OFFSET
+		if _, err := time.Parse(time.RFC3339Nano, afterTS); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy format parametru after_ts (oczekiwano RFC3339).")
+			return
+		}
+		if afterID != "" && httpx.IsValidUUID(afterID) {
+			whereTime += fmt.Sprintf(" AND (e.timestamp, e.epoch_id) > ($%d::timestamptz, $%d::uuid)", nextArg, nextArg+1)
+			args = append(args, afterTS, afterID)
+			nextArg += 2
+		} else {
+			whereTime += fmt.Sprintf(" AND e.timestamp > $%d::timestamptz", nextArg)
+			args = append(args, afterTS)
+			nextArg++
+		}
+		offset = 0
 	}
 
 	activeGeom := "e.geom"
@@ -384,13 +424,14 @@ func (s *Service) HandlePlaybackDay(w http.ResponseWriter, r *http.Request) {
 
 	query := fmt.Sprintf(`
 		WITH day_epochs AS (
-			SELECT 
+			SELECT
 				e.epoch_id,
-				to_char(e.timestamp, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS timestamp,
+				e.timestamp AS raw_ts,
+				to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS timestamp,
 				round(ST_Y(%s)::numeric, 6) AS lat,
 				round(ST_X(%s)::numeric, 6) AS lon,
 				e.altitude_m AS altitude,
-				LEAST(COALESCE(e.speed_kmh, 0), 220.0) AS speed_kmh,
+				COALESCE(e.speed_kmh, 0) AS speed_kmh,
 				e.g_x,
 				e.g_y,
 				e.g_z,
@@ -414,20 +455,19 @@ func (s *Service) HandlePlaybackDay(w http.ResponseWriter, r *http.Request) {
 				'g_y', de.g_y,
 				'g_z', de.g_z,
 				'satellites', COALESCE(de.satellites, '[]'::jsonb)
-			) ORDER BY de.timestamp ASC
+			) ORDER BY de.raw_ts ASC NULLS LAST, de.epoch_id ASC
 		)::text, '[]')
 		FROM day_epochs de;
 	`, activeGeom, activeGeom, whereProfile, whereTime, orderClauseCTE, limitArg, offsetArg)
 
 	var resultJSON string
-	err := s.pool.QueryRow(ctx, query, args...).Scan(&resultJSON)
-	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"detail":"Błąd bazy danych: %v"}`, err), http.StatusInternalServerError)
+	if err := s.pool.QueryRow(ctx, query, args...).Scan(&resultJSON); err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd pobierania punktów odtwarzania.", err)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Access-Control-Expose-Headers", "X-Limit, X-Offset")
 	w.Header().Set("X-Limit", strconv.Itoa(limit))
 	w.Header().Set("X-Offset", strconv.Itoa(offset))
@@ -445,45 +485,59 @@ type UpdateEpochPayload struct {
 	GZ        *float64 `json:"g_z"`
 }
 
-// HandleUpdateEpoch umożliwia manualną edycję pojedynczego punktu GPS (współrzędne, prędkość, czas, przeciążenia G).
 func (s *Service) HandleUpdateEpoch(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
 	if userID == "" {
-		http.Error(w, `{"detail":"Brak autoryzacji"}`, http.StatusUnauthorized)
+		httpx.WriteError(w, http.StatusUnauthorized, "Brak autoryzacji.")
 		return
 	}
 
-	epochID := chi.URLParam(r, "epoch_id")
+	epochID := strings.TrimSpace(chi.URLParam(r, "epoch_id"))
+	if !httpx.IsValidUUID(epochID) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator punktu.")
+		return
+	}
+
 	var payload UpdateEpochPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, `{"detail":"Niepoprawny format JSON"}`, http.StatusBadRequest)
+	if err := httpx.DecodeJSON(w, r, &payload, 32<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "Niepoprawny format JSON.")
+		return
+	}
+
+	if (payload.Latitude != nil) != (payload.Longitude != nil) {
+		httpx.WriteError(w, http.StatusBadRequest, "Należy podać jednocześnie latitude i longitude.")
 		return
 	}
 
 	var sets []string
-	var args []interface{}
+	var args []any
 	nextArg := 1
 
 	if payload.Latitude != nil && payload.Longitude != nil {
 		lat := *payload.Latitude
 		lon := *payload.Longitude
-		if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
-			http.Error(w, `{"detail":"Nieprawidłowe współrzędne geograficzne"}`, http.StatusBadRequest)
+		if !isFiniteCoord(lat, lon) {
+			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowe współrzędne geograficzne.")
 			return
 		}
-		sets = append(sets, fmt.Sprintf("geom = ST_SetSRID(ST_MakePoint($%d, $%d), 4326)", nextArg, nextArg+1))
-		sets = append(sets, fmt.Sprintf("geom_snapped = ST_SetSRID(ST_MakePoint($%d, $%d), 4326)", nextArg, nextArg+1))
+		sets = append(sets,
+			fmt.Sprintf("geom = ST_SetSRID(ST_MakePoint($%d, $%d), 4326)", nextArg, nextArg+1),
+			fmt.Sprintf("geom_snapped = ST_SetSRID(ST_MakePoint($%d, $%d), 4326)", nextArg, nextArg+1),
+			"geom_line = NULL",
+		)
 		args = append(args, lon, lat)
 		nextArg += 2
 	}
 
 	if payload.SpeedKMH != nil {
+		v := *payload.SpeedKMH
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 5000 {
+			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowa prędkość.")
+			return
+		}
 		sets = append(sets, fmt.Sprintf("speed_kmh = $%d", nextArg))
-		args = append(args, *payload.SpeedKMH)
+		args = append(args, v)
 		nextArg++
 	}
 
@@ -492,30 +546,38 @@ func (s *Service) HandleUpdateEpoch(w http.ResponseWriter, r *http.Request) {
 		if tsStr == "" {
 			sets = append(sets, "timestamp = NULL")
 		} else {
+			if _, err := time.Parse(time.RFC3339Nano, tsStr); err != nil {
+				httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy format znacznika czasu (RFC3339).")
+				return
+			}
 			sets = append(sets, fmt.Sprintf("timestamp = $%d::timestamptz", nextArg))
 			args = append(args, tsStr)
 			nextArg++
 		}
 	}
 
-	if payload.GX != nil {
-		sets = append(sets, fmt.Sprintf("g_x = $%d", nextArg))
-		args = append(args, *payload.GX)
-		nextArg++
-	}
-	if payload.GY != nil {
-		sets = append(sets, fmt.Sprintf("g_y = $%d", nextArg))
-		args = append(args, *payload.GY)
-		nextArg++
-	}
-	if payload.GZ != nil {
-		sets = append(sets, fmt.Sprintf("g_z = $%d", nextArg))
-		args = append(args, *payload.GZ)
-		nextArg++
+	for _, gField := range []struct {
+		col string
+		val *float64
+	}{
+		{"g_x", payload.GX},
+		{"g_y", payload.GY},
+		{"g_z", payload.GZ},
+	} {
+		if gField.val != nil {
+			v := *gField.val
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < -99 || v > 99 {
+				httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowa wartość przeciążenia G.")
+				return
+			}
+			sets = append(sets, fmt.Sprintf("%s = $%d", gField.col, nextArg))
+			args = append(args, v)
+			nextArg++
+		}
 	}
 
 	if len(sets) == 0 {
-		http.Error(w, `{"detail":"Brak pól do aktualizacji"}`, http.StatusBadRequest)
+		httpx.WriteError(w, http.StatusBadRequest, "Brak pól do aktualizacji.")
 		return
 	}
 
@@ -525,16 +587,20 @@ func (s *Service) HandleUpdateEpoch(w http.ResponseWriter, r *http.Request) {
 		SET %s
 		WHERE epoch_id = $%d::uuid
 		  AND profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $%d::uuid)
-		RETURNING epoch_id, COALESCE(profile_id::text, '');
+		RETURNING epoch_id::text, COALESCE(profile_id::text, '');
 	`, strings.Join(sets, ", "), nextArg, nextArg+1)
 
 	var updatedID, updatedProfileID string
 	if err := s.pool.QueryRow(ctx, query, args...).Scan(&updatedID, &updatedProfileID); err != nil {
-		http.Error(w, `{"detail":"Nie znaleziono punktu lub brak uprawnień"}`, http.StatusNotFound)
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, http.StatusNotFound, "Nie znaleziono punktu lub brak uprawnień.")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd aktualizacji punktu.", err)
 		return
 	}
 
-	s.tiles.ClearCache()
+	s.invalidateCaches(userID)
 	if updatedProfileID != "" {
 		_, _ = s.pool.Exec(ctx, `UPDATE profiles SET stats_updated_at = NULL WHERE profile_id = $1::uuid`, updatedProfileID)
 		_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, updatedProfileID)
@@ -542,8 +608,8 @@ func (s *Service) HandleUpdateEpoch(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.pool.Exec(ctx, `UPDATE profiles SET stats_updated_at = NULL WHERE user_id = $1::uuid`, userID)
 		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"success":  true,
 		"epoch_id": updatedID,
 		"message":  "Punkt GPS został zaktualizowany.",
@@ -561,47 +627,61 @@ type CreateEpochPayload struct {
 	GZ        *float64 `json:"g_z"`
 }
 
-// HandleCreateEpoch pozwala ręcznie dodać nowy punkt GPS na mapie.
 func (s *Service) HandleCreateEpoch(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
 	if userID == "" {
-		http.Error(w, `{"detail":"Brak autoryzacji"}`, http.StatusUnauthorized)
+		httpx.WriteError(w, http.StatusUnauthorized, "Brak autoryzacji.")
 		return
 	}
 
 	var payload CreateEpochPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, `{"detail":"Niepoprawny format JSON"}`, http.StatusBadRequest)
+	if err := httpx.DecodeJSON(w, r, &payload, 32<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "Niepoprawny format JSON.")
 		return
 	}
-
-	if payload.Latitude < -90 || payload.Latitude > 90 || payload.Longitude < -180 || payload.Longitude > 180 {
-		http.Error(w, `{"detail":"Nieprawidłowe współrzędne geograficzne"}`, http.StatusBadRequest)
+	if !isFiniteCoord(payload.Latitude, payload.Longitude) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowe współrzędne geograficzne.")
+		return
+	}
+	if math.IsNaN(payload.SpeedKMH) || math.IsInf(payload.SpeedKMH, 0) || payload.SpeedKMH < 0 || payload.SpeedKMH > 5000 {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowa prędkość.")
 		return
 	}
 
 	targetProfileID := strings.TrimSpace(payload.ProfileID)
 	var validProfileID string
-	if targetProfileID != "" && targetProfileID != "all" && targetProfileID != "__all__" {
-		_ = s.pool.QueryRow(ctx, `SELECT profile_id FROM profiles WHERE profile_id = $1::uuid AND user_id = $2::uuid`, targetProfileID, userID).Scan(&validProfileID)
+	if !httpx.IsBlankParam(targetProfileID) {
+		if !httpx.IsValidUUID(targetProfileID) {
+			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator profilu.")
+			return
+		}
+		err := s.pool.QueryRow(ctx, `SELECT profile_id::text FROM profiles WHERE profile_id = $1::uuid AND user_id = $2::uuid`, targetProfileID, userID).Scan(&validProfileID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				httpx.WriteError(w, http.StatusNotFound, "Nie znaleziono wskazanego profilu.")
+				return
+			}
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd weryfikacji profilu.", err)
+			return
+		}
+	} else {
+		_ = s.pool.QueryRow(ctx, `SELECT profile_id::text FROM profiles WHERE user_id = $1::uuid ORDER BY created_at ASC LIMIT 1`, userID).Scan(&validProfileID)
 	}
 	if validProfileID == "" {
-		_ = s.pool.QueryRow(ctx, `SELECT profile_id FROM profiles WHERE user_id = $1::uuid ORDER BY created_at ASC LIMIT 1`, userID).Scan(&validProfileID)
-	}
-	if validProfileID == "" {
-		http.Error(w, `{"detail":"Brak profilu użytkownika"}`, http.StatusBadRequest)
+		httpx.WriteError(w, http.StatusBadRequest, "Brak profilu użytkownika.")
 		return
 	}
 
-	var tsVal interface{}
+	var tsVal string
 	if payload.Timestamp != nil && strings.TrimSpace(*payload.Timestamp) != "" {
 		tsVal = strings.TrimSpace(*payload.Timestamp)
+		if _, err := time.Parse(time.RFC3339Nano, tsVal); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy format znacznika czasu (RFC3339).")
+			return
+		}
 	} else {
-		tsVal = time.Now().UTC().Format(time.RFC3339)
+		tsVal = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
 	var newEpochID string
@@ -615,20 +695,25 @@ func (s *Service) HandleCreateEpoch(w http.ResponseWriter, r *http.Request) {
 			$5, $6, $7, $8
 		)
 		ON CONFLICT (profile_id, timestamp) DO UPDATE
-		SET geom = EXCLUDED.geom, geom_snapped = EXCLUDED.geom_snapped, speed_kmh = EXCLUDED.speed_kmh
-		RETURNING epoch_id
+		SET geom = EXCLUDED.geom,
+		    geom_snapped = EXCLUDED.geom_snapped,
+		    geom_line = NULL,
+		    speed_kmh = EXCLUDED.speed_kmh,
+		    g_x = EXCLUDED.g_x,
+		    g_y = EXCLUDED.g_y,
+		    g_z = EXCLUDED.g_z
+		RETURNING epoch_id::text
 	`, validProfileID, tsVal, payload.Longitude, payload.Latitude, payload.SpeedKMH, payload.GX, payload.GY, payload.GZ).Scan(&newEpochID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"detail":"Błąd tworzenia punktu: %v"}`, err), http.StatusInternalServerError)
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd tworzenia punktu.", err)
 		return
 	}
 
-	s.tiles.ClearCache()
-	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id), stats_updated_at = NULL WHERE p.user_id = $1::uuid`, userID)
+	s.invalidateCaches(userID)
+	_, _ = s.pool.Exec(ctx, `UPDATE profiles SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = $1::uuid), stats_updated_at = NULL WHERE profile_id = $1::uuid`, validProfileID)
 	_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, validProfileID)
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
 		"success":  true,
 		"epoch_id": newEpochID,
 	})
@@ -644,24 +729,23 @@ type BoxSelectPayload struct {
 	Days      []string `json:"days"`
 }
 
-// HandleBoxSelectEpochs zwraca wszystkie punkty znajdujące się wewnątrz prostokąta zaznaczenia (jak na pulpicie).
 func (s *Service) HandleBoxSelectEpochs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
 	if userID == "" {
-		http.Error(w, `{"detail":"Brak autoryzacji"}`, http.StatusUnauthorized)
+		httpx.WriteError(w, http.StatusUnauthorized, "Brak autoryzacji.")
 		return
 	}
 
 	var payload BoxSelectPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, `{"detail":"Niepoprawny JSON"}`, http.StatusBadRequest)
+	if err := httpx.DecodeJSON(w, r, &payload, 64<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "Niepoprawny JSON.")
 		return
 	}
-
+	if !isFiniteCoord(payload.MinLat, payload.MinLon) || !isFiniteCoord(payload.MaxLat, payload.MaxLon) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowe granice zaznaczenia.")
+		return
+	}
 	if payload.MinLat > payload.MaxLat {
 		payload.MinLat, payload.MaxLat = payload.MaxLat, payload.MinLat
 	}
@@ -675,13 +759,16 @@ func (s *Service) HandleBoxSelectEpochs(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var conds []string
-	args := []interface{}{payload.MinLon, payload.MinLat, payload.MaxLon, payload.MaxLat}
+	args := []any{payload.MinLon, payload.MinLat, payload.MaxLon, payload.MaxLat}
 	nextArg := 5
-
 	conds = append(conds, fmt.Sprintf("%s && ST_MakeEnvelope($1, $2, $3, $4, 4326)", activeGeom))
 
 	pID := strings.TrimSpace(payload.ProfileID)
-	if pID != "" && pID != "all" && pID != "__all__" && len(pID) == 36 {
+	if !httpx.IsBlankParam(pID) {
+		if !httpx.IsValidUUID(pID) {
+			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator profilu.")
+			return
+		}
 		conds = append(conds, fmt.Sprintf("e.profile_id = $%d::uuid AND e.profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $%d::uuid)", nextArg, nextArg+1))
 		args = append(args, pID, userID)
 		nextArg += 2
@@ -692,18 +779,26 @@ func (s *Service) HandleBoxSelectEpochs(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if len(payload.Days) > 0 {
+		if len(payload.Days) > 366 {
+			httpx.WriteError(w, http.StatusBadRequest, "Zbyt wiele dni w filtrze.")
+			return
+		}
 		var validDates []string
 		hasNull := false
 		for _, d := range payload.Days {
+			d = strings.TrimSpace(d)
 			if d == "None" || d == "null" {
 				hasNull = true
-			} else if len(d) == 10 {
+			} else if _, ok := httpx.ParseDateYYYYMMDD(d); ok {
 				validDates = append(validDates, d)
+			} else if d != "" {
+				httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy format daty w filtrze.")
+				return
 			}
 		}
 		var dateOr []string
 		if len(validDates) > 0 {
-			dateOr = append(dateOr, fmt.Sprintf("e.timestamp::date = ANY($%d::date[])", nextArg))
+			dateOr = append(dateOr, fmt.Sprintf("(e.timestamp AT TIME ZONE 'UTC')::date = ANY($%d::date[])", nextArg))
 			args = append(args, validDates)
 			nextArg++
 		}
@@ -721,7 +816,7 @@ func (s *Service) HandleBoxSelectEpochs(w http.ResponseWriter, r *http.Request) 
 			round(ST_Y(%s)::numeric, 6) AS lat,
 			round(ST_X(%s)::numeric, 6) AS lon,
 			COALESCE(e.speed_kmh, 0) AS speed_kmh,
-			COALESCE(to_char(e.timestamp, 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '') AS ts
+			COALESCE(to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '') AS ts
 		FROM epochs e
 		WHERE %s
 		ORDER BY e.timestamp ASC NULLS LAST
@@ -730,7 +825,7 @@ func (s *Service) HandleBoxSelectEpochs(w http.ResponseWriter, r *http.Request) 
 
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"detail":"Błąd zapytania: %v"}`, err), http.StatusInternalServerError)
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd zaznaczania punktów.", err)
 		return
 	}
 	defer rows.Close()
@@ -742,19 +837,21 @@ func (s *Service) HandleBoxSelectEpochs(w http.ResponseWriter, r *http.Request) 
 		SpeedKMH  float64 `json:"speed_kmh"`
 		Timestamp string  `json:"timestamp"`
 	}
-	var points []selectedPoint
+	points := make([]selectedPoint, 0)
 	for rows.Next() {
 		var pt selectedPoint
-		if err := rows.Scan(&pt.EpochID, &pt.Lat, &pt.Lon, &pt.SpeedKMH, &pt.Timestamp); err == nil {
-			points = append(points, pt)
+		if err := rows.Scan(&pt.EpochID, &pt.Lat, &pt.Lon, &pt.SpeedKMH, &pt.Timestamp); err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd odczytu zaznaczonych punktów.", err)
+			return
 		}
+		points = append(points, pt)
 	}
-	if points == nil {
-		points = []selectedPoint{}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd iteracji zaznaczonych punktów.", err)
+		return
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"count":  len(points),
 		"points": points,
 	})
@@ -766,158 +863,87 @@ type BatchTranslatePayload struct {
 	DeltaLon float64  `json:"delta_lon"`
 }
 
-// HandleTranslateEpochsBatch przesuwa wszystkie zaznaczone punkty o zadany wektor (delta_lat, delta_lon),
-// dzięki czemu każdy punkt przesuwa się o ten sam dystans i kierunek, zachowując kształt śladu.
 func (s *Service) HandleTranslateEpochsBatch(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
 	if userID == "" {
-		http.Error(w, `{"detail":"Brak autoryzacji"}`, http.StatusUnauthorized)
+		httpx.WriteError(w, http.StatusUnauthorized, "Brak autoryzacji.")
 		return
 	}
 
 	var payload BatchTranslatePayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, `{"detail":"Niepoprawny JSON"}`, http.StatusBadRequest)
+	if err := httpx.DecodeJSON(w, r, &payload, 1<<20); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "Niepoprawny JSON.")
 		return
 	}
-
 	if len(payload.EpochIDs) == 0 {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte(`{"success":true,"updated_count":0}`))
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "updated_count": 0})
+		return
+	}
+	if len(payload.EpochIDs) > maxBatchEpochIDs {
+		httpx.WriteError(w, http.StatusBadRequest, fmt.Sprintf("Zbyt wiele punktów w jednym żądaniu (maks. %d).", maxBatchEpochIDs))
+		return
+	}
+	for _, id := range payload.EpochIDs {
+		if !httpx.IsValidUUID(id) {
+			httpx.WriteError(w, http.StatusBadRequest, "Lista zawiera nieprawidłowy identyfikator UUID.")
+			return
+		}
+	}
+	if !isFiniteCoord(payload.DeltaLat, payload.DeltaLon) {
+		httpx.WriteError(w, http.StatusBadRequest, "Wektor przesunięcia poza dopuszczalnym zakresem.")
 		return
 	}
 
-	if payload.DeltaLat < -90 || payload.DeltaLat > 90 || payload.DeltaLon < -180 || payload.DeltaLon > 180 {
-		http.Error(w, `{"detail":"Wektor przesunięcia poza dopuszczalnym zakresem"}`, http.StatusBadRequest)
+	// Ensure resulting coordinates stay strictly inside valid WGS84 bounds [-90,90] x [-180,180].
+	var outOfBounds bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM epochs
+			WHERE epoch_id = ANY($3::uuid[])
+			  AND profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $4::uuid)
+			  AND (
+				ST_Y(geom) + $2 < -90 OR ST_Y(geom) + $2 > 90 OR
+				ST_X(geom) + $1 < -180 OR ST_X(geom) + $1 > 180 OR
+				(geom_snapped IS NOT NULL AND (
+					ST_Y(geom_snapped) + $2 < -90 OR ST_Y(geom_snapped) + $2 > 90 OR
+					ST_X(geom_snapped) + $1 < -180 OR ST_X(geom_snapped) + $1 > 180
+				))
+			  )
+		)
+	`, payload.DeltaLon, payload.DeltaLat, payload.EpochIDs, userID).Scan(&outOfBounds)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd weryfikacji zakresu współrzędnych.", err)
+		return
+	}
+	if outOfBounds {
+		httpx.WriteError(w, http.StatusBadRequest, "Przesunięcie spowodowałoby wyjście punktów poza dopuszczalny zakres WGS84 (-90..90, -180..180).")
 		return
 	}
 
-	query := `
+	tag, err := s.pool.Exec(ctx, `
 		UPDATE epochs
 		SET geom = ST_Translate(geom, $1, $2),
 		    geom_snapped = CASE WHEN geom_snapped IS NOT NULL THEN ST_Translate(geom_snapped, $1, $2) ELSE NULL END,
 		    geom_line = CASE WHEN geom_line IS NOT NULL THEN ST_Translate(geom_line, $1, $2) ELSE NULL END
 		WHERE epoch_id = ANY($3::uuid[])
 		  AND profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $4::uuid);
-	`
-
-	tag, err := s.pool.Exec(ctx, query, payload.DeltaLon, payload.DeltaLat, payload.EpochIDs, userID)
+	`, payload.DeltaLon, payload.DeltaLat, payload.EpochIDs, userID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"detail":"Błąd przesuwania punktów: %v"}`, err), http.StatusInternalServerError)
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd przesuwania punktów.", err)
 		return
 	}
 
-	s.tiles.ClearCache()
 	if tag.RowsAffected() > 0 {
+		s.invalidateCaches(userID)
 		_, _ = s.pool.Exec(ctx, `UPDATE profiles SET stats_updated_at = NULL WHERE user_id = $1::uuid`, userID)
 		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"success":       true,
 		"updated_count": tag.RowsAffected(),
 		"delta_lat":     payload.DeltaLat,
 		"delta_lon":     payload.DeltaLon,
-	})
-}
-
-// HandleTimelapseSummary zwraca chronologiczną listę dni wraz z liczbą punktów i przyrostem dystansu
-// na potrzeby funkcji Timelapse zapełniania się mapy.
-func (s *Service) HandleTimelapseSummary(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(ctx, s.pool, token, authHeader)
-
-	if userID == "" {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte(`{"days":[]}`))
-		return
-	}
-
-	profileID := strings.TrimSpace(r.URL.Query().Get("profile_id"))
-	var whereProfile string
-	var args []interface{}
-	if profileID != "" && profileID != "all" && profileID != "__all__" && len(profileID) == 36 {
-		whereProfile = "e.profile_id = $1::uuid AND e.profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $2::uuid)"
-		args = []interface{}{profileID, userID}
-	} else {
-		whereProfile = "e.profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $1::uuid)"
-		args = []interface{}{userID}
-	}
-
-	queryTpl := `
-		SELECT
-			COALESCE(e.timestamp::date::text, 'None') AS day,
-			count(*) AS epochs_count,
-			COALESCE(round((sum(ST_Length(e.geom_line::geography)) / 1000.0)::numeric, 2), 0)::float8 AS distance_km,
-			COALESCE(round(AVG(ST_Y(COALESCE(e.geom_snapped, e.geom)))::numeric, 5), 0)::float8 AS center_lat,
-			COALESCE(round(AVG(ST_X(COALESCE(e.geom_snapped, e.geom)))::numeric, 5), 0)::float8 AS center_lon
-		FROM epochs e
-		WHERE %s
-		GROUP BY COALESCE(e.timestamp::date::text, 'None')
-		ORDER BY CASE WHEN COALESCE(e.timestamp::date::text, 'None') = 'None' THEN '9999-99-99' ELSE e.timestamp::date::text END ASC;
-	`
-
-	query := fmt.Sprintf(queryTpl, whereProfile)
-
-	rows, err := s.pool.Query(ctx, query, args...)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte(`{"days":[]}`))
-		return
-	}
-	defer rows.Close()
-
-	type daySummary struct {
-		Day          string  `json:"day"`
-		EpochsCount  int64   `json:"epochs_count"`
-		DistanceKM   float64 `json:"distance_km"`
-		CumulativeKM float64 `json:"cumulative_km"`
-		CenterLat    float64 `json:"center_lat"`
-		CenterLon    float64 `json:"center_lon"`
-	}
-
-	var days []daySummary
-	var cumKM float64
-	for rows.Next() {
-		var d daySummary
-		if err := rows.Scan(&d.Day, &d.EpochsCount, &d.DistanceKM, &d.CenterLat, &d.CenterLon); err == nil {
-			cumKM += d.DistanceKM
-			d.CumulativeKM = float64(int(cumKM*100+0.5)) / 100.0
-			days = append(days, d)
-		}
-	}
-
-	// Jesli dla wybranego pod-profilu brak tras, ale uzytkownik posiada trasy na innym profilu, pobierz dla wszystkich profili uzytkownika
-	if len(days) == 0 && profileID != "" && profileID != "all" && profileID != "__all__" {
-		allWhere := "e.profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $1::uuid)"
-		fallbackQuery := fmt.Sprintf(queryTpl, allWhere)
-		fbRows, fbErr := s.pool.Query(ctx, fallbackQuery, userID)
-		if fbErr == nil {
-			defer fbRows.Close()
-			var fbCumKM float64
-			for fbRows.Next() {
-				var d daySummary
-				if err := fbRows.Scan(&d.Day, &d.EpochsCount, &d.DistanceKM, &d.CenterLat, &d.CenterLon); err == nil {
-					fbCumKM += d.DistanceKM
-					d.CumulativeKM = float64(int(fbCumKM*100+0.5)) / 100.0
-					days = append(days, d)
-				}
-			}
-		}
-	}
-	if days == nil {
-		days = []daySummary{}
-	}
-
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"days": days,
 	})
 }

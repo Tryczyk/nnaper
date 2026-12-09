@@ -95,8 +95,12 @@ func checkBoundariesWork(ctx context.Context, pool *pgxpool.Pool) (unitsCount, r
 	if err = pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE is_synthetic = FALSE) FROM osm_admin_units`).Scan(&unitsCount, &realUnitsCount); err != nil {
 		return 0, 0, false, fmt.Errorf("sprawdzanie osm_admin_units: %w", err)
 	}
-	_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_road_edges`).Scan(&edgesCount)
-	_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_road_edge_admin`).Scan(&edgeAdminCount)
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM osm_road_edges`).Scan(&edgesCount); err != nil {
+		return 0, 0, false, fmt.Errorf("sprawdzanie osm_road_edges: %w", err)
+	}
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM osm_road_edge_admin`).Scan(&edgeAdminCount); err != nil {
+		return 0, 0, false, fmt.Errorf("sprawdzanie osm_road_edge_admin: %w", err)
+	}
 	needsWork = unitsCount == 0 || (edgesCount > 0 && edgeAdminCount == 0)
 	return unitsCount, realUnitsCount, needsWork, nil
 }
@@ -220,7 +224,7 @@ func extractAdminBoundariesAndMetaFromPBF(pbfPath string) ([]extractedBoundary, 
 	placeWikidata := make(map[int64]string, 4096)
 	if err := ReadPBF(pbfPath, Callbacks{OnNode: func(n NodeData) {
 		if _, ok := neededNodes[n.ID]; ok {
-			nodeCoords[n.ID] = coordPair{lat: float32(n.Lat), lon: float32(n.Lon)}
+			nodeCoords[n.ID] = coordPair{lat: n.Lat, lon: n.Lon, valid: true}
 		}
 		if place := n.Tags["place"]; (place == "city" || place == "town" || place == "village") && n.Tags["wikidata"] != "" {
 			placeWikidata[n.ID] = n.Tags["wikidata"]
@@ -270,7 +274,7 @@ func ingestBoundariesTx(ctx context.Context, tx pgx.Tx, extracted []extractedBou
 			return fmt.Errorf("wstawianie geometrii granic: %w", err)
 		}
 	}
-	if err := linkAdminHierarchyTx(ctx, tx, continentID); err != nil {
+	if err := linkAdminHierarchyTx(ctx, tx, continentID, inferFallbackCountry(extracted)); err != nil {
 		return err
 	}
 	if err := synthesizeMissingLocalitiesTx(ctx, tx, placeWikidata); err != nil {
@@ -294,7 +298,47 @@ func insertWorldAndContinentTx(ctx context.Context, tx pgx.Tx) (int64, int64, er
 	return worldID, continentID, nil
 }
 
-func linkAdminHierarchyTx(ctx context.Context, tx pgx.Tx, continentID int64) error {
+type fallbackCountryMeta struct {
+	unitKey  string
+	name     string
+	nameNorm string
+	wikidata string
+}
+
+func inferFallbackCountry(extracted []extractedBoundary) fallbackCountryMeta {
+	counts := make(map[string]int)
+	for _, b := range extracted {
+		if b.LevelOrder == 4 && b.ISO3166_2 != "" {
+			if idx := strings.IndexByte(b.ISO3166_2, '-'); idx > 0 {
+				cc := strings.ToUpper(strings.TrimSpace(b.ISO3166_2[:idx]))
+				if len(cc) == 2 {
+					counts[cc]++
+				}
+			}
+		}
+	}
+	bestCC, bestCnt := "", 0
+	for cc, cnt := range counts {
+		if cnt > bestCnt || (cnt == bestCnt && cc < bestCC) {
+			bestCC, bestCnt = cc, cnt
+		}
+	}
+	switch bestCC {
+	case "PL":
+		return fallbackCountryMeta{unitKey: "country:PL", name: "Polska", nameNorm: "polska", wikidata: "Q36"}
+	case "":
+		return fallbackCountryMeta{unitKey: "country:REGION", name: "Region", nameNorm: "region", wikidata: ""}
+	default:
+		return fallbackCountryMeta{
+			unitKey:  "country:" + bestCC,
+			name:     bestCC,
+			nameNorm: strings.ToLower(bestCC),
+			wikidata: "",
+		}
+	}
+}
+
+func linkAdminHierarchyTx(ctx context.Context, tx pgx.Tx, continentID int64, fallbackCountry fallbackCountryMeta) error {
 	if _, err := tx.Exec(ctx, `UPDATE osm_admin_units SET parent_id = $1 WHERE level_order = 3 AND parent_id IS NULL;`, continentID); err != nil {
 		return err
 	}
@@ -303,17 +347,22 @@ func linkAdminHierarchyTx(ctx context.Context, tx pgx.Tx, continentID int64) err
 	}
 
 	var unlinkedVoiv, countryCount int64
-	_ = tx.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE level_order = 4 AND parent_id IS NULL`).Scan(&unlinkedVoiv)
-	_ = tx.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE level_order = 3`).Scan(&countryCount)
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE level_order = 4 AND parent_id IS NULL`).Scan(&unlinkedVoiv); err != nil {
+		return fmt.Errorf("sprawdzanie niepowiązanych regionów: %w", err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE level_order = 3`).Scan(&countryCount); err != nil {
+		return fmt.Errorf("sprawdzanie liczby krajów: %w", err)
+	}
 	if unlinkedVoiv > 0 || countryCount == 0 {
-		var countryPLID int64
+		var countryFallbackID int64
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO osm_admin_units (unit_key, osm_id, osm_type, level, level_order, admin_level, name, name_normalized, parent_id, is_synthetic, has_full_osm_data, wikidata)
-			VALUES ('country:PL', 49715, 'synthetic', 'country', 3, 2, 'Polska', 'polska', $1, TRUE, FALSE, 'Q36')
-			ON CONFLICT (unit_key) DO UPDATE SET parent_id = EXCLUDED.parent_id, wikidata = COALESCE(osm_admin_units.wikidata, EXCLUDED.wikidata) RETURNING unit_id`, continentID).Scan(&countryPLID); err != nil {
-			return fmt.Errorf("tworzenie country:PL: %w", err)
+			INSERT INTO osm_admin_units (unit_key, osm_type, level, level_order, admin_level, name, name_normalized, parent_id, is_synthetic, has_full_osm_data, wikidata)
+			VALUES ($1, 'synthetic', 'country', 3, 2, $2, $3, $4, TRUE, FALSE, NULLIF($5, ''))
+			ON CONFLICT (unit_key) DO UPDATE SET parent_id = EXCLUDED.parent_id, wikidata = COALESCE(osm_admin_units.wikidata, EXCLUDED.wikidata) RETURNING unit_id`,
+			fallbackCountry.unitKey, fallbackCountry.name, fallbackCountry.nameNorm, continentID, fallbackCountry.wikidata).Scan(&countryFallbackID); err != nil {
+			return fmt.Errorf("tworzenie %s: %w", fallbackCountry.unitKey, err)
 		}
-		if _, err := tx.Exec(ctx, `UPDATE osm_admin_units SET parent_id = $1 WHERE level_order = 4 AND parent_id IS NULL;`, countryPLID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE osm_admin_units SET parent_id = $1 WHERE level_order = 4 AND parent_id IS NULL;`, countryFallbackID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -322,26 +371,40 @@ func linkAdminHierarchyTx(ctx context.Context, tx pgx.Tx, continentID int64) err
 			ch AS (SELECT COALESCE((SELECT g FROM cu), (SELECT g FROM fu)) AS g)
 			UPDATE osm_admin_units u SET geom = ch.g, bbox_min_lon = ST_XMin(ch.g), bbox_min_lat = ST_YMin(ch.g),
 				bbox_max_lon = ST_XMax(ch.g), bbox_max_lat = ST_YMax(ch.g), centroid_lon = ST_X(ST_PointOnSurface(ch.g)), centroid_lat = ST_Y(ST_PointOnSurface(ch.g))
-			FROM ch WHERE u.unit_id = $1 AND ch.g IS NOT NULL;`, countryPLID); err != nil {
+			FROM ch WHERE u.unit_id = $1 AND ch.g IS NOT NULL;`, countryFallbackID); err != nil {
 			return err
 		}
 	}
 
-	parentChoice := func(order int16, primary, fallback []int16) []int16 {
+	parentChoice := func(order int16, primary, fallback []int16) ([]int16, error) {
 		var exists bool
-		_ = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM osm_admin_units WHERE level_order = $1)`, order).Scan(&exists)
-		if exists {
-			return primary
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM osm_admin_units WHERE level_order = $1)`, order).Scan(&exists); err != nil {
+			return nil, err
 		}
-		return fallback
+		if exists {
+			return primary, nil
+		}
+		return fallback, nil
+	}
+	p5, err := parentChoice(4, []int16{4}, []int16{3})
+	if err != nil {
+		return err
+	}
+	p6, err := parentChoice(5, []int16{5}, []int16{4, 3})
+	if err != nil {
+		return err
+	}
+	p7, err := parentChoice(6, []int16{6}, []int16{5, 4, 3})
+	if err != nil {
+		return err
 	}
 	for _, st := range []struct {
 		child   int16
 		parents []int16
 	}{
-		{5, parentChoice(4, []int16{4}, []int16{3})},
-		{6, parentChoice(5, []int16{5}, []int16{4, 3})},
-		{7, parentChoice(6, []int16{6}, []int16{5, 4, 3})},
+		{5, p5},
+		{6, p6},
+		{7, p7},
 		{8, []int16{7, 6}},
 	} {
 		if err := linkLevelToParentsTx(ctx, tx, st.child, st.parents, true); err != nil {
@@ -401,7 +464,9 @@ func attributeEdgesAndBuildStreetsTx(ctx context.Context, tx pgx.Tx, wayERefs ma
 		return err
 	}
 	var hasPolys bool
-	_ = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM osm_admin_units WHERE geom IS NOT NULL)`).Scan(&hasPolys)
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM osm_admin_units WHERE geom IS NOT NULL)`).Scan(&hasPolys); err != nil {
+		return fmt.Errorf("sprawdzanie geometrii jednostek administracyjnych: %w", err)
+	}
 	if !hasPolys {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO osm_road_edge_admin (edge_id, world_id, continent_id, country_id)

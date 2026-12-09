@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"nnaper/internal/httpx"
 )
 
 type Service struct {
@@ -20,19 +23,37 @@ func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool}
 }
 
-// HandleGetInfrastructureTile generuje kafelek wektorowy MVT z warstwą 'osm-infrastructure'
-// zawierającą: sygnalizację drogową, progi zwalniające, przejścia dla pieszych, fotoradary i odcinkowe pomiary prędkości.
+func validTileCoords(z, x, y int) bool {
+	if z < 0 || z > 22 || x < 0 || y < 0 {
+		return false
+	}
+	maxCoord := 1 << z
+	return x < maxCoord && y < maxCoord
+}
+
+func validWGS84(lat, lon float64) bool {
+	return !math.IsNaN(lat) && !math.IsNaN(lon) &&
+		!math.IsInf(lat, 0) && !math.IsInf(lon, 0) &&
+		lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+}
+
+var likeReplacer = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLikePattern(s string) string {
+	return likeReplacer.Replace(s)
+}
+
+// HandleGetInfrastructureTile generuje kafelek wektorowy MVT z warstwą 'osm-infrastructure'.
 func (s *Service) HandleGetInfrastructureTile(w http.ResponseWriter, r *http.Request) {
 	z, errZ := strconv.Atoi(chi.URLParam(r, "z"))
 	x, errX := strconv.Atoi(chi.URLParam(r, "x"))
 	y, errY := strconv.Atoi(chi.URLParam(r, "y"))
 
-	if errZ != nil || errX != nil || errY != nil || z < 0 || x < 0 || y < 0 || (z < 31 && (x >= (1<<z) || y >= (1<<z))) {
-		http.Error(w, `{"detail":"Nieprawidłowe współrzędne kafelka"}`, http.StatusBadRequest)
+	if errZ != nil || errX != nil || errY != nil || !validTileCoords(z, x, y) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowe współrzędne kafelka")
 		return
 	}
 
-	// Dla niskich zoomów pokazujemy fotoradary i odcinkowe pomiary prędkości (oraz ich bramki początkowe/końcowe), a od zoom >= 13 również światła, progi i przejścia
 	catFilter := "1=1"
 	if z < 11 {
 		catFilter = "i.category IN ('speed_camera', 'average_speed', 'average_speed_point')"
@@ -85,9 +106,11 @@ func (s *Service) HandleGetInfrastructureTile(w http.ResponseWriter, r *http.Req
 	`, catFilter)
 
 	var tileBytes []byte
-	err := s.pool.QueryRow(r.Context(), sqlQuery, z, x, y).Scan(&tileBytes)
-	if err != nil || tileBytes == nil {
-		tileBytes = []byte{}
+	if err := s.pool.QueryRow(r.Context(), sqlQuery, z, x, y).Scan(&tileBytes); err != nil {
+		log.Printf("[OSM] Błąd generowania kafelka infrastruktury z=%d x=%d y=%d: %v", z, x, y, err)
+		w.Header().Set("Cache-Control", "no-store")
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd generowania kafelka infrastruktury")
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/vnd.mapbox-vector-tile")
@@ -96,19 +119,20 @@ func (s *Service) HandleGetInfrastructureTile(w http.ResponseWriter, r *http.Req
 	_, _ = w.Write(tileBytes)
 }
 
-// HandleGetPOITile generuje kafelek wektorowy MVT z warstwą 'osm-pois' (wzbogacone punkty POI z .osm.pbf, w tym sklepy).
+// HandleGetPOITile generuje kafelek wektorowy MVT z warstwą 'osm-pois'.
 func (s *Service) HandleGetPOITile(w http.ResponseWriter, r *http.Request) {
 	z, errZ := strconv.Atoi(chi.URLParam(r, "z"))
 	x, errX := strconv.Atoi(chi.URLParam(r, "x"))
 	y, errY := strconv.Atoi(chi.URLParam(r, "y"))
 
-	if errZ != nil || errX != nil || errY != nil || z < 0 || x < 0 || y < 0 || (z < 31 && (x >= (1<<z) || y >= (1<<z))) {
-		http.Error(w, `{"detail":"Nieprawidłowe współrzędne kafelka"}`, http.StatusBadRequest)
+	if errZ != nil || errX != nil || errY != nil || !validTileCoords(z, x, y) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowe współrzędne kafelka")
 		return
 	}
 
 	if z < 11 {
 		w.Header().Set("Content-Type", "application/vnd.mapbox-vector-tile")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -144,9 +168,11 @@ func (s *Service) HandleGetPOITile(w http.ResponseWriter, r *http.Request) {
 	`
 
 	var tileBytes []byte
-	err := s.pool.QueryRow(r.Context(), sqlQuery, z, x, y).Scan(&tileBytes)
-	if err != nil || tileBytes == nil {
-		tileBytes = []byte{}
+	if err := s.pool.QueryRow(r.Context(), sqlQuery, z, x, y).Scan(&tileBytes); err != nil {
+		log.Printf("[OSM] Błąd generowania kafelka POI z=%d x=%d y=%d: %v", z, x, y, err)
+		w.Header().Set("Cache-Control", "no-store")
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd generowania kafelka POI")
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/vnd.mapbox-vector-tile")
@@ -155,8 +181,7 @@ func (s *Service) HandleGetPOITile(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(tileBytes)
 }
 
-// HandleGetPOIDetails zwraca szczegółowe informacje o punkcie POI lub elemencie infrastruktury z pliku .osm.pbf
-// po kliknięciu lub najechaniu na mapie.
+// HandleGetPOIDetails zwraca szczegółowe informacje o punkcie POI lub elemencie infrastruktury z pliku .osm.pbf.
 func (s *Service) HandleGetPOIDetails(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	lat, errLat := strconv.ParseFloat(q.Get("lat"), 64)
@@ -165,8 +190,8 @@ func (s *Service) HandleGetPOIDetails(w http.ResponseWriter, r *http.Request) {
 	hintSub := strings.TrimSpace(q.Get("subclass"))
 	hintName := strings.TrimSpace(q.Get("name"))
 
-	if errLat != nil || errLon != nil {
-		http.Error(w, `{"detail":"Wymagane parametry lat oraz lon"}`, http.StatusBadRequest)
+	if errLat != nil || errLon != nil || !validWGS84(lat, lon) {
+		httpx.WriteError(w, http.StatusBadRequest, "Wymagane prawidłowe parametry lat oraz lon")
 		return
 	}
 
@@ -200,7 +225,11 @@ func (s *Service) HandleGetPOIDetails(w http.ResponseWriter, r *http.Request) {
 	var resp poiDetailResp
 	var tagsRaw []byte
 
-	// Szukamy w osm_pois po osm_id lub najbliższego w promieniu ~120m (~0.0015 stopnia)
+	cosLat := math.Max(0.15, math.Cos(lat*math.Pi/180.0))
+	poiDeg := 0.0018 / cosLat
+	infraDeg := 0.0012 / cosLat
+	addrDeg := 0.0025 / cosLat
+
 	query := `
 		SELECT
 			p.osm_id,
@@ -223,7 +252,10 @@ func (s *Service) HandleGetPOIDetails(w http.ResponseWriter, r *http.Request) {
 			COALESCE(p.tags, '{}'::jsonb)
 		FROM osm_pois p
 		WHERE ($1::bigint > 0 AND p.osm_id = $1::bigint)
-		   OR ST_DWithin(p.geom, ST_SetSRID(ST_MakePoint($2, $3), 4326), 0.0018)
+		   OR (
+				ST_DWithin(p.geom, ST_SetSRID(ST_MakePoint($2, $3), 4326), $5)
+				AND ST_DWithin(p.geom::geography, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, 180)
+		   )
 		ORDER BY
 			CASE WHEN $1::bigint > 0 AND p.osm_id = $1::bigint THEN 0 ELSE 1 END,
 			CASE WHEN $4 != '' AND LOWER(p.subclass) = LOWER($4) THEN 0 ELSE 1 END,
@@ -231,7 +263,7 @@ func (s *Service) HandleGetPOIDetails(w http.ResponseWriter, r *http.Request) {
 		LIMIT 1
 	`
 
-	err := s.pool.QueryRow(ctx, query, osmID, lon, lat, hintSub).Scan(
+	err := s.pool.QueryRow(ctx, query, osmID, lon, lat, hintSub, poiDeg).Scan(
 		&resp.OSMID,
 		&resp.OSMType,
 		&resp.Category,
@@ -256,7 +288,6 @@ func (s *Service) HandleGetPOIDetails(w http.ResponseWriter, r *http.Request) {
 		resp.Found = true
 		_ = json.Unmarshal(tagsRaw, &resp.Tags)
 	} else {
-		// Sprawdzenie w osm_infrastructure (np. kliknięcie w fotoradar, światła, próg, przejście)
 		var maxspeed string
 		errInfra := s.pool.QueryRow(ctx, `
 			SELECT
@@ -270,10 +301,11 @@ func (s *Service) HandleGetPOIDetails(w http.ResponseWriter, r *http.Request) {
 				ST_X(ST_Centroid(i.geom)) AS lon,
 				COALESCE(i.tags, '{}'::jsonb)
 			FROM osm_infrastructure i
-			WHERE ST_DWithin(i.geom, ST_SetSRID(ST_MakePoint($1, $2), 4326), 0.0012)
+			WHERE ST_DWithin(i.geom, ST_SetSRID(ST_MakePoint($1, $2), 4326), $3)
+			  AND ST_DWithin(i.geom::geography, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, 120)
 			ORDER BY i.geom <-> ST_SetSRID(ST_MakePoint($1, $2), 4326)
 			LIMIT 1
-		`, lon, lat).Scan(
+		`, lon, lat, infraDeg).Scan(
 			&resp.OSMID,
 			&resp.OSMType,
 			&resp.Category,
@@ -291,8 +323,7 @@ func (s *Service) HandleGetPOIDetails(w http.ResponseWriter, r *http.Request) {
 				resp.Tags["maxspeed"] = maxspeed
 			}
 		} else {
-			// Fallback z przekazanych właściwości kafelka PMTiles + reverse geocoding adresu
-			resp.Found = true
+			resp.Found = hintSub != "" || hintName != ""
 			resp.Lat = lat
 			resp.Lon = lon
 			resp.Subclass = hintSub
@@ -305,16 +336,15 @@ func (s *Service) HandleGetPOIDetails(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Jeśli brakuje ulicy/miasta w samym POI, dociągamy najbliższy adres z osm_addresses
 	if resp.Street == "" && resp.City == "" {
 		_ = s.pool.QueryRow(ctx, `
 			SELECT COALESCE(street, ''), COALESCE(housenumber, ''), COALESCE(city, ''), COALESCE(postcode, '')
 			FROM osm_addresses
-			WHERE ST_DWithin(geom, ST_SetSRID(ST_MakePoint($1, $2), 4326), 0.0025)
+			WHERE ST_DWithin(geom, ST_SetSRID(ST_MakePoint($1, $2), 4326), $3)
 			  AND (street != '' OR city != '')
 			ORDER BY geom <-> ST_SetSRID(ST_MakePoint($1, $2), 4326)
 			LIMIT 1
-		`, lon, lat).Scan(&resp.Street, &resp.Housenumber, &resp.City, &resp.Postcode)
+		`, lon, lat, addrDeg).Scan(&resp.Street, &resp.Housenumber, &resp.City, &resp.Postcode)
 	}
 
 	resp.CategoryPL = translateCategoryPL(resp.Category)
@@ -344,12 +374,11 @@ func (s *Service) HandleGetPOIDetails(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Address = strings.Join(addrParts, ", ")
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(resp)
+	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
 // HandleGeocodeSearch obsługuje lokalne wyszukiwanie adresów, ulic, miast i miejsc (/api/geocode/api/ i /api/geocode/search)
-// w formacie w 100% zgodnym z Photon (GeoJSON FeatureCollection).
+// w formacie zgodnym z Photon (GeoJSON FeatureCollection).
 func (s *Service) HandleGeocodeSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	limit := 20
@@ -359,24 +388,30 @@ func (s *Service) HandleGeocodeSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if q == "" {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte(`{"type":"FeatureCollection","features":[]}`))
+	folded := FoldPolish(q)
+	if folded == "" {
+		httpx.WriteJSON(w, http.StatusOK, map[string]interface{}{
+			"type":     "FeatureCollection",
+			"features": []interface{}{},
+		})
 		return
 	}
 
-	tokens := strings.Fields(strings.ToLower(q))
+	tokens := strings.Fields(folded)
+	if len(tokens) > 8 {
+		tokens = tokens[:8]
+	}
+
 	var conds []string
 	var args []interface{}
 	nextArg := 1
 
 	for _, tok := range tokens {
-		conds = append(conds, fmt.Sprintf("a.search_text LIKE $%d", nextArg))
-		args = append(args, "%"+tok+"%")
+		conds = append(conds, fmt.Sprintf("a.search_text LIKE $%d ESCAPE '\\'", nextArg))
+		args = append(args, "%"+escapeLikePattern(tok)+"%")
 		nextArg++
 	}
 
-	// Obsługa opcjonalnego bbox=minLon,minLat,maxLon,maxLat
 	if bboxStr := r.URL.Query().Get("bbox"); bboxStr != "" {
 		parts := strings.Split(bboxStr, ",")
 		if len(parts) == 4 {
@@ -384,7 +419,8 @@ func (s *Service) HandleGeocodeSearch(w http.ResponseWriter, r *http.Request) {
 			minLat, e2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
 			maxLon, e3 := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
 			maxLat, e4 := strconv.ParseFloat(strings.TrimSpace(parts[3]), 64)
-			if e1 == nil && e2 == nil && e3 == nil && e4 == nil {
+			if e1 == nil && e2 == nil && e3 == nil && e4 == nil &&
+				validWGS84(minLat, minLon) && validWGS84(maxLat, maxLon) {
 				conds = append(conds, fmt.Sprintf("a.geom && ST_MakeEnvelope($%d, $%d, $%d, $%d, 4326)", nextArg, nextArg+1, nextArg+2, nextArg+3))
 				args = append(args, minLon, minLat, maxLon, maxLat)
 				nextArg += 4
@@ -393,7 +429,7 @@ func (s *Service) HandleGeocodeSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prefixArg := nextArg
-	args = append(args, strings.ToLower(tokens[0])+"%")
+	args = append(args, escapeLikePattern(tokens[0])+"%")
 	nextArg++
 
 	limitArg := nextArg
@@ -409,29 +445,28 @@ func (s *Service) HandleGeocodeSearch(w http.ResponseWriter, r *http.Request) {
 			COALESCE(a.housenumber, ''),
 			COALESCE(a.city, ''),
 			COALESCE(a.postcode, ''),
-			COALESCE(a.state, 'Pomorskie'),
-			COALESCE(a.country, 'Polska'),
-			COALESCE(a.country_code, 'PL'),
+			COALESCE(a.state, ''),
+			COALESCE(a.country, ''),
+			COALESCE(a.country_code, ''),
 			ST_X(a.geom) AS lon,
 			ST_Y(a.geom) AS lat
 		FROM osm_addresses a
 		WHERE %s
 		ORDER BY
-			CASE WHEN LOWER(COALESCE(a.name, a.street, '')) LIKE $%d THEN 0 ELSE 1 END,
+			CASE WHEN a.search_text LIKE $%d ESCAPE '\' THEN 0 ELSE 1 END,
 			a.importance DESC,
 			LENGTH(a.search_text) ASC
 		LIMIT $%d
 	`, strings.Join(conds, " AND "), prefixArg, limitArg)
 
-	features := s.queryAddressFeatures(r.Context(), sqlQuery, args...)
-
-	// Jeśli baza jest w trakcie indeksowania lub brak wyników, sprawdźmy wbudowany słownik najważniejszych miejsc Pomorza
-	if len(features) == 0 {
-		features = fallbackSearchFeatures(tokens, limit)
+	features, err := s.queryAddressFeatures(r.Context(), sqlQuery, args...)
+	if err != nil {
+		log.Printf("[OSM] Błąd wyszukiwania geokodera (%q): %v", q, err)
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd wyszukiwania adresów")
+		return
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	httpx.WriteJSON(w, http.StatusOK, map[string]interface{}{
 		"type":     "FeatureCollection",
 		"features": features,
 	})
@@ -441,10 +476,13 @@ func (s *Service) HandleGeocodeSearch(w http.ResponseWriter, r *http.Request) {
 func (s *Service) HandleGeocodeReverse(w http.ResponseWriter, r *http.Request) {
 	lat, errLat := strconv.ParseFloat(r.URL.Query().Get("lat"), 64)
 	lon, errLon := strconv.ParseFloat(r.URL.Query().Get("lon"), 64)
-	if errLat != nil || errLon != nil {
-		http.Error(w, `{"detail":"Wymagane parametry lat oraz lon"}`, http.StatusBadRequest)
+	if errLat != nil || errLon != nil || !validWGS84(lat, lon) {
+		httpx.WriteError(w, http.StatusBadRequest, "Wymagane prawidłowe parametry lat oraz lon")
 		return
 	}
+
+	cosLat := math.Max(0.15, math.Cos(lat*math.Pi/180.0))
+	searchDeg := 0.02 / cosLat
 
 	sqlQuery := `
 		SELECT
@@ -456,18 +494,23 @@ func (s *Service) HandleGeocodeReverse(w http.ResponseWriter, r *http.Request) {
 			COALESCE(a.housenumber, ''),
 			COALESCE(a.city, ''),
 			COALESCE(a.postcode, ''),
-			COALESCE(a.state, 'Pomorskie'),
-			COALESCE(a.country, 'Polska'),
-			COALESCE(a.country_code, 'PL'),
+			COALESCE(a.state, ''),
+			COALESCE(a.country, ''),
+			COALESCE(a.country_code, ''),
 			ST_X(a.geom) AS lon,
 			ST_Y(a.geom) AS lat
 		FROM osm_addresses a
-		WHERE ST_DWithin(a.geom, ST_SetSRID(ST_MakePoint($1, $2), 4326), 0.02)
+		WHERE ST_DWithin(a.geom, ST_SetSRID(ST_MakePoint($1, $2), 4326), $3)
 		ORDER BY a.geom <-> ST_SetSRID(ST_MakePoint($1, $2), 4326)
 		LIMIT 1
 	`
 
-	features := s.queryAddressFeatures(r.Context(), sqlQuery, lon, lat)
+	features, err := s.queryAddressFeatures(r.Context(), sqlQuery, lon, lat, searchDeg)
+	if err != nil {
+		log.Printf("[OSM] Błąd reverse geocoding (%.5f, %.5f): %v", lat, lon, err)
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd odwrotnego geokodowania")
+		return
+	}
 	if len(features) == 0 {
 		features = []map[string]interface{}{
 			{
@@ -477,26 +520,22 @@ func (s *Service) HandleGeocodeReverse(w http.ResponseWriter, r *http.Request) {
 					"coordinates": []float64{lon, lat},
 				},
 				"properties": map[string]interface{}{
-					"name":        fmt.Sprintf("%.5f, %.5f", lat, lon),
-					"state":       "Pomorskie",
-					"country":     "Polska",
-					"countrycode": "PL",
+					"name": fmt.Sprintf("%.5f, %.5f", lat, lon),
 				},
 			},
 		}
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	httpx.WriteJSON(w, http.StatusOK, map[string]interface{}{
 		"type":     "FeatureCollection",
 		"features": features,
 	})
 }
 
-func (s *Service) queryAddressFeatures(ctx context.Context, sqlQuery string, args ...interface{}) []map[string]interface{} {
+func (s *Service) queryAddressFeatures(ctx context.Context, sqlQuery string, args ...interface{}) ([]map[string]interface{}, error) {
 	rows, err := s.pool.Query(ctx, sqlQuery, args...)
 	if err != nil {
-		return []map[string]interface{}{}
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -506,7 +545,7 @@ func (s *Service) queryAddressFeatures(ctx context.Context, sqlQuery string, arg
 		var osmType, placeType, name, street, housenumber, city, postcode, state, country, countryCode string
 		var lon, lat float64
 		if err := rows.Scan(&osmID, &osmType, &placeType, &name, &street, &housenumber, &city, &postcode, &state, &country, &countryCode, &lon, &lat); err != nil {
-			continue
+			return nil, err
 		}
 		osmShortType := "N"
 		if osmType == "way" {
@@ -536,83 +575,10 @@ func (s *Service) queryAddressFeatures(ctx context.Context, sqlQuery string, arg
 			},
 		})
 	}
-	return features
-}
-
-func fallbackSearchFeatures(tokens []string, limit int) []map[string]interface{} {
-	type seedPlace struct {
-		name   string
-		street string
-		city   string
-		ptype  string
-		lat    float64
-		lon    float64
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	seeds := []seedPlace{
-		{name: "Gdańsk", city: "Gdańsk", ptype: "city", lat: 54.352025, lon: 18.646638},
-		{name: "Gdynia", city: "Gdynia", ptype: "city", lat: 54.518890, lon: 18.530540},
-		{name: "Sopot", city: "Sopot", ptype: "city", lat: 54.441581, lon: 18.560096},
-		{name: "Słupsk", city: "Słupsk", ptype: "city", lat: 54.464148, lon: 17.028482},
-		{name: "Tczew", city: "Tczew", ptype: "town", lat: 54.092420, lon: 18.777870},
-		{name: "Wejherowo", city: "Wejherowo", ptype: "town", lat: 54.605680, lon: 18.235550},
-		{name: "Rumia", city: "Rumia", ptype: "town", lat: 54.570720, lon: 18.387680},
-		{name: "Reda", city: "Reda", ptype: "town", lat: 54.605280, lon: 18.347220},
-		{name: "Pruszcz Gdański", city: "Pruszcz Gdański", ptype: "town", lat: 54.262220, lon: 18.636390},
-		{name: "Kartuzy", city: "Kartuzy", ptype: "town", lat: 54.334170, lon: 18.201390},
-		{name: "Kościerzyna", city: "Kościerzyna", ptype: "town", lat: 54.121940, lon: 17.981110},
-		{name: "Starogard Gdański", city: "Starogard Gdański", ptype: "town", lat: 53.963060, lon: 18.525830},
-		{name: "Malbork", city: "Malbork", ptype: "town", lat: 54.035830, lon: 19.026670},
-		{name: "Chojnice", city: "Chojnice", ptype: "town", lat: 53.695560, lon: 17.556940},
-		{name: "Puck", city: "Puck", ptype: "town", lat: 54.717780, lon: 18.408330},
-		{name: "Władysławowo", city: "Władysławowo", ptype: "town", lat: 54.790830, lon: 18.403610},
-		{name: "Hel", city: "Hel", ptype: "town", lat: 54.608060, lon: 18.801390},
-		{name: "Łeba", city: "Łeba", ptype: "town", lat: 54.760830, lon: 17.555000},
-		{name: "Ustka", city: "Ustka", ptype: "town", lat: 54.580560, lon: 16.861940},
-		{name: "Bytów", city: "Bytów", ptype: "town", lat: 54.171110, lon: 17.490830},
-		{name: "Lębork", city: "Lębork", ptype: "town", lat: 54.539170, lon: 17.750000},
-		{name: "Kwidzyn", city: "Kwidzyn", ptype: "town", lat: 53.725830, lon: 18.931110},
-		{name: "Aleja Grunwaldzka", street: "Aleja Grunwaldzka", city: "Gdańsk", ptype: "street", lat: 54.389500, lon: 18.589200},
-		{name: "Ulica Długa", street: "Długa", city: "Gdańsk", ptype: "street", lat: 54.348500, lon: 18.651000},
-		{name: "Ulica Świętojańska", street: "Świętojańska", city: "Gdynia", ptype: "street", lat: 54.515200, lon: 18.539800},
-		{name: "Bohaterów Monte Cassino", street: "Bohaterów Monte Cassino", city: "Sopot", ptype: "street", lat: 54.444200, lon: 18.566500},
-	}
-
-	out := make([]map[string]interface{}, 0)
-	for idx, s := range seeds {
-		hay := strings.ToLower(s.name + " " + s.street + " " + s.city + " pomorskie polska")
-		matched := true
-		for _, t := range tokens {
-			if !strings.Contains(hay, t) {
-				matched = false
-				break
-			}
-		}
-		if matched {
-			out = append(out, map[string]interface{}{
-				"type": "Feature",
-				"geometry": map[string]interface{}{
-					"type":        "Point",
-					"coordinates": []float64{s.lon, s.lat},
-				},
-				"properties": map[string]interface{}{
-					"osm_id":      int64(1000 + idx),
-					"osm_type":    "N",
-					"osm_value":   s.ptype,
-					"type":        s.ptype,
-					"name":        s.name,
-					"street":      s.street,
-					"city":        s.city,
-					"state":       "Pomorskie",
-					"country":     "Polska",
-					"countrycode": "PL",
-				},
-			})
-			if len(out) >= limit {
-				break
-			}
-		}
-	}
-	return out
+	return features, nil
 }
 
 func inferCategoryFromSubclass(sub string) string {
@@ -728,4 +694,3 @@ func translateSubclassPL(sub, fallback string) string {
 		return fallback
 	}
 }
-

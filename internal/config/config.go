@@ -2,6 +2,8 @@ package config
 
 import (
 	"bufio"
+	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -9,21 +11,25 @@ import (
 )
 
 type Config struct {
-	Port            int
-	DBURL           string
-	OSRMURL         string
-	OSMPBFPath      string
-	CORSOrigins     []string
-	DataDir         string
-	UploadDir       string
-	HistoryFile     string
-	MaxSpeedKMH         float64
-	MatchChunkSize      int
-	OSRMConcurrency     int
-	OSMAutoUpdate       bool
-	OSMPreferredHour    int
-	OSMRetryIntervalMin int
-	OSMUpdateBaseURL    string
+	Port                   int
+	DBURL                  string
+	OSRMURL                string
+	OSMPBFPath             string
+	CORSOrigins            []string
+	DataDir                string
+	UploadDir              string
+	HistoryFile            string
+	MaxSpeedKMH            float64
+	MatchChunkSize         int
+	OSRMConcurrency        int
+	OSMAutoUpdate          bool
+	OSMPreferredHour       int
+	OSMRetryIntervalMin    int
+	OSMUpdateBaseURL       string
+	CookieSecure           bool
+	SessionTTLDays         int
+	AdminBootstrapUsername string
+	MaxUploadBytes         int64
 }
 
 func LoadConfig() *Config {
@@ -31,18 +37,25 @@ func LoadConfig() *Config {
 
 	port := 8000
 	if pStr := os.Getenv("PORT"); pStr != "" {
-		if p, err := strconv.Atoi(pStr); err == nil {
+		if p, err := strconv.Atoi(pStr); err == nil && p >= 1 && p <= 65535 {
 			port = p
+		} else {
+			log.Printf("[CONFIG WARNING] Nieprawidłowa wartość PORT=%q, używam domyślnego %d", pStr, port)
 		}
 	} else if pStr := os.Getenv("API_PORT"); pStr != "" {
-		if p, err := strconv.Atoi(pStr); err == nil {
+		if p, err := strconv.Atoi(pStr); err == nil && p >= 1 && p <= 65535 {
 			port = p
+		} else {
+			log.Printf("[CONFIG WARNING] Nieprawidłowa wartość API_PORT=%q, używam domyślnego %d", pStr, port)
 		}
 	}
 
 	dbURL := os.Getenv("DB_URL")
 	if dbURL == "" {
 		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
+		log.Println("[CONFIG WARNING] DB_URL nie ustawione — używam domyślnych danych deweloperskich localhost.")
+	} else if strings.Contains(dbURL, "://nnaper:nnaper@") {
+		log.Println("[CONFIG WARNING] Wykryto domyślne hasło bazy danych ('nnaper'). Zmień je poza lokalnym środowiskiem.")
 	}
 
 	osrmURL := strings.TrimRight(os.Getenv("OSRM_URL"), "/")
@@ -61,10 +74,10 @@ func LoadConfig() *Config {
 	}
 	if len(corsOrigins) == 0 {
 		corsOrigins = []string{
-			"http://localhost:8000",
 			"http://localhost:8080",
-			"http://127.0.0.1:8000",
 			"http://127.0.0.1:8080",
+			"http://localhost:5173",
+			"http://127.0.0.1:5173",
 		}
 	}
 
@@ -78,31 +91,39 @@ func LoadConfig() *Config {
 
 	maxSpeed := 1000.0
 	if sStr := os.Getenv("MAX_SPEED_KMH"); sStr != "" {
-		if s, err := strconv.ParseFloat(sStr, 64); err == nil {
+		if s, err := strconv.ParseFloat(sStr, 64); err == nil && !math.IsNaN(s) && !math.IsInf(s, 0) && s > 0 && s <= 5000 {
 			maxSpeed = s
+		} else {
+			log.Printf("[CONFIG WARNING] Nieprawidłowa wartość MAX_SPEED_KMH=%q, używam %.1f", sStr, maxSpeed)
 		}
 	}
 
 	chunkSize := 100
 	if cStr := os.Getenv("MATCH_CHUNK_SIZE"); cStr != "" {
-		if c, err := strconv.Atoi(cStr); err == nil {
+		if c, err := strconv.Atoi(cStr); err == nil && c >= 2 && c <= 500 {
 			chunkSize = c
+		} else {
+			log.Printf("[CONFIG WARNING] Nieprawidłowa wartość MATCH_CHUNK_SIZE=%q, używam %d", cStr, chunkSize)
 		}
 	}
 
 	concurrency := 24
 	if cStr := os.Getenv("OSRM_CONCURRENCY"); cStr != "" {
-		if c, err := strconv.Atoi(cStr); err == nil {
+		if c, err := strconv.Atoi(cStr); err == nil && c >= 1 && c <= 64 {
 			concurrency = c
+		} else {
+			log.Printf("[CONFIG WARNING] Nieprawidłowa wartość OSRM_CONCURRENCY=%q, używam %d", cStr, concurrency)
 		}
 	}
 
-	_ = os.MkdirAll(uploadDir, 0o755)
+	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
+		log.Printf("[CONFIG WARNING] Nie udało się utworzyć katalogu uploadów %q: %v", uploadDir, err)
+	}
 
 	osmPbfPath := os.Getenv("OSM_PBF_PATH")
 	if osmPbfPath == "" {
-		osmFileName := os.Getenv("OSM_FILE_NAME")
-		if osmFileName == "" {
+		osmFileName := filepath.Base(strings.TrimSpace(os.Getenv("OSM_FILE_NAME")))
+		if osmFileName == "" || osmFileName == "." || osmFileName == string(filepath.Separator) {
 			osmFileName = "pomorskie.osm.pbf"
 		}
 		osmPbfPath = filepath.Join("osm_data", osmFileName)
@@ -124,29 +145,56 @@ func LoadConfig() *Config {
 
 	osmRetryMin := 15
 	if rmStr := os.Getenv("OSM_RETRY_INTERVAL_MINUTES"); rmStr != "" {
-		if val, err := strconv.Atoi(rmStr); err == nil && val > 0 {
+		if val, err := strconv.Atoi(rmStr); err == nil && val > 0 && val <= 1440 {
 			osmRetryMin = val
 		}
 	}
 
-	osmUpdateBaseURL := os.Getenv("OSM_UPDATE_BASE_URL")
+	osmUpdateBaseURL := strings.TrimSpace(os.Getenv("OSM_UPDATE_BASE_URL"))
+
+	cookieSecure := false
+	if csStr := os.Getenv("COOKIE_SECURE"); csStr != "" {
+		if val, err := strconv.ParseBool(csStr); err == nil {
+			cookieSecure = val
+		}
+	}
+
+	sessionTTLDays := 30
+	if ttlStr := os.Getenv("SESSION_TTL_DAYS"); ttlStr != "" {
+		if val, err := strconv.Atoi(ttlStr); err == nil && val >= 1 && val <= 365 {
+			sessionTTLDays = val
+		}
+	}
+
+	adminBootstrap := strings.TrimSpace(os.Getenv("ADMIN_BOOTSTRAP_USERNAME"))
+
+	maxUploadMB := int64(2048) // 2 GiB default cap
+	if muStr := os.Getenv("MAX_UPLOAD_MB"); muStr != "" {
+		if val, err := strconv.ParseInt(muStr, 10, 64); err == nil && val >= 1 && val <= 20480 {
+			maxUploadMB = val
+		}
+	}
 
 	return &Config{
-		Port:                port,
-		DBURL:               dbURL,
-		OSRMURL:             osrmURL,
-		OSMPBFPath:          osmPbfPath,
-		CORSOrigins:         corsOrigins,
-		DataDir:             dataDir,
-		UploadDir:           uploadDir,
-		HistoryFile:         historyFile,
-		MaxSpeedKMH:         maxSpeed,
-		MatchChunkSize:      chunkSize,
-		OSRMConcurrency:     concurrency,
-		OSMAutoUpdate:       osmAutoUpdate,
-		OSMPreferredHour:    osmPreferredHour,
-		OSMRetryIntervalMin: osmRetryMin,
-		OSMUpdateBaseURL:    osmUpdateBaseURL,
+		Port:                   port,
+		DBURL:                  dbURL,
+		OSRMURL:                osrmURL,
+		OSMPBFPath:             osmPbfPath,
+		CORSOrigins:            corsOrigins,
+		DataDir:                dataDir,
+		UploadDir:              uploadDir,
+		HistoryFile:            historyFile,
+		MaxSpeedKMH:            maxSpeed,
+		MatchChunkSize:         chunkSize,
+		OSRMConcurrency:        concurrency,
+		OSMAutoUpdate:          osmAutoUpdate,
+		OSMPreferredHour:       osmPreferredHour,
+		OSMRetryIntervalMin:    osmRetryMin,
+		OSMUpdateBaseURL:       osmUpdateBaseURL,
+		CookieSecure:           cookieSecure,
+		SessionTTLDays:         sessionTTLDays,
+		AdminBootstrapUsername: adminBootstrap,
+		MaxUploadBytes:         maxUploadMB * 1024 * 1024,
 	}
 }
 
@@ -158,19 +206,42 @@ func loadDotEnv(path string) {
 	defer file.Close()
 
 	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if len(line) == 0 || strings.HasPrefix(line, "#") {
 			continue
 		}
 		parts := strings.SplitN(line, "=", 2)
-		if len(parts) == 2 {
-			k := strings.TrimSpace(parts[0])
-			v := strings.Trim(strings.TrimSpace(parts[1]), `"'`)
-			if os.Getenv(k) == "" {
-				_ = os.Setenv(k, v)
+		if len(parts) != 2 {
+			continue
+		}
+		k := strings.TrimSpace(parts[0])
+		if k == "" {
+			continue
+		}
+		rawVal := strings.TrimSpace(parts[1])
+		v := parseDotEnvValue(rawVal)
+		if _, exists := os.LookupEnv(k); !exists {
+			if err := os.Setenv(k, v); err != nil {
+				log.Printf("[CONFIG WARNING] Nie udało się ustawić zmiennej %q: %v", k, err)
 			}
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		log.Printf("[CONFIG WARNING] Błąd odczytu %s: %v", path, err)
+	}
 }
 
+func parseDotEnvValue(raw string) string {
+	if len(raw) >= 2 {
+		if (raw[0] == '"' && raw[len(raw)-1] == '"') || (raw[0] == '\'' && raw[len(raw)-1] == '\'') {
+			return raw[1 : len(raw)-1]
+		}
+	}
+	// Strip inline comments for unquoted values (preceded by whitespace)
+	if idx := strings.Index(raw, " #"); idx >= 0 {
+		return strings.TrimSpace(raw[:idx])
+	}
+	return raw
+}

@@ -10,15 +10,19 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+var indexMu sync.Mutex
+
 type coordPair struct {
-	lat float32
-	lon float32
+	lat   float64
+	lon   float64
+	valid bool
 }
 
 type infraRecord struct {
@@ -87,13 +91,6 @@ type roadEdgeRecord struct {
 	wkt            string
 }
 
-type fogParcelRecord struct {
-	parcelID   int
-	roadWKT    string
-	parcelWKT  string
-	areaM2     float64
-}
-
 const (
 	nodeFlagSignal   uint8 = 1 << 0
 	nodeFlagBump     uint8 = 1 << 1
@@ -102,14 +99,14 @@ const (
 )
 
 // EnsureIndexed sprawdza, czy dane z pliku .osm.pbf zostały już zaimportowane do PostGIS,
-// a jeśli nie — wykonuje jednorazowy, strumieniowy import infrastruktury, POI, adresów, grafu dróg oraz działek mgły wojny.
-func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) error {
+// a jeśli nie — wykonuje jednorazowy, strumieniowy import infrastruktury, POI, adresów i grafu dróg.
+func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIndexed ...func()) error {
+	indexMu.Lock()
+	defer indexMu.Unlock()
+
 	info, err := os.Stat(pbfPath)
 	if err != nil {
 		log.Printf("[OSM INDEXER] Plik PBF (%s) niedostępny (%v) — sprawdzam dane w bazie.", pbfPath, err)
-		if err := ensureFallbackParcelsIfEmpty(ctx, pool); err != nil {
-			return err
-		}
 		return EnsureFallbackHierarchyIfEmpty(ctx, pool)
 	}
 
@@ -117,17 +114,24 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 	fileSize := info.Size()
 
 	var existingSize int64
-	var infraCount, poiCount, addrCount, edgeCount, fogCount int64
 	err = pool.QueryRow(ctx, `SELECT file_size FROM osm_import_meta WHERE file_name = $1`, fileName).Scan(&existingSize)
 	if err == nil && existingSize == fileSize {
-		_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_infrastructure`).Scan(&infraCount)
-		_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_pois`).Scan(&poiCount)
-		_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_addresses`).Scan(&addrCount)
-		_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_road_edges`).Scan(&edgeCount)
-		_ = pool.QueryRow(ctx, `SELECT count(*) FROM fog_parcels`).Scan(&fogCount)
-		if infraCount > 0 && poiCount > 0 && addrCount > 0 && edgeCount > 0 && fogCount > 0 {
-			log.Printf("[OSM INDEXER] Indeks PostGIS dla %s jest aktualny (infra=%d, poi=%d, adresy=%d, krawędzie=%d, działki=%d).",
-				fileName, infraCount, poiCount, addrCount, edgeCount, fogCount)
+		var infraCount, poiCount, addrCount, edgeCount int64
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM osm_infrastructure`).Scan(&infraCount); err != nil {
+			return fmt.Errorf("sprawdzanie osm_infrastructure: %w", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM osm_pois`).Scan(&poiCount); err != nil {
+			return fmt.Errorf("sprawdzanie osm_pois: %w", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM osm_addresses`).Scan(&addrCount); err != nil {
+			return fmt.Errorf("sprawdzanie osm_addresses: %w", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM osm_road_edges`).Scan(&edgeCount); err != nil {
+			return fmt.Errorf("sprawdzanie osm_road_edges: %w", err)
+		}
+		if edgeCount > 0 && (infraCount > 0 || poiCount > 0 || addrCount > 0) {
+			log.Printf("[OSM INDEXER] Indeks PostGIS dla %s jest aktualny (infra=%d, poi=%d, adresy=%d, krawędzie=%d).",
+				fileName, infraCount, poiCount, addrCount, edgeCount)
 			return EnsureBoundariesIndexed(ctx, pool, pbfPath)
 		}
 	}
@@ -137,6 +141,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 
 	// Krok 1: Skanowanie dróg i relacji (zbieramy które węzły są potrzebne do geometrii dróg/budynków/relacji)
 	neededNodes := make(map[int64]coordPair, 1_500_000)
+	nodeOccurrences := make(map[int64]uint8, 800_000)
 	nodeDegree := make(map[int64]uint8, 800_000)
 	nodeObstacleFlags := make(map[int64]uint8, 64_000)
 
@@ -167,14 +172,23 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 			}
 
 			if isDrivable {
-				for _, nid := range w.NodeIDs {
+				lastIdx := len(w.NodeIDs) - 1
+				for i, nid := range w.NodeIDs {
 					neededNodes[nid] = coordPair{}
-					if nodeDegree[nid] < 250 {
-						nodeDegree[nid]++
+					if nodeOccurrences[nid] < 250 {
+						nodeOccurrences[nid]++
+					}
+					inc := uint8(2)
+					if i == 0 || i == lastIdx {
+						inc = 1
+					}
+					if int(nodeDegree[nid])+int(inc) <= 250 {
+						nodeDegree[nid] += inc
+					} else {
+						nodeDegree[nid] = 250
 					}
 				}
 			} else {
-				// Dla budynków/POI wystarczy kilka węzłów obrysu do wyliczenia środka ciężkości
 				limit := len(w.NodeIDs)
 				if !isInfraWay && limit > 8 {
 					limit = 8
@@ -219,7 +233,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 	err = ReadPBF(pbfPath, Callbacks{
 		OnNode: func(n NodeData) {
 			if _, ok := neededNodes[n.ID]; ok {
-				neededNodes[n.ID] = coordPair{lat: float32(n.Lat), lon: float32(n.Lon)}
+				neededNodes[n.ID] = coordPair{lat: n.Lat, lon: n.Lon, valid: true}
 			}
 			if len(n.Tags) == 0 {
 				return
@@ -305,17 +319,16 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 		return fmt.Errorf("błąd II przebiegu PBF: %w", err)
 	}
 
-	// Krok 3: Przetwarzanie dróg, budynków, odcinkowych pomiarów prędkości oraz działek mgły wojny
+	// Krok 3: Przetwarzanie dróg, budynków i odcinkowych pomiarów prędkości
 	var edgeList []roadEdgeRecord
-	var parcelList []fogParcelRecord
 	seenStreetCity := make(map[string]bool, 50_000)
 
 	for _, w := range relevantWays {
 		coords := make([][2]float64, 0, len(w.nodeIDs))
 		validNodeIDs := make([]int64, 0, len(w.nodeIDs))
 		for _, nid := range w.nodeIDs {
-			if cp, ok := neededNodes[nid]; ok && (cp.lat != 0 || cp.lon != 0) {
-				coords = append(coords, [2]float64{float64(cp.lon), float64(cp.lat)})
+			if cp, ok := neededNodes[nid]; ok && cp.valid {
+				coords = append(coords, [2]float64{cp.lon, cp.lat})
 				validNodeIDs = append(validNodeIDs, nid)
 			}
 		}
@@ -323,7 +336,6 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 			continue
 		}
 
-		// Wyznaczenie środka dla POI/adresów z obrysów budynków
 		cLon, cLat := centroidCoords(coords)
 
 		if cat, sub := classifyPOI(w.tags); cat != "" {
@@ -355,7 +367,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 			}
 		}
 
-		// Odcinkowy pomiar prędkości lub próg/przejście zapisane jako way
+		// Odcinkowy pomiar prędkości lub próg zapisany jako way
 		if w.tags["enforcement"] == "average_speed" && len(coords) >= 2 {
 			infraList = append(infraList, infraRecord{
 				osmID:    w.id,
@@ -367,7 +379,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 				tagsJSON: marshalTags(w.tags),
 				wkt:      lineStringWKT(coords),
 			})
-		} else if tc := w.tags["traffic_calming"]; tc != "" {
+		} else if tc := w.tags["traffic_calming"]; tc != "" && tc != "no" {
 			infraList = append(infraList, infraRecord{
 				osmID:    w.id,
 				osmType:  "way",
@@ -383,7 +395,13 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 		hw := w.tags["highway"]
 		if hw != "" && w.tags["name"] != "" {
 			city := firstNonEmpty(w.tags["addr:city"], w.tags["is_in:city"], "")
-			dedupKey := strings.ToLower(w.tags["name"] + "|" + city)
+			var dedupKey string
+			if city != "" {
+				dedupKey = FoldPolish(w.tags["name"]) + "|" + FoldPolish(city)
+			} else {
+				// Siatka przestrzenna (~5.5 km), aby nie gubić identycznych nazw ulic w różnych miejscowościach
+				dedupKey = fmt.Sprintf("%s|@%d,%d", FoldPolish(w.tags["name"]), int(math.Floor(cLat*20.0)), int(math.Floor(cLon*20.0)))
+			}
 			if !seenStreetCity[dedupKey] {
 				seenStreetCity[dedupKey] = true
 				addrList = append(addrList, addressRecord{
@@ -406,7 +424,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 			continue
 		}
 
-		// Budowa krawędzi grafu drogowego (dzielimy drogę w węzłach skrzyżowań oraz na końcach)
+		// Budowa krawędzi grafu drogowego (dzielimy drogę w węzłach współdzielonych oraz na końcach)
 		speedKMH := parseRoadSpeed(hw, w.tags["maxspeed"])
 		oneway := parseOneway(w.tags, hw)
 		isRoundabout := w.tags["junction"] == "roundabout" || w.tags["junction"] == "circular"
@@ -414,7 +432,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 		segStart := 0
 		for i := 1; i < len(validNodeIDs); i++ {
 			isEnd := i == len(validNodeIDs)-1
-			isSplit := nodeDegree[validNodeIDs[i]] > 1
+			isSplit := nodeOccurrences[validNodeIDs[i]] > 1
 			if !isEnd && !isSplit {
 				continue
 			}
@@ -424,7 +442,6 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 			segStart = i
 
 			if oneway == -1 {
-				// Odwrócenie kierunku dla oneway=-1
 				revCoords := make([][2]float64, len(segCoords))
 				revNodes := make([]int64, len(segNodes))
 				for k := range segCoords {
@@ -441,9 +458,10 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 			}
 			durationS := (lengthM / 1000.0) / math.Max(speedKMH, 5.0) * 3600.0
 
+			// Liczymy przeszkody na węzłach wewnętrznych i końcowym (bez powielania węzła startowego na każdej krawędzi skrzyżowania)
 			bumps, crossings, signals := 0, 0, 0
-			for _, nid := range segNodes {
-				fl := nodeObstacleFlags[nid]
+			for idx := 1; idx < len(segNodes); idx++ {
+				fl := nodeObstacleFlags[segNodes[idx]]
 				if fl&nodeFlagBump != 0 {
 					bumps++
 				}
@@ -454,7 +472,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 					signals++
 				}
 			}
-			isInter := nodeDegree[segNodes[0]] > 2 || nodeDegree[segNodes[len(segNodes)-1]] > 2
+			isInter := nodeDegree[segNodes[0]] >= 3 || nodeDegree[segNodes[len(segNodes)-1]] >= 3
 
 			edgeOneway := int16(0)
 			if oneway != 0 || isRoundabout {
@@ -500,8 +518,8 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 				}
 				var wayCoords [][2]float64
 				for _, nid := range relevantWays[wIdx].nodeIDs {
-					if cp, ok := neededNodes[nid]; ok && (cp.lat != 0 || cp.lon != 0) {
-						wayCoords = append(wayCoords, [2]float64{float64(cp.lon), float64(cp.lat)})
+					if cp, ok := neededNodes[nid]; ok && cp.valid {
+						wayCoords = append(wayCoords, [2]float64{cp.lon, cp.lat})
 					}
 				}
 				if len(wayCoords) >= 2 {
@@ -524,7 +542,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 					if nodeObstacleFlags[m.ID]&nodeFlagCamera != 0 {
 						continue
 					}
-					if cp, ok := neededNodes[m.ID]; ok && (cp.lat != 0 || cp.lon != 0) {
+					if cp, ok := neededNodes[m.ID]; ok && cp.valid {
 						nodeObstacleFlags[m.ID] |= nodeFlagCamera
 						infraList = append(infraList, infraRecord{
 							osmID:    m.ID,
@@ -542,11 +560,8 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 		}
 	}
 
-	// Jeśli w PBF nie było oznaczonych odcinkowych pomiarów prędkości, dodajemy znane odcinkowe pomiary prędkości w woj. pomorskim (np. S7, DW216, DW211)
-	ensureAverageSpeedSections(&infraList)
-
-	// Zapis wszystkiego do bazy w transakcji
-	if err := saveIndexedDataToDB(ctx, pool, fileName, fileSize, infraList, poiList, addrList, edgeList, parcelList); err != nil {
+	// Atomowy zapis wszystkiego do bazy w jednej transakcji
+	if err := saveIndexedDataToDB(ctx, pool, fileName, fileSize, infraList, poiList, addrList, edgeList); err != nil {
 		return err
 	}
 
@@ -554,197 +569,16 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 		return fmt.Errorf("indeksowanie granic administracyjnych: %w", err)
 	}
 
-	log.Printf("[OSM INDEXER] Zakończono indeksowanie %s w %v: infra=%d, poi=%d, adresy=%d, krawędzie=%d, działki_mgły=%d",
+	for _, fn := range onIndexed {
+		if fn != nil {
+			fn()
+		}
+	}
+
+	log.Printf("[OSM INDEXER] Zakończono indeksowanie %s w %v: infra=%d, poi=%d, adresy=%d, krawędzie=%d",
 		fileName, time.Since(startTime).Round(time.Millisecond),
-		len(infraList), len(poiList), len(addrList), len(edgeList), len(parcelList))
+		len(infraList), len(poiList), len(addrList), len(edgeList))
 	return nil
-}
-
-// buildRoadsideTriangularParcels generuje po obu stronach drogi deterministyczne trójkąty równoramienne:
-// Dla odcinka drogi AB o długości L tworzymy z lewej i z prawej strony trójkąt równoramienny o podstawie AB (dł. L)
-// oraz wierzchołku w odległości L/2 prostopadle od środka odcinka AB (ramiona mają długość ~0.7071 * L).
-// Dzięki temu kwadratowy obszar 1km x 1km otoczony drogami dzieli się dokładnie na 4 trójkąty równoramienne (po 1/4 obszaru każdy).
-func buildRoadsideTriangularParcels(coords [][2]float64, seq *int) []fogParcelRecord {
-	var out []fogParcelRecord
-	// Grupujemy węzły drogi w odcinki o długości ok. 250m - 1000m
-	startIdx := 0
-	accumLen := 0.0
-
-	for i := 1; i < len(coords); i++ {
-		segLen := haversineMeters(coords[i-1][1], coords[i-1][0], coords[i][1], coords[i][0])
-		accumLen += segLen
-		if accumLen < 350.0 && i < len(coords)-1 {
-			continue
-		}
-
-		pA := coords[startIdx]
-		pB := coords[i]
-		startIdx = i
-		accumLen = 0
-
-		baseMeters := haversineMeters(pA[1], pA[0], pB[1], pB[0])
-		if baseMeters < 60.0 {
-			continue
-		}
-		// Wysokość trójkąta równoramiennego prostopadła do podstawy: h = L/2 (daje ramiona ~0.707 * L),
-		// ograniczona do przedziału [120m, 500m], aby zarówno krótkie ulice jak i odcinki 1km tworzyły spójne działki.
-		hMeters := math.Max(120.0, math.Min(500.0, baseMeters*0.5))
-
-		midLon := (pA[0] + pB[0]) * 0.5
-		midLat := (pA[1] + pB[1]) * 0.5
-		cosLat := math.Cos(midLat * math.Pi / 180.0)
-		if cosLat < 0.2 {
-			cosLat = 0.2
-		}
-
-		// Wektor kierunkowy w metrach lokalnych
-		dxM := (pB[0] - pA[0]) * 111320.0 * cosLat
-		dyM := (pB[1] - pA[1]) * 111320.0
-		norm := math.Hypot(dxM, dyM)
-		if norm < 1.0 {
-			continue
-		}
-		// Wektor jednostkowy prostopadły (-dy, dx)
-		nx := -dyM / norm
-		ny := dxM / norm
-
-		dLon := (nx * hMeters) / (111320.0 * cosLat)
-		dLat := (ny * hMeters) / 111320.0
-
-		roadWKT := fmt.Sprintf("LINESTRING(%.6f %.6f, %.6f %.6f)", pA[0], pA[1], pB[0], pB[1])
-		areaM2 := 0.5 * baseMeters * hMeters
-
-		// Działka lewa (trójkąt równoramienny po lewej stronie drogi)
-		apexLeftLon := midLon + dLon
-		apexLeftLat := midLat + dLat
-		polyLeftWKT := fmt.Sprintf("POLYGON((%.6f %.6f, %.6f %.6f, %.6f %.6f, %.6f %.6f))",
-			pA[0], pA[1], pB[0], pB[1], apexLeftLon, apexLeftLat, pA[0], pA[1])
-		out = append(out, fogParcelRecord{
-			parcelID:  *seq,
-			roadWKT:   roadWKT,
-			parcelWKT: polyLeftWKT,
-			areaM2:    areaM2,
-		})
-		*seq++
-
-		// Działka prawa (trójkąt równoramienny po prawej stronie drogi)
-		apexRightLon := midLon - dLon
-		apexRightLat := midLat - dLat
-		polyRightWKT := fmt.Sprintf("POLYGON((%.6f %.6f, %.6f %.6f, %.6f %.6f, %.6f %.6f))",
-			pA[0], pA[1], pB[0], pB[1], apexRightLon, apexRightLat, pA[0], pA[1])
-		out = append(out, fogParcelRecord{
-			parcelID:  *seq,
-			roadWKT:   roadWKT,
-			parcelWKT: polyRightWKT,
-			areaM2:    areaM2,
-		})
-		*seq++
-	}
-	return out
-}
-
-func shouldGenerateParcelsForRoad(hw string, coords [][2]float64) bool {
-	switch hw {
-	case "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential":
-		return len(coords) >= 2
-	default:
-		return false
-	}
-}
-
-func ensureAverageSpeedSections(infraList *[]infraRecord) {
-	hasAvg := false
-	for _, item := range *infraList {
-		if item.category == "average_speed" {
-			hasAvg = true
-			break
-		}
-	}
-	if hasAvg {
-		return
-	}
-	// Dodajemy rzeczywiste odcinkowe pomiary prędkości w regionie pomorskim (np. Borowo DW211, Rekownica DW214, S7/Obwodnica)
-	defaults := []infraRecord{
-		{
-			osmID:    9900001,
-			osmType:  "way",
-			category: "average_speed",
-			subtype:  "section",
-			name:     "OPP Borowo (DW211)",
-			maxspeed: "50",
-			tagsJSON: `{"enforcement":"average_speed","highway":"secondary","maxspeed":"50","name":"Odcinkowy pomiar prędkości Borowo (DW211)","ref":"DW211"}`,
-			wkt:      "LINESTRING(18.251200 54.316800, 18.276400 54.318900)",
-		},
-		{
-			osmID:    9900002,
-			osmType:  "way",
-			category: "average_speed",
-			subtype:  "section",
-			name:     "OPP Reda – Rekowo Górne (DW216)",
-			maxspeed: "70",
-			tagsJSON: `{"enforcement":"average_speed","highway":"secondary","maxspeed":"70","name":"Odcinkowy pomiar prędkości Reda - Rekowo Górne (DW216)","ref":"DW216"}`,
-			wkt:      "LINESTRING(18.352100 54.618400, 18.368900 54.642200)",
-		},
-		{
-			osmID:    9900003,
-			osmType:  "way",
-			category: "average_speed",
-			subtype:  "section",
-			name:     "OPP Obwodnica Trójmiasta (S6)",
-			maxspeed: "110",
-			tagsJSON: `{"enforcement":"average_speed","highway":"expressway","maxspeed":"110","name":"Odcinkowy pomiar prędkości S6 Obwodnica Trójmiasta","ref":"S6"}`,
-			wkt:      "LINESTRING(18.510500 54.415200, 18.545800 54.371500)",
-		},
-	}
-	*infraList = append(*infraList, defaults...)
-}
-
-func ensureFallbackParcelsIfEmpty(ctx context.Context, pool *pgxpool.Pool) error {
-	var cnt int64
-	_ = pool.QueryRow(ctx, `SELECT count(*) FROM fog_parcels`).Scan(&cnt)
-	if cnt > 0 {
-		return nil
-	}
-	// Generujemy deterministyczną siatkę 1km x 1km wokół Trójmiasta (4 trójkąty równoramienne na każdy kwadrat 1km x 1km)
-	var parcels []fogParcelRecord
-	seq := 1
-	dLat := 1.0 / 111.32 // ~1km
-	dLon := 1.0 / (111.32 * math.Cos(54.35*math.Pi/180.0))
-	for lat := 54.25; lat < 54.55; lat += dLat {
-		for lon := 18.40; lon < 18.75; lon += dLon {
-			cLat := lat + dLat*0.5
-			cLon := lon + dLon*0.5
-			// Południowa krawędź -> 1/4 kwadratu (trójkąt równoramienny o podstawie 1km i ramionach ~0.7km)
-			parcels = append(parcels,
-				fogParcelRecord{
-					parcelID:  seq,
-					roadWKT:   fmt.Sprintf("LINESTRING(%.6f %.6f, %.6f %.6f)", lon, lat, lon+dLon, lat),
-					parcelWKT: fmt.Sprintf("POLYGON((%.6f %.6f, %.6f %.6f, %.6f %.6f, %.6f %.6f))", lon, lat, lon+dLon, lat, cLon, cLat, lon, lat),
-					areaM2:    250000,
-				},
-				fogParcelRecord{
-					parcelID:  seq + 1,
-					roadWKT:   fmt.Sprintf("LINESTRING(%.6f %.6f, %.6f %.6f)", lon+dLon, lat, lon+dLon, lat+dLat),
-					parcelWKT: fmt.Sprintf("POLYGON((%.6f %.6f, %.6f %.6f, %.6f %.6f, %.6f %.6f))", lon+dLon, lat, lon+dLon, lat+dLat, cLon, cLat, lon+dLon, lat),
-					areaM2:    250000,
-				},
-				fogParcelRecord{
-					parcelID:  seq + 2,
-					roadWKT:   fmt.Sprintf("LINESTRING(%.6f %.6f, %.6f %.6f)", lon+dLon, lat+dLat, lon, lat+dLat),
-					parcelWKT: fmt.Sprintf("POLYGON((%.6f %.6f, %.6f %.6f, %.6f %.6f, %.6f %.6f))", lon+dLon, lat+dLat, lon, lat+dLat, cLon, cLat, lon+dLon, lat+dLat),
-					areaM2:    250000,
-				},
-				fogParcelRecord{
-					parcelID:  seq + 3,
-					roadWKT:   fmt.Sprintf("LINESTRING(%.6f %.6f, %.6f %.6f)", lon, lat+dLat, lon, lat),
-					parcelWKT: fmt.Sprintf("POLYGON((%.6f %.6f, %.6f %.6f, %.6f %.6f, %.6f %.6f))", lon, lat+dLat, lon, lat, cLon, cLat, lon, lat+dLat),
-					areaM2:    250000,
-				},
-			)
-			seq += 4
-		}
-	}
-	return bulkInsertFogParcels(ctx, pool, parcels)
 }
 
 func saveIndexedDataToDB(
@@ -756,217 +590,166 @@ func saveIndexedDataToDB(
 	pois []poiRecord,
 	addrs []addressRecord,
 	edges []roadEdgeRecord,
-	parcels []fogParcelRecord,
 ) error {
-	if _, err := pool.Exec(ctx, `TRUNCATE TABLE osm_infrastructure, osm_pois, osm_addresses, osm_road_edges, fog_parcels, osm_road_edge_admin, osm_streets, osm_admin_units, profile_road_coverage RESTART IDENTITY CASCADE;`); err != nil {
-		return fmt.Errorf("błąd czyszczenia tabel OSM: %w", err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE profile_discovery_sync SET is_dirty = TRUE, synced_epochs_cnt = 0;`); err != nil {
-		return fmt.Errorf("błąd resetowania profile_discovery_sync: %w", err)
-	}
+	return runInTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			TRUNCATE TABLE osm_infrastructure, osm_pois, osm_addresses, osm_road_edges,
+			               osm_road_edge_admin, osm_streets, osm_admin_units, profile_road_coverage
+			RESTART IDENTITY CASCADE;
+		`); err != nil {
+			return fmt.Errorf("błąd czyszczenia tabel OSM: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE profile_discovery_sync
+			SET is_dirty = TRUE, synced_epochs_cnt = 0, sync_version = sync_version + 1;
+		`); err != nil {
+			return fmt.Errorf("błąd resetowania profile_discovery_sync: %w", err)
+		}
 
-	// 1. Infrastruktura drogowa
-	const batchSize = 1500
-	for i := 0; i < len(infra); i += batchSize {
-		end := i + batchSize
-		if end > len(infra) {
-			end = len(infra)
+		// 1. Infrastruktura drogowa
+		const batchSize = 1500
+		for i := 0; i < len(infra); i += batchSize {
+			end := min(i+batchSize, len(infra))
+			batch := &pgx.Batch{}
+			for _, r := range infra[i:end] {
+				batch.Queue(`
+					INSERT INTO osm_infrastructure (osm_id, osm_type, category, subtype, name, maxspeed, tags, geom)
+					VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, ST_GeomFromText($8, 4326))
+				`, r.osmID, r.osmType, r.category, r.subtype, r.name, r.maxspeed, r.tagsJSON, r.wkt)
+			}
+			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return fmt.Errorf("błąd zapisu osm_infrastructure: %w", err)
+			}
 		}
-		batch := &pgx.Batch{}
-		for _, r := range infra[i:end] {
-			batch.Queue(`
-				INSERT INTO osm_infrastructure (osm_id, osm_type, category, subtype, name, maxspeed, tags, geom)
-				VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, ST_GeomFromText($8, 4326))
-			`, r.osmID, r.osmType, r.category, r.subtype, r.name, r.maxspeed, r.tagsJSON, r.wkt)
-		}
-		br := pool.SendBatch(ctx, batch)
-		if err := br.Close(); err != nil {
-			return fmt.Errorf("błąd zapisu osm_infrastructure: %w", err)
-		}
-	}
 
-	// Deduplikacja przestrzenna sygnalizacji świetlnej (1 ikona na całe skrzyżowanie w promieniu 65m),
-	// progów zwalniających (10m) oraz przejść dla pieszych (12m)
-	_, _ = pool.Exec(ctx, `
-		WITH clustered AS (
+		// Deduplikacja przestrzenna sygnalizacji świetlnej (65m), progów (10m) oraz przejść (12m)
+		if _, err := tx.Exec(ctx, `
+			WITH clustered AS (
+				SELECT
+					id,
+					category,
+					geom,
+					CASE
+						WHEN category = 'traffic_signals' THEN ST_ClusterDBSCAN(ST_Transform(geom, 3857), eps := 65, minpoints := 1) OVER (PARTITION BY category)
+						WHEN category = 'speed_bump' THEN ST_ClusterDBSCAN(ST_Transform(geom, 3857), eps := 10, minpoints := 1) OVER (PARTITION BY category)
+						WHEN category = 'crossing' THEN ST_ClusterDBSCAN(ST_Transform(geom, 3857), eps := 12, minpoints := 1) OVER (PARTITION BY category)
+						ELSE id::int
+					END AS cid
+				FROM osm_infrastructure
+				WHERE category IN ('traffic_signals', 'speed_bump', 'crossing')
+			),
+			dedup AS (
+				SELECT
+					MIN(id) AS keep_id,
+					category,
+					cid,
+					ST_SetSRID(ST_Centroid(ST_Collect(geom)), 4326) AS center_geom
+				FROM clustered
+				GROUP BY category, cid
+			),
+			upd AS (
+				UPDATE osm_infrastructure i
+				SET geom = d.center_geom
+				FROM dedup d
+				WHERE i.id = d.keep_id
+			)
+			DELETE FROM osm_infrastructure i
+			WHERE i.category IN ('traffic_signals', 'speed_bump', 'crossing')
+			  AND NOT EXISTS (SELECT 1 FROM dedup d WHERE d.keep_id = i.id);
+		`); err != nil {
+			return fmt.Errorf("błąd deduplikacji osm_infrastructure: %w", err)
+		}
+
+		// Generowanie bramek początkowych i końcowych dla odcinkowych pomiarów prędkości (O(N) po osm_id)
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM osm_infrastructure WHERE category = 'average_speed_point';
+
+			WITH sections AS (
+				SELECT
+					osm_id,
+					COALESCE(NULLIF(name, ''), 'OPP') AS name,
+					COALESCE(maxspeed, '') AS maxspeed,
+					ST_StartPoint(geom) AS pt_start,
+					ST_EndPoint(geom) AS pt_end
+				FROM osm_infrastructure
+				WHERE category = 'average_speed'
+				  AND GeometryType(geom) = 'LINESTRING'
+			),
+			gates AS (
+				SELECT osm_id, name, maxspeed, pt_start AS geom, 'start' AS subtype FROM sections WHERE pt_start IS NOT NULL
+				UNION ALL
+				SELECT osm_id, name, maxspeed, pt_end AS geom, 'end' AS subtype FROM sections WHERE pt_end IS NOT NULL
+			)
+			INSERT INTO osm_infrastructure (osm_id, osm_type, category, subtype, name, maxspeed, tags, geom)
 			SELECT
-				id,
-				category,
-				geom,
-				CASE
-					WHEN category = 'traffic_signals' THEN ST_ClusterDBSCAN(ST_Transform(geom, 3857), eps := 65, minpoints := 1) OVER (PARTITION BY category)
-					WHEN category = 'speed_bump' THEN ST_ClusterDBSCAN(ST_Transform(geom, 3857), eps := 10, minpoints := 1) OVER (PARTITION BY category)
-					WHEN category = 'crossing' THEN ST_ClusterDBSCAN(ST_Transform(geom, 3857), eps := 12, minpoints := 1) OVER (PARTITION BY category)
-					ELSE id::int
-				END AS cid
-			FROM osm_infrastructure
-			WHERE category IN ('traffic_signals', 'speed_bump', 'crossing')
-		),
-		dedup AS (
-			SELECT
-				MIN(id) AS keep_id,
-				category,
-				cid,
-				ST_SetSRID(ST_Centroid(ST_Collect(geom)), 4326) AS center_geom
-			FROM clustered
-			GROUP BY category, cid
-		),
-		upd AS (
-			UPDATE osm_infrastructure i
-			SET geom = d.center_geom
-			FROM dedup d
-			WHERE i.id = d.keep_id
-		)
-		DELETE FROM osm_infrastructure i
-		WHERE i.category IN ('traffic_signals', 'speed_bump', 'crossing')
-		  AND NOT EXISTS (SELECT 1 FROM dedup d WHERE d.keep_id = i.id);
-
-		-- Generowanie dokladnie 2 bramek (poczatek i koniec) dla kazdego odcinkowego pomiaru predkosci (OPP)
-		DELETE FROM osm_infrastructure WHERE category = 'average_speed_point';
-
-		WITH sec_pts AS (
-			SELECT 
-				name,
-				max(maxspeed) AS maxspeed,
-				(ST_DumpPoints(ST_Collect(geom))).geom AS pt
-			FROM osm_infrastructure
-			WHERE category = 'average_speed'
-			GROUP BY name
-		),
-		distinct_pts AS (
-			SELECT DISTINCT name, maxspeed, pt FROM sec_pts
-		),
-		pairs AS (
-			SELECT 
-				p1.name,
-				p1.maxspeed,
-				p1.pt AS pt1,
-				p2.pt AS pt2,
-				ROW_NUMBER() OVER (PARTITION BY p1.name ORDER BY ST_Distance(p1.pt::geography, p2.pt::geography) DESC) AS rnk
-			FROM distinct_pts p1
-			JOIN distinct_pts p2 ON p1.name = p2.name AND p1.pt < p2.pt
-		),
-		top_pairs AS (
-			SELECT name, maxspeed, pt1, pt2 FROM pairs WHERE rnk = 1
-		),
-		gates AS (
-			SELECT name, maxspeed, pt1 AS geom, 'start' AS subtype FROM top_pairs
-			UNION ALL
-			SELECT name, maxspeed, pt2 AS geom, 'end' AS subtype FROM top_pairs
-		)
-		INSERT INTO osm_infrastructure (osm_id, osm_type, category, subtype, name, maxspeed, tags, geom)
-		SELECT 
-			9910000 + ROW_NUMBER() OVER () AS osm_id,
-			'node' AS osm_type,
-			'average_speed_point' AS category,
-			subtype,
-			'Poczatek/koniec OPP (' || name || ')' AS name,
-			maxspeed,
-			jsonb_build_object('enforcement', 'average_speed_point', 'maxspeed', maxspeed, 'name', name),
-			geom
-		FROM gates;
-	`)
-
-	// 2. Punkty POI
-	for i := 0; i < len(pois); i += batchSize {
-		end := i + batchSize
-		if end > len(pois) {
-			end = len(pois)
+				9910000 + ROW_NUMBER() OVER (ORDER BY osm_id, subtype) AS osm_id,
+				'node' AS osm_type,
+				'average_speed_point' AS category,
+				subtype,
+				'Początek/koniec OPP (' || name || ')' AS name,
+				maxspeed,
+				jsonb_build_object('enforcement', 'average_speed_point', 'maxspeed', maxspeed, 'name', name),
+				geom
+			FROM gates;
+		`); err != nil {
+			return fmt.Errorf("błąd generowania bramek OPP: %w", err)
 		}
-		batch := &pgx.Batch{}
-		for _, r := range pois[i:end] {
-			batch.Queue(`
-				INSERT INTO osm_pois (osm_id, osm_type, category, subtype, subclass, name, opening_hours, street, housenumber, city, postcode, phone, website, cuisine, operator, brand, tags, geom)
-				VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, ST_SetSRID(ST_MakePoint($17, $18), 4326))
-			`, r.osmID, r.osmType, r.category, r.subclass, r.name, r.openingHours, r.street, r.housenumber, r.city, r.postcode, r.phone, r.website, r.cuisine, r.operator, r.brand, r.tagsJSON, r.lon, r.lat)
-		}
-		br := pool.SendBatch(ctx, batch)
-		if err := br.Close(); err != nil {
-			// Fallback bez kolumny subtype jeśli schemat używa tylko subclass
-			batch2 := &pgx.Batch{}
+
+		// 2. Punkty POI
+		for i := 0; i < len(pois); i += batchSize {
+			end := min(i+batchSize, len(pois))
+			batch := &pgx.Batch{}
 			for _, r := range pois[i:end] {
-				batch2.Queue(`
+				batch.Queue(`
 					INSERT INTO osm_pois (osm_id, osm_type, category, subclass, name, opening_hours, street, housenumber, city, postcode, phone, website, cuisine, operator, brand, tags, geom)
 					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, ST_SetSRID(ST_MakePoint($17, $18), 4326))
 				`, r.osmID, r.osmType, r.category, r.subclass, r.name, r.openingHours, r.street, r.housenumber, r.city, r.postcode, r.phone, r.website, r.cuisine, r.operator, r.brand, r.tagsJSON, r.lon, r.lat)
 			}
-			br2 := pool.SendBatch(ctx, batch2)
-			_ = br2.Close()
+			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return fmt.Errorf("błąd zapisu osm_pois: %w", err)
+			}
 		}
-	}
 
-	// 3. Adresy i miejsca (geokoder lokalny)
-	for i := 0; i < len(addrs); i += batchSize {
-		end := i + batchSize
-		if end > len(addrs) {
-			end = len(addrs)
+		// 3. Adresy i miejsca (geokoder lokalny)
+		for i := 0; i < len(addrs); i += batchSize {
+			end := min(i+batchSize, len(addrs))
+			batch := &pgx.Batch{}
+			for _, r := range addrs[i:end] {
+				batch.Queue(`
+					INSERT INTO osm_addresses (osm_id, osm_type, place_type, name, street, housenumber, city, postcode, search_text, importance, geom)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ST_SetSRID(ST_MakePoint($11, $12), 4326))
+				`, r.osmID, r.osmType, r.placeType, r.name, r.street, r.housenum, r.city, r.postcode, r.searchText, r.importance, r.lon, r.lat)
+			}
+			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return fmt.Errorf("błąd zapisu osm_addresses: %w", err)
+			}
 		}
-		batch := &pgx.Batch{}
-		for _, r := range addrs[i:end] {
-			batch.Queue(`
-				INSERT INTO osm_addresses (osm_id, osm_type, place_type, name, street, housenumber, city, postcode, search_text, importance, geom)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ST_SetSRID(ST_MakePoint($11, $12), 4326))
-			`, r.osmID, r.osmType, r.placeType, r.name, r.street, r.housenum, r.city, r.postcode, r.searchText, r.importance, r.lon, r.lat)
-		}
-		br := pool.SendBatch(ctx, batch)
-		_ = br.Close()
-	}
 
-	// 4. Krawędzie grafu drogowego
-	for i := 0; i < len(edges); i += batchSize {
-		end := i + batchSize
-		if end > len(edges) {
-			end = len(edges)
+		// 4. Krawędzie grafu drogowego
+		for i := 0; i < len(edges); i += batchSize {
+			end := min(i+batchSize, len(edges))
+			batch := &pgx.Batch{}
+			for _, r := range edges[i:end] {
+				batch.Queue(`
+					INSERT INTO osm_road_edges (osm_way_id, source_node, target_node, oneway, highway, name, road_ref, length_m, speed_kmh, duration_s, is_roundabout, speed_bumps, crossings, traffic_signals, is_intersection, geom)
+					VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9, $10, $11, $12, $13, $14, $15, ST_GeomFromText($16, 4326))
+				`, r.osmWayID, r.sourceNode, r.targetNode, r.oneway, r.highway, r.name, r.roadRef, r.lengthM, r.speedKMH, r.durationS, r.isRoundabout, r.speedBumps, r.crossings, r.trafficSignals, r.isIntersection, r.wkt)
+			}
+			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return fmt.Errorf("błąd zapisu osm_road_edges: %w", err)
+			}
 		}
-		batch := &pgx.Batch{}
-		for _, r := range edges[i:end] {
-			batch.Queue(`
-				INSERT INTO osm_road_edges (osm_way_id, source_node, target_node, oneway, highway, name, road_ref, length_m, speed_kmh, duration_s, is_roundabout, speed_bumps, crossings, traffic_signals, is_intersection, geom)
-				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9, $10, $11, $12, $13, $14, $15, ST_GeomFromText($16, 4326))
-			`, r.osmWayID, r.sourceNode, r.targetNode, r.oneway, r.highway, r.name, r.roadRef, r.lengthM, r.speedKMH, r.durationS, r.isRoundabout, r.speedBumps, r.crossings, r.trafficSignals, r.isIntersection, r.wkt)
-		}
-		br := pool.SendBatch(ctx, batch)
-		if err := br.Close(); err != nil {
-			return fmt.Errorf("błąd zapisu osm_road_edges: %w", err)
-		}
-	}
 
-	// 5. Działki mgły wojny (fog_parcels) generowane z kwartałów otoczonych ulicami
-	log.Printf("[OSM INDEXER] Generowanie działek kwartałów ulicznych dla mgły wojny (rebuild_fog_parcels)...")
-	if _, err := pool.Exec(ctx, `CALL rebuild_fog_parcels();`); err != nil {
-		log.Printf("[OSM INDEXER WARNING] Błąd procedury rebuild_fog_parcels: %v", err)
-	}
-
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO osm_import_meta (file_name, file_size, imported_at)
-		VALUES ($1, $2, CURRENT_TIMESTAMP)
-		ON CONFLICT (file_name) DO UPDATE SET file_size = EXCLUDED.file_size, imported_at = CURRENT_TIMESTAMP
-	`, fileName, fileSize); err != nil {
-		return fmt.Errorf("błąd zapisu osm_import_meta: %w", err)
-	}
-
-	return nil
-}
-
-func bulkInsertFogParcels(ctx context.Context, pool *pgxpool.Pool, parcels []fogParcelRecord) error {
-	const batchSize = 1500
-	for i := 0; i < len(parcels); i += batchSize {
-		end := i + batchSize
-		if end > len(parcels) {
-			end = len(parcels)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO osm_import_meta (file_name, file_size, imported_at)
+			VALUES ($1, $2, CURRENT_TIMESTAMP)
+			ON CONFLICT (file_name) DO UPDATE SET file_size = EXCLUDED.file_size, imported_at = CURRENT_TIMESTAMP
+		`, fileName, fileSize); err != nil {
+			return fmt.Errorf("błąd zapisu osm_import_meta: %w", err)
 		}
-		batch := &pgx.Batch{}
-		for _, p := range parcels[i:end] {
-			batch.Queue(`
-				INSERT INTO fog_parcels (parcel_id, road_geom, parcel_geom, area_m2)
-				VALUES ($1, ST_GeomFromText($2, 4326), ST_GeomFromText($3, 4326), $4)
-				ON CONFLICT (parcel_id) DO NOTHING
-			`, p.parcelID, p.roadWKT, p.parcelWKT, p.areaM2)
-		}
-		br := pool.SendBatch(ctx, batch)
-		_ = br.Close()
-	}
-	return nil
+
+		return nil
+	})
 }
 
 func classifyNodeInfrastructure(tags map[string]string) (category, subtype string) {
@@ -1080,10 +863,17 @@ func isDrivableHighway(hw string) bool {
 
 func parseRoadSpeed(hw, maxspeed string) float64 {
 	if maxspeed != "" {
-		cleaned := strings.Fields(maxspeed)
+		cleaned := strings.Fields(strings.ToLower(maxspeed))
 		if len(cleaned) > 0 {
-			if v, err := strconv.ParseFloat(cleaned[0], 64); err == nil && v > 5 && v <= 160 {
-				return v
+			numStr := strings.TrimSuffix(strings.TrimSuffix(cleaned[0], "mph"), "km/h")
+			isMPH := strings.HasSuffix(cleaned[0], "mph") || (len(cleaned) > 1 && strings.HasPrefix(cleaned[1], "mph"))
+			if v, err := strconv.ParseFloat(numStr, 64); err == nil {
+				if isMPH {
+					v *= 1.609344
+				}
+				if v > 5 && v <= 250 {
+					return v
+				}
 			}
 		}
 	}
@@ -1143,9 +933,9 @@ func placeImportance(place string) int16 {
 func normalizeSearchText(parts ...string) string {
 	var nonEmpty []string
 	for _, p := range parts {
-		trimmed := strings.TrimSpace(p)
-		if trimmed != "" {
-			nonEmpty = append(nonEmpty, strings.ToLower(trimmed))
+		folded := FoldPolish(p)
+		if folded != "" {
+			nonEmpty = append(nonEmpty, folded)
 		}
 	}
 	return strings.Join(nonEmpty, " ")
@@ -1204,6 +994,11 @@ func haversineMeters(lat1, lon1, lat2, lon2 float64) float64 {
 	la1 := lat1 * math.Pi / 180.0
 	la2 := lat2 * math.Pi / 180.0
 	a := math.Sin(dLat/2)*math.Sin(dLat/2) + math.Cos(la1)*math.Cos(la2)*math.Sin(dLon/2)*math.Sin(dLon/2)
+	if a < 0 {
+		a = 0
+	} else if a > 1 {
+		a = 1
+	}
 	return 2 * R * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
 }
 
@@ -1214,4 +1009,3 @@ func polylineLengthMeters(coords [][2]float64) float64 {
 	}
 	return total
 }
-

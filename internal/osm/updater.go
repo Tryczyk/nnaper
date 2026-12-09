@@ -2,7 +2,7 @@ package osm
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -14,9 +14,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"nnaper/internal/auth"
 	"nnaper/internal/config"
+	"nnaper/internal/httpx"
 )
 
 // UpdateStatus reprezentuje aktualny stan i metadane harmonogramu aktualizacji PBF.
@@ -40,38 +41,31 @@ type UpdateStatus struct {
 // Updater zarządza pobieraniem przyrostowych zmian do pliku .osm.pbf
 // oraz realizuje harmonogram typu anacron (okno nocne + nadrabianie zaległości przy starcie/awarii).
 type Updater struct {
-	pool       *pgxpool.Pool
-	cfg        *config.Config
-	pbfPath    string
-	mu         sync.Mutex
-	isUpdating bool
+	pool         *pgxpool.Pool
+	cfg          *config.Config
+	pbfPath      string
+	tool         string
+	onIndexed    func()
+	lifecycleCtx context.Context
+	mu           sync.Mutex
+	isUpdating   bool
+	wg           sync.WaitGroup
 }
 
 // NewUpdater tworzy instancję menedżera aktualizacji PBF.
-func NewUpdater(pool *pgxpool.Pool, cfg *config.Config) *Updater {
-	return &Updater{
-		pool:    pool,
-		cfg:     cfg,
-		pbfPath: cfg.OSMPBFPath,
+func NewUpdater(pool *pgxpool.Pool, cfg *config.Config, onIndexed ...func()) *Updater {
+	var hook func()
+	if len(onIndexed) > 0 {
+		hook = onIndexed[0]
 	}
-}
-
-// EnsureScheduleTable upewnia się, że tabela harmonogramu istnieje w PostGIS.
-func (u *Updater) EnsureScheduleTable(ctx context.Context) error {
-	query := `
-		CREATE TABLE IF NOT EXISTS osm_update_schedule (
-			id                     SERIAL PRIMARY KEY,
-			file_name              VARCHAR(255) NOT NULL UNIQUE,
-			last_successful_update TIMESTAMPTZ,
-			last_attempt_at        TIMESTAMPTZ,
-			last_status            VARCHAR(32) NOT NULL DEFAULT 'IDLE',
-			last_error             TEXT,
-			consecutive_failures   INT DEFAULT 0,
-			updated_at             TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		);
-	`
-	_, err := u.pool.Exec(ctx, query)
-	return err
+	return &Updater{
+		pool:         pool,
+		cfg:          cfg,
+		pbfPath:      cfg.OSMPBFPath,
+		tool:         DetectTool(),
+		onIndexed:    hook,
+		lifecycleCtx: context.Background(),
+	}
 }
 
 // DetectTool sprawdza dostępne w systemie narzędzia do nakładania diffów OSM.
@@ -105,7 +99,7 @@ func (u *Updater) GetStatus(ctx context.Context) (UpdateStatus, error) {
 		AutoUpdateEnabled:   u.cfg.OSMAutoUpdate,
 		PreferredHour:       u.cfg.OSMPreferredHour,
 		RetryIntervalMin:    u.cfg.OSMRetryIntervalMin,
-		UpdaterTool:         DetectTool(),
+		UpdaterTool:         u.tool,
 		ConsecutiveFailures: 0,
 	}
 
@@ -124,7 +118,11 @@ func (u *Updater) GetStatus(ctx context.Context) (UpdateStatus, error) {
 		WHERE file_name = $1
 	`, fileName).Scan(&lastSuccess, &lastAttempt, &lastStatus, &lastError, &failures)
 
-	if err == nil {
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return st, fmt.Errorf("odczyt osm_update_schedule: %w", err)
+		}
+	} else {
 		st.LastSuccessfulUpdate = lastSuccess
 		st.LastAttemptAt = lastAttempt
 		st.LastStatus = lastStatus
@@ -144,17 +142,23 @@ func (u *Updater) GetStatus(ctx context.Context) (UpdateStatus, error) {
 
 // CalculateBackoff wylicza interwał oczekiwania po kolejnych błędach (exponential backoff).
 func CalculateBackoff(failures int, baseMinutes int) time.Duration {
+	if baseMinutes <= 0 {
+		baseMinutes = 15
+	}
 	if failures <= 1 {
 		return time.Duration(baseMinutes) * time.Minute
 	}
-	multiplier := math.Pow(2, float64(failures-1))
-	maxMinutes := 120.0 // maks 2 godziny
+	exp := failures - 1
+	if exp > 10 {
+		exp = 10
+	}
+	multiplier := math.Pow(2, float64(exp))
+	const maxMinutes = 120.0
 	minutes := math.Min(float64(baseMinutes)*multiplier, maxMinutes)
 	return time.Duration(minutes) * time.Minute
 }
 
 // ShouldRun podejmuje deterministyczną decyzję, czy w danej chwili należy wykonać aktualizację.
-// Obsługuje okno nocne, spóźnione aktualizacje (catch-up przy starcie/po awarii) oraz retry.
 func ShouldRun(now time.Time, st UpdateStatus) (bool, string) {
 	if st.IsUpdating {
 		return false, "Aktualizacja jest już w toku"
@@ -163,7 +167,6 @@ func ShouldRun(now time.Time, st UpdateStatus) (bool, string) {
 		return false, "Automatyczne aktualizacje są wyłączone w konfiguracji"
 	}
 
-	// 1. Warunek: Brak jakiejkolwiek wcześniejszej udanej aktualizacji (nowa instalacja lub brak logu)
 	if st.LastSuccessfulUpdate == nil {
 		if st.LastStatus == "FAILED" && st.LastAttemptAt != nil {
 			backoff := CalculateBackoff(st.ConsecutiveFailures, st.RetryIntervalMin)
@@ -174,7 +177,6 @@ func ShouldRun(now time.Time, st UpdateStatus) (bool, string) {
 		return true, "Brak wcześniejszej aktualizacji (wymagany catch-up)"
 	}
 
-	// 2. Warunek: Catch-up (upłynęło > 24h od ostatniej udanej aktualizacji - np. serwer był wyłączony w nocy)
 	timeSinceLastSuccess := now.Sub(*st.LastSuccessfulUpdate)
 	if timeSinceLastSuccess >= 24*time.Hour {
 		if st.LastStatus == "FAILED" && st.LastAttemptAt != nil {
@@ -186,9 +188,9 @@ func ShouldRun(now time.Time, st UpdateStatus) (bool, string) {
 		return true, fmt.Sprintf("Nadrabianie zaległej aktualizacji (od ostatniej minęło %.1f godz.)", timeSinceLastSuccess.Hours())
 	}
 
-	// 3. Warunek: Zaplanowane okno nocne (np. godzina 03:00)
+	lastLocal := st.LastSuccessfulUpdate.In(now.Location())
 	if now.Hour() == st.PreferredHour {
-		y1, m1, d1 := st.LastSuccessfulUpdate.Date()
+		y1, m1, d1 := lastLocal.Date()
 		y2, m2, d2 := now.Date()
 		if y1 == y2 && m1 == m2 && d1 == d2 {
 			return false, "Dzisiejsza aktualizacja nocna została już pomyślnie zrealizowana"
@@ -203,10 +205,10 @@ func ShouldRun(now time.Time, st UpdateStatus) (bool, string) {
 	}
 
 	return false, fmt.Sprintf("Plik aktualny. Następne okno nocne o %02d:00 (ostatnia udana: %s)",
-		st.PreferredHour, st.LastSuccessfulUpdate.Format("2006-01-02 15:04"))
+		st.PreferredHour, lastLocal.Format("2006-01-02 15:04"))
 }
 
-// ExecuteUpdate wykonuje pobranie różnic OSM i aplikuje je do pliku PBF.
+// ExecuteUpdate wykonuje pobranie różnic OSM, aplikuje je do pliku PBF i reindeksuje PostGIS.
 func (u *Updater) ExecuteUpdate(ctx context.Context, force bool) error {
 	u.mu.Lock()
 	if u.isUpdating {
@@ -216,6 +218,10 @@ func (u *Updater) ExecuteUpdate(ctx context.Context, force bool) error {
 	u.isUpdating = true
 	u.mu.Unlock()
 
+	return u.runUpdateHeld(ctx, force)
+}
+
+func (u *Updater) runUpdateHeld(ctx context.Context, _ bool) error {
 	defer func() {
 		u.mu.Lock()
 		u.isUpdating = false
@@ -225,27 +231,26 @@ func (u *Updater) ExecuteUpdate(ctx context.Context, force bool) error {
 	fileName := filepath.Base(u.pbfPath)
 	log.Printf("[OSM UPDATER] Rozpoczynanie procesu aktualizacji przyrostowej dla %s...", fileName)
 
-	_ = u.recordStatus(ctx, fileName, "RUNNING", nil, false)
+	_ = u.recordStatus(ctx, fileName, "RUNNING", nil)
 
-	// Sprawdzenie dostępności pliku źródłowego
 	if _, err := os.Stat(u.pbfPath); err != nil {
-		errStr := fmt.Sprintf("plik bazowy PBF nie istnieje pod ścieżką: %s", u.pbfPath)
-		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr, false)
-		return fmt.Errorf("%s", errStr)
+		errStr := "plik bazowy PBF nie istnieje"
+		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
+		return fmt.Errorf("%s (%s): %w", errStr, u.pbfPath, err)
 	}
 
-	tool := DetectTool()
+	tool := u.tool
 	if tool == "none" {
-		errStr := "brak narzędzia aktualizującego w PATH (wymagane osmupdate z pakietu osmctools lub pyosmium)"
-		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr, false)
+		errStr := "brak narzędzia aktualizującego w PATH (wymagane osmupdate lub pyosmium-up-to-date)"
+		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
 		return fmt.Errorf("%s", errStr)
 	}
 
-	// Wyznaczenie adresu bazowego aktualizacji (Geofabrik regional updates)
-	updateBaseURL := u.cfg.OSMUpdateBaseURL
+	updateBaseURL := strings.TrimSpace(u.cfg.OSMUpdateBaseURL)
 	if updateBaseURL == "" {
-		region := strings.TrimSuffix(strings.TrimSuffix(fileName, ".osm.pbf"), ".pbf")
-		updateBaseURL = fmt.Sprintf("https://download.geofabrik.de/europe/poland/%s-updates", region)
+		errStr := "brak skonfigurowanego OSM_UPDATE_BASE_URL"
+		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
+		return fmt.Errorf("%s", errStr)
 	}
 
 	tmpPath := u.pbfPath + ".tmp"
@@ -263,7 +268,6 @@ func (u *Updater) ExecuteUpdate(ctx context.Context, force bool) error {
 		}
 		cmd = exec.CommandContext(ctx, "osmupdate", args...)
 	} else {
-		// pyosmium-up-to-date
 		args := []string{"--server", updateBaseURL, "-o", tmpPath, u.pbfPath}
 		cmd = exec.CommandContext(ctx, "pyosmium-up-to-date", args...)
 	}
@@ -272,86 +276,100 @@ func (u *Updater) ExecuteUpdate(ctx context.Context, force bool) error {
 	outputStr := string(output)
 	log.Printf("[OSM UPDATER] Wynik wykonania %s:\n%s", tool, outputStr)
 
-	// Sprawdzenie czy plik był już aktualny
-	if strings.Contains(strings.ToLower(outputStr), "already up to date") ||
-		strings.Contains(strings.ToLower(outputStr), "up to date") {
+	if err != nil {
+		// Zapisujemy zwięzły komunikat (bez pełnego stderr CLI w publicznym statusie)
+		errStr := fmt.Sprintf("aktualizacja %s zakończona błędem (%v)", tool, err)
+		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("%s", errStr)
+	}
+
+	lowerOut := strings.ToLower(outputStr)
+	if strings.Contains(lowerOut, "already up to date") || strings.Contains(lowerOut, "up to date") {
 		log.Printf("[OSM UPDATER] Plik %s jest już w najnowszej wersji.", fileName)
 		_ = os.Remove(tmpPath)
-		_ = u.recordStatus(ctx, fileName, "SUCCESS", nil, true)
+		_ = u.recordStatus(ctx, fileName, "SUCCESS", nil)
 		return nil
 	}
 
-	if err != nil {
-		errStr := fmt.Sprintf("błąd %s: %v | Wyjście: %s", tool, err, strings.TrimSpace(outputStr))
-		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr, false)
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("%s", errStr)
-	}
-
-	// Weryfikacja pliku tymczasowego
-	fi, err := os.Stat(tmpPath)
-	if err != nil || fi.Size() < 100*1024 {
-		// Jeśli brak pliku wynikowego, ale komenda zakończyła się sukcesem, dane mogły być już aktualne
-		if strings.Contains(strings.ToLower(outputStr), "completed") || err == nil {
-			_ = u.recordStatus(ctx, fileName, "SUCCESS", nil, true)
+	fi, statErr := os.Stat(tmpPath)
+	if statErr != nil {
+		if strings.Contains(lowerOut, "completed") || strings.Contains(lowerOut, "no new") {
+			_ = u.recordStatus(ctx, fileName, "SUCCESS", nil)
 			return nil
 		}
-		errStr := "plik wyjściowy aktualizacji nie powstał lub jest zbyt mały (<100KB)"
-		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr, false)
+		errStr := "plik wyjściowy aktualizacji nie powstał"
+		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
+		return fmt.Errorf("%s", errStr)
+	}
+	if fi.Size() < 100*1024 {
+		errStr := "plik wyjściowy aktualizacji jest zbyt mały (<100KB)"
+		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("%s", errStr)
 	}
 
-	// Atomowa podmiana pliku bazowego
 	backupPath := u.pbfPath + ".bak"
 	_ = os.Remove(backupPath)
-	_ = os.Rename(u.pbfPath, backupPath)
+	if err := os.Rename(u.pbfPath, backupPath); err != nil {
+		_ = os.Remove(tmpPath)
+		errStr := "nie udało się utworzyć kopii zapasowej pliku PBF"
+		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
+		return fmt.Errorf("%s: %w", errStr, err)
+	}
 
 	if err := os.Rename(tmpPath, u.pbfPath); err != nil {
-		_ = os.Rename(backupPath, u.pbfPath) // rollback
-		errStr := fmt.Sprintf("nie udało się podmienić pliku PBF: %v", err)
-		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr, false)
-		return fmt.Errorf("%s", errStr)
+		if rbErr := os.Rename(backupPath, u.pbfPath); rbErr != nil {
+			log.Printf("[OSM UPDATER CRITICAL] Rollback pliku PBF nie powiódł się: %v", rbErr)
+		}
+		errStr := "nie udało się podmienić pliku PBF"
+		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
+		return fmt.Errorf("%s: %w", errStr, err)
 	}
 	_ = os.Remove(backupPath)
 
-	log.Printf("[OSM UPDATER] Pomyślnie zaktualizowano plik %s (nowy rozmiar: %.1f MB).",
+	log.Printf("[OSM UPDATER] Pomyślnie zaktualizowano plik %s (nowy rozmiar: %.1f MB). Rozpoczynanie reindeksacji...",
 		fileName, float64(fi.Size())/(1024*1024))
 
-	_ = u.recordStatus(ctx, fileName, "SUCCESS", nil, true)
+	reindexCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	if err := EnsureIndexed(reindexCtx, u.pool, u.pbfPath, u.onIndexed); err != nil {
+		errStr := "zaktualizowano PBF, ale reindeksacja PostGIS nie powiodła się"
+		log.Printf("[OSM UPDATER WARNING] %s: %v", errStr, err)
+		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
+		return fmt.Errorf("%s: %w", errStr, err)
+	}
 
-	// Wyzwolenie asynchronicznej reindeksacji w PostGIS
-	go func() {
-		reindexCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-		log.Printf("[OSM UPDATER] Uruchamianie reindeksacji PostGIS po aktualizacji PBF...")
-		if err := EnsureIndexed(reindexCtx, u.pool, u.pbfPath); err != nil {
-			log.Printf("[OSM UPDATER WARNING] Błąd reindeksacji po aktualizacji PBF: %v", err)
-		} else {
-			log.Printf("[OSM UPDATER] Reindeksacja PostGIS zakończona sukcesem.")
-		}
-	}()
-
+	log.Printf("[OSM UPDATER] Reindeksacja PostGIS zakończona sukcesem.")
+	_ = u.recordStatus(ctx, fileName, "SUCCESS", nil)
 	return nil
 }
 
-func (u *Updater) recordStatus(ctx context.Context, fileName, status string, lastErr *string, isSuccess bool) error {
-	now := time.Now()
+func (u *Updater) recordStatus(ctx context.Context, fileName, status string, lastErr *string) error {
+	now := time.Now().UTC()
 	query := `
-		INSERT INTO osm_update_schedule (file_name, last_attempt_at, last_status, last_error, consecutive_failures, updated_at)
-		VALUES ($1, $2, $3::varchar(32), $4, CASE WHEN $3::text = 'FAILED' THEN 1 ELSE 0 END, $2)
+		INSERT INTO osm_update_schedule (file_name, last_successful_update, last_attempt_at, last_status, last_error, consecutive_failures, updated_at)
+		VALUES (
+			$1,
+			CASE WHEN $3::text = 'SUCCESS' THEN $2 ELSE NULL END,
+			$2,
+			$3::varchar(32),
+			$4,
+			CASE WHEN $3::text = 'FAILED' THEN 1 ELSE 0 END,
+			$2
+		)
 		ON CONFLICT (file_name) DO UPDATE SET
 			last_attempt_at = EXCLUDED.last_attempt_at,
 			last_status = EXCLUDED.last_status,
 			last_error = EXCLUDED.last_error,
-			consecutive_failures = CASE 
-				WHEN EXCLUDED.last_status = 'SUCCESS' THEN 0 
+			consecutive_failures = CASE
+				WHEN EXCLUDED.last_status = 'SUCCESS' THEN 0
 				WHEN EXCLUDED.last_status = 'FAILED' THEN osm_update_schedule.consecutive_failures + 1
 				ELSE osm_update_schedule.consecutive_failures
 			END,
-			last_successful_update = CASE 
-				WHEN EXCLUDED.last_status = 'SUCCESS' THEN EXCLUDED.last_attempt_at 
-				ELSE osm_update_schedule.last_successful_update 
+			last_successful_update = CASE
+				WHEN EXCLUDED.last_status = 'SUCCESS' THEN EXCLUDED.last_attempt_at
+				ELSE osm_update_schedule.last_successful_update
 			END,
 			updated_at = EXCLUDED.updated_at
 	`
@@ -361,15 +379,16 @@ func (u *Updater) recordStatus(ctx context.Context, fileName, status string, las
 
 // StartScheduler uruchamia w tle pętlę anacron sprawdzającą i wywołującą aktualizacje.
 func (u *Updater) StartScheduler(ctx context.Context) {
-	if err := u.EnsureScheduleTable(ctx); err != nil {
-		log.Printf("[OSM UPDATER WARNING] Nie udało się zainicjalizować tabeli osm_update_schedule: %v", err)
-	}
+	u.mu.Lock()
+	u.lifecycleCtx = ctx
+	u.mu.Unlock()
 
+	u.wg.Add(1)
 	go func() {
-		log.Printf("[OSM UPDATER] Harmonogram uruchomiony (okno nocne: %02d:00, retry: %d min, auto: %t).",
-			u.cfg.OSMPreferredHour, u.cfg.OSMRetryIntervalMin, u.cfg.OSMAutoUpdate)
+		defer u.wg.Done()
+		log.Printf("[OSM UPDATER] Harmonogram uruchomiony (okno nocne: %02d:00, retry: %d min, auto: %t, tool: %s).",
+			u.cfg.OSMPreferredHour, u.cfg.OSMRetryIntervalMin, u.cfg.OSMAutoUpdate, u.tool)
 
-		// Pierwsze sprawdzenie wykonujemy po 10 sekundach od startu aplikacji (Catch-Up)
 		select {
 		case <-ctx.Done():
 			return
@@ -392,9 +411,24 @@ func (u *Updater) StartScheduler(ctx context.Context) {
 	}()
 }
 
+// Wait czeka na zakończenie pętli harmonogramu oraz ewentualnych aktualizacji w tle.
+func (u *Updater) Wait(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		u.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		log.Printf("[OSM UPDATER] Timeout (%v) oczekiwania na zakończenie zadań aktualizacji.", timeout)
+	}
+}
+
 func (u *Updater) checkAndRun(ctx context.Context) {
 	st, err := u.GetStatus(ctx)
 	if err != nil {
+		log.Printf("[OSM UPDATER WARNING] Pominięto sprawdzenie harmonogramu (błąd DB): %v", err)
 		return
 	}
 
@@ -409,54 +443,46 @@ func (u *Updater) checkAndRun(ctx context.Context) {
 	}
 }
 
-// HandleGetStatus to handler HTTP zwracający aktualny status PBF i harmonogramu.
+// HandleGetStatus zwraca aktualny status PBF i harmonogramu.
 func (u *Updater) HandleGetStatus(w http.ResponseWriter, r *http.Request) {
 	st, err := u.GetStatus(r.Context())
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"detail":"Błąd pobierania statusu: %v"}`, err), http.StatusInternalServerError)
+		log.Printf("[OSM UPDATER] Błąd pobierania statusu: %v", err)
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd pobierania statusu aktualizacji")
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(st)
+	httpx.WriteJSON(w, http.StatusOK, st)
 }
 
-// HandleTriggerUpdate to handler HTTP pozwalający na ręczne wymuszenie aktualizacji.
+// HandleTriggerUpdate uruchamia ręczną aktualizację PBF (wymaga middleware RequireAdmin).
 func (u *Updater) HandleTriggerUpdate(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
-	authHeader := r.Header.Get("Authorization")
-	userID := auth.GetAuthUserID(r.Context(), u.pool, token, authHeader)
-	if userID == "" {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status": "unauthorized",
-			"detail": "Wymagana autoryzacja do uruchomienia aktualizacji",
-		})
-		return
-	}
-
 	u.mu.Lock()
 	if u.isUpdating {
 		u.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(map[string]string{
+		httpx.WriteJSON(w, http.StatusConflict, map[string]string{
 			"status": "conflict",
 			"detail": "Aktualizacja jest już w toku",
 		})
 		return
 	}
+	u.isUpdating = true
+	baseCtx := u.lifecycleCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	u.wg.Add(1)
 	u.mu.Unlock()
 
 	go func() {
-		updateCtx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+		defer u.wg.Done()
+		updateCtx, cancel := context.WithTimeout(baseCtx, 45*time.Minute)
 		defer cancel()
-		_ = u.ExecuteUpdate(updateCtx, true)
+		if err := u.runUpdateHeld(updateCtx, true); err != nil {
+			log.Printf("[OSM UPDATER ERROR] Ręczna aktualizacja zakończona błędem: %v", err)
+		}
 	}()
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]string{
+	httpx.WriteJSON(w, http.StatusAccepted, map[string]string{
 		"status":  "accepted",
 		"message": "Rozpoczęto proces aktualizacji pliku PBF w tle",
 	})
