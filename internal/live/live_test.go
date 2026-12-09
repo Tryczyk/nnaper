@@ -138,7 +138,7 @@ func TestHandleRadarAndIncidents(t *testing.T) {
 	if err := json.Unmarshal(recRadar.Body.Bytes(), &radarResp); err != nil {
 		t.Fatalf("decode radar: %v", err)
 	}
-	if radarResp["latest_tile_url"] != "https://tilecache.rainviewer.com/v2/radar/abc/256/{z}/{x}/{y}/2/1_1.png" {
+	if radarResp["latest_tile_url"] != "https://tilecache.rainviewer.com/v2/radar/abc/512/{z}/{x}/{y}/2/1_1.png" {
 		t.Fatalf("unexpected radar tile url: %v", radarResp["latest_tile_url"])
 	}
 

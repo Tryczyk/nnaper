@@ -315,7 +315,7 @@ func (s *Service) HandleRadar(w http.ResponseWriter, r *http.Request) {
 		frames = append(frames, map[string]any{
 			"time":     f.Time,
 			"path":     f.Path,
-			"tile_url": fmt.Sprintf("%s%s/256/{z}/{x}/{y}/2/1_1.png", rv.Host, f.Path),
+			"tile_url": fmt.Sprintf("%s%s/512/{z}/{x}/{y}/2/1_1.png", rv.Host, f.Path),
 			"kind":     "past",
 		})
 	}
@@ -323,7 +323,7 @@ func (s *Service) HandleRadar(w http.ResponseWriter, r *http.Request) {
 		frames = append(frames, map[string]any{
 			"time":     f.Time,
 			"path":     f.Path,
-			"tile_url": fmt.Sprintf("%s%s/256/{z}/{x}/{y}/2/1_1.png", rv.Host, f.Path),
+			"tile_url": fmt.Sprintf("%s%s/512/{z}/{x}/{y}/2/1_1.png", rv.Host, f.Path),
 			"kind":     "nowcast",
 		})
 	}
@@ -332,8 +332,10 @@ func (s *Service) HandleRadar(w http.ResponseWriter, r *http.Request) {
 		"source":          "RainViewer",
 		"generated":       rv.Generated,
 		"host":            rv.Host,
+		"maxzoom":         7,
+		"tile_size":       512,
 		"latest_time":     latest.Time,
-		"latest_tile_url": fmt.Sprintf("%s%s/256/{z}/{x}/{y}/2/1_1.png", rv.Host, latest.Path),
+		"latest_tile_url": fmt.Sprintf("%s%s/512/{z}/{x}/{y}/2/1_1.png", rv.Host, latest.Path),
 		"frames":          frames,
 	})
 	if err != nil {

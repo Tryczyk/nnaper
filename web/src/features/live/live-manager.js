@@ -172,7 +172,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     }
   }
 
-  function setRadarLayer(tileUrl) {
+  function setRadarLayer(tileUrl, maxZoom = 7, tileSize = 512) {
     removeRadarLayer();
     if (!tileUrl) return;
     const cfg = LIVE_LAYERS.radar;
@@ -182,8 +182,9 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     map.addSource(cfg.sourceId, {
       type: 'raster',
       tiles: [tileUrl],
-      tileSize: 256,
-      maxzoom: 12,
+      tileSize: Number(tileSize) || 512,
+      minzoom: 0,
+      maxzoom: Math.min(7, Number(maxZoom) || 7),
       attribution: 'Radar opadów: RainViewer'
     });
     map.addLayer(
@@ -192,8 +193,9 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         type: 'raster',
         source: cfg.sourceId,
         paint: {
-          'raster-opacity': 0.58,
-          'raster-fade-duration': 200
+          'raster-opacity': 0.62,
+          'raster-fade-duration': 200,
+          'raster-resampling': 'linear'
         }
       },
       beforeId
@@ -227,7 +229,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         const data = await res.json();
         if (!state.radar) return;
         counts.radarTime = data.latest_time || 0;
-        setRadarLayer(data.latest_tile_url);
+        setRadarLayer(data.latest_tile_url, data.maxzoom || 7, data.tile_size || 512);
         updateStatusPill();
         return;
       }

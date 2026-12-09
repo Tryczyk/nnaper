@@ -1057,7 +1057,10 @@ export function createLayerTreeController(map, { isHeatmapActive, getCurrentStud
 
           const cCheckbox = document.createElement('input');
           cCheckbox.type = 'checkbox';
-          cCheckbox.checked = saved.visibility !== undefined ? saved.visibility === 'visible' : initialCatChecked;
+          const layerDefaultVisible = map.getLayer(child.id)
+            ? map.getLayoutProperty(child.id, 'visibility') !== 'none'
+            : initialCatChecked;
+          cCheckbox.checked = saved.visibility !== undefined ? saved.visibility === 'visible' : layerDefaultVisible;
           childInputs.push(cCheckbox);
           leftDiv.appendChild(cCheckbox);
 
