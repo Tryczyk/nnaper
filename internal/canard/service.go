@@ -28,6 +28,8 @@ const (
 
 var defaultOverpassEndpoints = []string{
 	"https://overpass-api.de/api/interpreter",
+	"https://lz4.overpass-api.de/api/interpreter",
+	"https://z.overpass-api.de/api/interpreter",
 	"https://overpass.kumi.systems/api/interpreter",
 	"https://overpass.private.coffee/api/interpreter",
 	"https://overpass.openstreetmap.fr/api/interpreter",
@@ -326,7 +328,7 @@ func (s *Service) fetchOverpass(ctx context.Context, endpoint, query string) ([]
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", "nnaper/1.0 (self-hosted open-data map)")
+	req.Header.Set("User-Agent", "NNaper/2.0 (https://github.com/Tryczyk/nnaper)")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := s.httpClient.Do(req)
@@ -349,10 +351,15 @@ func (s *Service) fetchOverpass(ctx context.Context, endpoint, query string) ([]
 }
 
 func buildOverpassEnforcementQuery(bbox string) string {
+	// Fetch nodes with `out body;` (already include lat/lon) and ways/relations with `out body geom;`
+	// to minimize load and avoid timeouts on public Overpass API mirrors.
 	return fmt.Sprintf(`[out:json][timeout:35];
 (
   node["highway"="speed_camera"](%s);
   node["enforcement"~"^(maxspeed|average_speed|traffic_signals)$"](%s);
+);
+out body;
+(
   way["enforcement"="average_speed"](%s);
   relation["type"="enforcement"]["enforcement"~"^(maxspeed|average_speed|traffic_signals)$"](%s);
 );

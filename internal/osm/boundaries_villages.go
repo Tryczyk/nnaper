@@ -204,13 +204,15 @@ func synthesizeMissingLocalitiesTx(ctx context.Context, tx pgx.Tx, placeWikidata
 				SELECT v.osm_id, v.name, v.name_norm, v.wikidata, v.unit_key, v.geom, 0 AS prio, v.osm_id AS sort_id
 				FROM vlist v
 				UNION ALL
-				SELECT DISTINCT ON (v.osm_id, ST_SnapToGrid(h.geom, 0.0015))
-					v.osm_id, v.name, v.name_norm, v.wikidata, v.unit_key, h.geom, 1 AS prio, h.osm_id AS sort_id
-				FROM osm_addresses h
-				JOIN vlist v ON lower(TRIM(h.city)) = lower(v.name)
-				CROSS JOIN rem
-				WHERE h.place_type = 'house' AND rem.g && h.geom AND ST_Covers(rem.g, h.geom)
-				ORDER BY v.osm_id, ST_SnapToGrid(h.geom, 0.0015), h.osm_id
+				(
+					SELECT DISTINCT ON (v.osm_id, ST_SnapToGrid(h.geom, 0.0015))
+						v.osm_id, v.name, v.name_norm, v.wikidata, v.unit_key, h.geom, 1 AS prio, h.osm_id AS sort_id
+					FROM osm_addresses h
+					JOIN vlist v ON lower(TRIM(h.city)) = lower(v.name)
+					CROSS JOIN rem
+					WHERE h.place_type = 'house' AND rem.g && h.geom AND ST_Covers(rem.g, h.geom)
+					ORDER BY v.osm_id, ST_SnapToGrid(h.geom, 0.0015), h.osm_id
+				)
 			),
 			seeds AS (
 				SELECT DISTINCT ON (ST_X(geom), ST_Y(geom))
