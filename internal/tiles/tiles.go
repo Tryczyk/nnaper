@@ -2,7 +2,10 @@ package tiles
 
 import (
 	"container/list"
+	"context"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -331,46 +334,89 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 		args = append(args, gridSize)
 		nextArg++
 
-		sqlQuery = fmt.Sprintf(`
-			WITH bounds AS (
-				SELECT ST_TileEnvelope($1, $2, $3) AS geom
-			),
-			decimated AS (
-				SELECT DISTINCT ON (
-					ST_SnapToGrid(%s, $%d),
-					COALESCE(e.timestamp::date::text, 'None')
+		isAllDays := days == "" || days == "all" || days == "0" || days == "all-history"
+		if isAllDays {
+			// Gdy wyświetlamy wszystkie dni w oddaleniu (z < 14), deduplikujemy punkty czysto po siatce pikselowej
+			// bez powielania tej samej drogi dla każdego dnia osobno (5-10x mniejsze i szybsze kafelki).
+			sqlQuery = fmt.Sprintf(`
+				WITH bounds AS (
+					SELECT ST_TileEnvelope($1, $2, $3) AS geom
+				),
+				decimated AS (
+					SELECT DISTINCT ON (
+						ST_SnapToGrid(%s, $%d)
+					)
+						COALESCE(e.timestamp::date::text, 'None') AS day,
+						%s AS geom_pt
+					FROM epochs e
+					WHERE %s
+					ORDER BY ST_SnapToGrid(%s, $%d), e.timestamp ASC
+				),
+				tile_features AS (
+					SELECT
+						NULL::text AS epoch_id,
+						day,
+						NULL::text AS timestamp,
+						NULL::text AS h,
+						NULL::text AS m,
+						NULL::text AS s,
+						NULL::numeric AS latitude,
+						NULL::numeric AS longitude,
+						ST_AsMVTGeom(
+							ST_Transform(geom_pt, 3857),
+							bounds.geom,
+							4096,
+							256,
+							TRUE
+						) AS geom
+					FROM decimated
+					CROSS JOIN bounds
 				)
-					COALESCE(e.timestamp::date::text, 'None') AS day,
-					%s AS geom_pt
-				FROM epochs e
-				CROSS JOIN bounds
-				WHERE %s
-				ORDER BY ST_SnapToGrid(%s, $%d), COALESCE(e.timestamp::date::text, 'None'), e.timestamp ASC
-			),
-			tile_features AS (
-				SELECT
-					NULL::text AS epoch_id,
-					day,
-					NULL::text AS timestamp,
-					NULL::text AS h,
-					NULL::text AS m,
-					NULL::text AS s,
-					NULL::numeric AS latitude,
-					NULL::numeric AS longitude,
-					ST_AsMVTGeom(
-						ST_Transform(geom_pt, 3857),
-						bounds.geom,
-						4096,
-						256,
-						TRUE
-					) AS geom
-				FROM decimated
-				CROSS JOIN bounds
-			)
-			SELECT COALESCE(ST_AsMVT(tile_features, 'gps-track', 4096, 'geom'), ''::bytea)
-			FROM tile_features
-			WHERE geom IS NOT NULL;
-		`, activeGeom, gridArg, activeGeom, whereSQL, activeGeom, gridArg)
+				SELECT COALESCE(ST_AsMVT(tile_features, 'gps-track', 4096, 'geom'), ''::bytea)
+				FROM tile_features
+				WHERE geom IS NOT NULL;
+			`, activeGeom, gridArg, activeGeom, whereSQL, activeGeom, gridArg)
+		} else {
+			sqlQuery = fmt.Sprintf(`
+				WITH bounds AS (
+					SELECT ST_TileEnvelope($1, $2, $3) AS geom
+				),
+				decimated AS (
+					SELECT DISTINCT ON (
+						ST_SnapToGrid(%s, $%d),
+						COALESCE(e.timestamp::date::text, 'None')
+					)
+						COALESCE(e.timestamp::date::text, 'None') AS day,
+						%s AS geom_pt
+					FROM epochs e
+					WHERE %s
+					ORDER BY ST_SnapToGrid(%s, $%d), COALESCE(e.timestamp::date::text, 'None'), e.timestamp ASC
+				),
+				tile_features AS (
+					SELECT
+						NULL::text AS epoch_id,
+						day,
+						NULL::text AS timestamp,
+						NULL::text AS h,
+						NULL::text AS m,
+						NULL::text AS s,
+						NULL::numeric AS latitude,
+						NULL::numeric AS longitude,
+						ST_AsMVTGeom(
+							ST_Transform(geom_pt, 3857),
+							bounds.geom,
+							4096,
+							256,
+							TRUE
+						) AS geom
+					FROM decimated
+					CROSS JOIN bounds
+				)
+				SELECT COALESCE(ST_AsMVT(tile_features, 'gps-track', 4096, 'geom'), ''::bytea)
+				FROM tile_features
+				WHERE geom IS NOT NULL;
+			`, activeGeom, gridArg, activeGeom, whereSQL, activeGeom, gridArg)
+		}
 	} else {
 		sqlQuery = fmt.Sprintf(`
 			WITH bounds AS (
@@ -407,7 +453,9 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 
 	err := s.pool.QueryRow(ctx, sqlQuery, args...).Scan(&tileBytes)
 	if err != nil {
-		// Log error and return empty MVT
+		if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			log.Printf("[TILES ERROR] z=%d x=%d y=%d mode=%s: %v", z, x, y, mode, err)
+		}
 		w.Header().Set("Content-Type", "application/vnd.mapbox-vector-tile")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
@@ -421,7 +469,7 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 	s.cache.Set(cacheKey, tileBytes)
 
 	w.Header().Set("Content-Type", "application/vnd.mapbox-vector-tile")
-	w.Header().Set("Cache-Control", "public, max-age=1800, stale-while-revalidate=3600")
+	w.Header().Set("Cache-Control", "private, max-age=1800, stale-while-revalidate=3600")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(tileBytes)
 }

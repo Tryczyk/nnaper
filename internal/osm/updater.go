@@ -339,7 +339,7 @@ func (u *Updater) recordStatus(ctx context.Context, fileName, status string, las
 	now := time.Now()
 	query := `
 		INSERT INTO osm_update_schedule (file_name, last_attempt_at, last_status, last_error, consecutive_failures, updated_at)
-		VALUES ($1, $2, $3, $4, CASE WHEN $3 = 'FAILED' THEN 1 ELSE 0 END, $2)
+		VALUES ($1, $2, $3::varchar(32), $4, CASE WHEN $3::text = 'FAILED' THEN 1 ELSE 0 END, $2)
 		ON CONFLICT (file_name) DO UPDATE SET
 			last_attempt_at = EXCLUDED.last_attempt_at,
 			last_status = EXCLUDED.last_status,

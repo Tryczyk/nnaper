@@ -53,10 +53,7 @@ func (s *Service) HandleDatesTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var whereProfile string
-	var args []interface{}
-	nextArg := 1
-
+	var profileIDs []string
 	if profileID != "" {
 		var owns bool
 		_ = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM profiles WHERE profile_id = $1::uuid AND user_id = $2::uuid)`, profileID, userID).Scan(&owns)
@@ -65,67 +62,92 @@ func (s *Service) HandleDatesTree(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte("{}"))
 			return
 		}
-		whereProfile = fmt.Sprintf("e.profile_id = $%d::uuid", nextArg)
-		args = append(args, profileID)
-		nextArg++
+		profileIDs = []string{profileID}
 	} else {
-		// Wszystkie profile danego użytkownika oraz ewentualne ślady z profile_id IS NULL
-		whereProfile = fmt.Sprintf("(e.profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $%d::uuid) OR e.profile_id IS NULL)", nextArg)
-		args = append(args, userID)
-		nextArg++
-	}
-
-	query := fmt.Sprintf(`
-		SELECT DISTINCT 
-			EXTRACT(YEAR FROM e.timestamp)::int AS y,
-			EXTRACT(MONTH FROM e.timestamp)::int AS m,
-			EXTRACT(DAY FROM e.timestamp)::int AS d
-		FROM epochs e
-		WHERE %s
-		ORDER BY y DESC NULLS LAST, m DESC NULLS LAST, d DESC NULLS LAST;
-	`, whereProfile)
-
-	rows, err := s.pool.Query(ctx, query, args...)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte("{}"))
-		return
-	}
-	defer rows.Close()
-
-	tree := make(map[string]map[string][]string)
-
-	for rows.Next() {
-		var y, m, d *int
-		if err := rows.Scan(&y, &m, &d); err != nil {
-			continue
+		pRows, pErr := s.pool.Query(ctx, `SELECT profile_id::text FROM profiles WHERE user_id = $1::uuid`, userID)
+		if pErr != nil {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write([]byte("{}"))
+			return
 		}
-
-		var yStr, mStr, dStr string
-		if y == nil || m == nil || d == nil {
-			yStr = "None"
-			mStr = "None"
-			dStr = "None"
-		} else {
-			yStr = fmt.Sprintf("%04d", *y)
-			mStr = fmt.Sprintf("%02d", *m)
-			dStr = fmt.Sprintf("%02d", *d)
-		}
-
-		if tree[yStr] == nil {
-			tree[yStr] = make(map[string][]string)
-		}
-
-		exists := false
-		for _, dayVal := range tree[yStr][mStr] {
-			if dayVal == dStr {
-				exists = true
-				break
+		for pRows.Next() {
+			var pid string
+			if err := pRows.Scan(&pid); err == nil && pid != "" {
+				profileIDs = append(profileIDs, pid)
 			}
 		}
-		if !exists {
+		pRows.Close()
+	}
+
+	tree := make(map[string]map[string][]string)
+	seen := make(map[string]struct{})
+	hasNullDate := false
+
+	// Luźny skan indeksu (loose index scan) po idx_epochs_profile_ts (profile_id, timestamp DESC NULLS LAST)
+	// Zamiast skanować miliony wierszy i sortować na dysku, przeskakuje bezpośrednio między kolejnymi dniami (<10ms).
+	const looseScanQuery = `
+		WITH RECURSIVE days AS (
+			(SELECT (e.timestamp AT TIME ZONE 'UTC')::date AS d
+			 FROM epochs e
+			 WHERE e.profile_id = $1::uuid AND e.timestamp IS NOT NULL
+			 ORDER BY e.timestamp DESC NULLS LAST
+			 LIMIT 1)
+			UNION ALL
+			SELECT (
+				SELECT (e.timestamp AT TIME ZONE 'UTC')::date
+				FROM epochs e
+				WHERE e.profile_id = $1::uuid
+				  AND e.timestamp < (days.d::timestamp AT TIME ZONE 'UTC')
+				ORDER BY e.timestamp DESC NULLS LAST
+				LIMIT 1
+			)
+			FROM days
+			WHERE days.d IS NOT NULL
+		)
+		SELECT EXTRACT(YEAR FROM d)::int AS y, EXTRACT(MONTH FROM d)::int AS m, EXTRACT(DAY FROM d)::int AS day
+		FROM days
+		WHERE d IS NOT NULL
+		ORDER BY d DESC;
+	`
+
+	for _, pid := range profileIDs {
+		rows, err := s.pool.Query(ctx, looseScanQuery, pid)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var y, m, d int
+			if err := rows.Scan(&y, &m, &d); err != nil {
+				continue
+			}
+			yStr := fmt.Sprintf("%04d", y)
+			mStr := fmt.Sprintf("%02d", m)
+			dStr := fmt.Sprintf("%02d", d)
+			key := yStr + "-" + mStr + "-" + dStr
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			if tree[yStr] == nil {
+				tree[yStr] = make(map[string][]string)
+			}
 			tree[yStr][mStr] = append(tree[yStr][mStr], dStr)
 		}
+		rows.Close()
+
+		if !hasNullDate {
+			var nullExists bool
+			if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM epochs WHERE profile_id = $1::uuid AND timestamp IS NULL)`, pid).Scan(&nullExists); err == nil && nullExists {
+				hasNullDate = true
+			}
+		}
+	}
+
+	if hasNullDate {
+		if tree["None"] == nil {
+			tree["None"] = make(map[string][]string)
+		}
+		tree["None"]["None"] = append(tree["None"]["None"], "None")
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

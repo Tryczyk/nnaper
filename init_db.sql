@@ -1,5 +1,6 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 -- ============================================================================
 -- 1. UŻYTKOWNICY I PROFILE
@@ -16,11 +17,30 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE TABLE IF NOT EXISTS profiles (
-    profile_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id    UUID REFERENCES users(user_id) ON DELETE CASCADE,
-    name       VARCHAR(64) NOT NULL,
-    avatar_url TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    profile_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id          UUID REFERENCES users(user_id) ON DELETE CASCADE,
+    name             VARCHAR(64) NOT NULL,
+    avatar_url       TEXT,
+    epochs_count     BIGINT NOT NULL DEFAULT 0,
+    days_count       BIGINT NOT NULL DEFAULT 0,
+    max_speed_kmh    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    avg_speed_kmh    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    total_km         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    unique_km        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    min_lat          DOUBLE PRECISION,
+    max_lat          DOUBLE PRECISION,
+    min_lon          DOUBLE PRECISION,
+    max_lon          DOUBLE PRECISION,
+    north_lat        DOUBLE PRECISION,
+    north_lon        DOUBLE PRECISION,
+    south_lat        DOUBLE PRECISION,
+    south_lon        DOUBLE PRECISION,
+    east_lat         DOUBLE PRECISION,
+    east_lon         DOUBLE PRECISION,
+    west_lat         DOUBLE PRECISION,
+    west_lon         DOUBLE PRECISION,
+    stats_updated_at TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_user_profile_name UNIQUE (user_id, name)
 );
 
@@ -53,6 +73,7 @@ CREATE TABLE IF NOT EXISTS epochs (
 ALTER TABLE epochs ADD COLUMN IF NOT EXISTS satellites JSONB DEFAULT '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS idx_epochs_geom ON epochs USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_epochs_geom_profile ON epochs USING GIST (geom, profile_id);
 CREATE INDEX IF NOT EXISTS idx_epochs_geom_snapped ON epochs USING GIST (geom_snapped);
 CREATE INDEX IF NOT EXISTS idx_epochs_geom_active ON epochs USING GIST (COALESCE(geom_snapped, geom));
 CREATE INDEX IF NOT EXISTS idx_epochs_geom_line ON epochs USING GIST (geom_line);

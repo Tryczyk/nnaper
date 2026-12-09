@@ -107,7 +107,7 @@ func (s *Service) HandleDeleteEpoch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.tiles.ClearCache()
-	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id) WHERE p.user_id = $1::uuid`, userID)
+	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id), stats_updated_at = NULL WHERE p.user_id = $1::uuid`, userID)
 	if deletedProfileID != "" {
 		_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, deletedProfileID)
 	} else {
@@ -182,7 +182,7 @@ func (s *Service) HandleDeleteEpochsDay(w http.ResponseWriter, r *http.Request) 
 	}
 
 	s.tiles.ClearCache()
-	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id) WHERE p.user_id = $1::uuid`, userID)
+	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id), stats_updated_at = NULL WHERE p.user_id = $1::uuid`, userID)
 	if tag.RowsAffected() > 0 {
 		if profileID != "" && profileID != "all" && profileID != "__all__" {
 			_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, profileID)
@@ -240,7 +240,7 @@ func (s *Service) HandleDeleteEpochsBatch(w http.ResponseWriter, r *http.Request
 	}
 
 	s.tiles.ClearCache()
-	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id) WHERE p.user_id = $1::uuid`, userID)
+	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id), stats_updated_at = NULL WHERE p.user_id = $1::uuid`, userID)
 	if tag.RowsAffected() > 0 {
 		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
 	}
@@ -536,8 +536,10 @@ func (s *Service) HandleUpdateEpoch(w http.ResponseWriter, r *http.Request) {
 
 	s.tiles.ClearCache()
 	if updatedProfileID != "" {
+		_, _ = s.pool.Exec(ctx, `UPDATE profiles SET stats_updated_at = NULL WHERE profile_id = $1::uuid`, updatedProfileID)
 		_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, updatedProfileID)
 	} else {
+		_, _ = s.pool.Exec(ctx, `UPDATE profiles SET stats_updated_at = NULL WHERE user_id = $1::uuid`, userID)
 		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -622,7 +624,7 @@ func (s *Service) HandleCreateEpoch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.tiles.ClearCache()
-	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id) WHERE p.user_id = $1::uuid`, userID)
+	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id), stats_updated_at = NULL WHERE p.user_id = $1::uuid`, userID)
 	_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, validProfileID)
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -811,6 +813,7 @@ func (s *Service) HandleTranslateEpochsBatch(w http.ResponseWriter, r *http.Requ
 
 	s.tiles.ClearCache()
 	if tag.RowsAffected() > 0 {
+		_, _ = s.pool.Exec(ctx, `UPDATE profiles SET stats_updated_at = NULL WHERE user_id = $1::uuid`, userID)
 		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
 	}
 

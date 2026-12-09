@@ -902,7 +902,7 @@ func GetAccountStatsHandler(pool *pgxpool.Pool) http.HandlerFunc {
 				&nLat, &nLon, &sLat, &sLon, &eLat, &eLon, &wLat, &wLon,
 				&statsUpdatedAt,
 			)
-			if rowErr == nil && (statsUpdatedAt != nil || pEpochs == 0) {
+			if rowErr == nil && statsUpdatedAt != nil {
 				resp := map[string]interface{}{
 					"epochs_count":  pEpochs,
 					"days_count":    pDays,
