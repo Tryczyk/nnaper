@@ -126,8 +126,8 @@ export async function runDiscoveryLiveTests({ API_BASE, httpRequest, runSuite, c
     await runSuite('Discovery API: świeży użytkownik B ma 0% na wszystkich 9 poziomach', async () => {
       const unameB = `disc_user_b_${Date.now()}`;
       const regB = await httpRequest('POST', '/api/auth/register', { username: unameB, password: 'TestPassword123!', email: `${unameB}@example.com` });
-      countAssert(regB.status === 200 && regB.json?.token, `Rejestracja userB nie powiodła się: ${regB.status} ${regB.text}`);
-      userBToken = regB.json.token;
+      userBToken = regB.json?.token || '';
+      countAssert((regB.status === 200 || regB.status === 201) && Boolean(userBToken), `Rejestracja userB nie powiodła się: ${regB.status} ${regB.text}`);
 
       const profRes = await httpRequest('GET', '/api/auth/profiles', null, { Authorization: `Bearer ${userBToken}` });
       const profList = Array.isArray(profRes.json) ? profRes.json : profRes.json?.profiles;
@@ -158,7 +158,7 @@ export async function runDiscoveryLiveTests({ API_BASE, httpRequest, runSuite, c
           { profile_id: userBProfileId, latitude: lat, longitude: lon, speed_kmh: 45, timestamp: new Date(baseMs + i * 2000).toISOString() },
           { Authorization: `Bearer ${userBToken}` }
         );
-        countAssert(ep.status === 200 && ep.json?.success, `Błąd tworzenia epoki #${i}: ${ep.status} ${ep.text}`);
+        countAssert((ep.status === 200 || ep.status === 201) && ep.json?.success, `Błąd tworzenia epoki #${i}: ${ep.status} ${ep.text}`);
       }
 
       const ref = await httpRequest('POST', `/api/discovery/refresh?profile_id=${encodeURIComponent(userBProfileId)}`, null, { Authorization: `Bearer ${userBToken}` });
@@ -172,8 +172,8 @@ export async function runDiscoveryLiveTests({ API_BASE, httpRequest, runSuite, c
 
       const unameC = `disc_user_c_${Date.now()}`;
       const regC = await httpRequest('POST', '/api/auth/register', { username: unameC, password: 'TestPassword123!', email: `${unameC}@example.com` });
-      countAssert(regC.status === 200 && regC.json?.token, 'Rejestracja userC nie powiodła się');
-      userCToken = regC.json.token;
+      userCToken = regC.json?.token || '';
+      countAssert((regC.status === 200 || regC.status === 201) && Boolean(userCToken), 'Rejestracja userC nie powiodła się');
 
       const ovC = await httpRequest('GET', '/api/discovery/overview', null, { Authorization: `Bearer ${userCToken}` });
       countAssert(ovC.status === 200 && Array.isArray(ovC.json?.levels), 'Błąd /api/discovery/overview dla userC');

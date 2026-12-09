@@ -6,7 +6,7 @@
         X-Frame-Options "DENY"
         Referrer-Policy "strict-origin-when-cross-origin"
         Permissions-Policy "geolocation=(self), camera=(), microphone=()"
-        Content-Security-Policy "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com https://upload.wikimedia.org https://tilecache.rainviewer.com; font-src 'self' data: https://fonts.openmaptiles.org; connect-src 'self' https://server.arcgisonline.com https://tiles.openfreemap.org https://fonts.openmaptiles.org https://s3.amazonaws.com https://en.wikipedia.org https://pl.wikipedia.org https://commons.wikimedia.org https://www.wikidata.org https://tilecache.rainviewer.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        Content-Security-Policy "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com https://services.arcgisonline.com https://upload.wikimedia.org https://tilecache.rainviewer.com; font-src 'self' data: https://fonts.openmaptiles.org; connect-src 'self' https://server.arcgisonline.com https://services.arcgisonline.com https://tiles.openfreemap.org https://fonts.openmaptiles.org https://s3.amazonaws.com https://en.wikipedia.org https://pl.wikipedia.org https://commons.wikimedia.org https://www.wikidata.org https://tilecache.rainviewer.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     }
 
     redir / /web/ 301
@@ -31,7 +31,9 @@
     @blocked {
         path /.* /.env* /*.sql /data/* /internal/* /Dockerfile* /go.* /osm_data/*.pbf /osm_data/*.osm* /osm_data/*.osrm* /osm_data/sources/*
     }
-    respond @blocked 403
+    handle @blocked {
+        respond 403
+    }
 
     # Dynamiczna konfiguracja srodowiskowa serwowana w pamieci
     @runtime_config path /web/runtime-config.local.js /runtime-config.local.js

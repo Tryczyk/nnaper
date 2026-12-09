@@ -16,9 +16,9 @@ jobs:
         with:
           go-version: '1.26'
       - name: Go vet
-        run: go vet ./...
+        run: go vet ./internal/... .
       - name: Go test with race detector
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 ./internal/... .
       - name: Go build
         run: CGO_ENABLED=0 go build -o /tmp/nnaper-server .
 

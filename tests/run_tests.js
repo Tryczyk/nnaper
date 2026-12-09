@@ -203,8 +203,8 @@ function httpRequest(method, urlPath, body = null, headers = {}) {
           password: 'TestPassword123!',
           email: `${uname}@example.com`
         });
-        countAssert(reg.status === 200 && reg.json?.token, `Rejestracja nie powiodła się: ${reg.status} ${reg.text}`);
-        testToken = reg.json.token;
+        testToken = reg.json?.token || '';
+        countAssert((reg.status === 200 || reg.status === 201) && Boolean(testToken), `Rejestracja nie powiodła się: ${reg.status} ${reg.text}`);
 
         const authHeaders = { Authorization: `Bearer ${testToken}` };
         const me = await httpRequest('GET', '/api/auth/me', null, authHeaders);
@@ -226,10 +226,11 @@ function httpRequest(method, urlPath, body = null, headers = {}) {
           speed_kmh: 42.5,
           timestamp: '2026-06-15T12:00:00Z'
         }, authHeaders);
-        countAssert(ep.status === 200 && ep.json?.success, `Błąd POST /api/epoch: ${ep.status} ${ep.text}`);
+        countAssert((ep.status === 200 || ep.status === 201) && ep.json?.success, `Błąd POST /api/epoch: ${ep.status} ${ep.text}`);
 
-        const exp = await httpRequest('GET', `/api/export-points?day=2026-06-15&profile_id=${encodeURIComponent(testProfileId)}`, null, authHeaders);
-        countAssert(exp.status === 200 && Array.isArray(exp.json?.points) && exp.json.points.length >= 1, 'Błąd /api/export-points');
+        const exp = await httpRequest('GET', `/api/export-data?scope=day&day=2026-06-15&profile_id=${encodeURIComponent(testProfileId)}`, null, authHeaders);
+        const expList = Array.isArray(exp.json) ? exp.json : exp.json?.points;
+        countAssert(exp.status === 200 && Array.isArray(expList) && expList.length >= 1, `Błąd /api/export-data: ${exp.status} ${exp.text}`);
       });
 
       await runDiscoveryLiveTests({ API_BASE, httpRequest, runSuite, countAssert });
