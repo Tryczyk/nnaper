@@ -119,6 +119,7 @@ func main() {
 	routeLimiter := httpx.NewRateLimiter(30, 10)
 	geocodeLimiter := httpx.NewRateLimiter(90, 30)
 	liveLimiter := httpx.NewRateLimiter(60, 25)
+	liveTileLimiter := httpx.NewRateLimiter(480, 120)
 	refreshLimiter := httpx.NewRateLimiter(6, 3)
 
 	// Konfiguracja routera Chi
@@ -167,6 +168,8 @@ func main() {
 		// Warstwy na żywo (darmowe otwarte API: ADS-B samoloty, AIS statki, kamery drogowe, utrudnienia, radar opadów)
 		api.With(liveLimiter.Middleware).Get("/live/aircraft", liveService.HandleAircraft)
 		api.With(liveLimiter.Middleware).Get("/live/ships", liveService.HandleShips)
+		api.With(liveTileLimiter.Middleware).Get("/live/ships/tiles/{z}/{x}/{y}.pbf", liveService.HandleShipTile)
+		api.With(liveLimiter.Middleware).Get("/live/ships/vessel/{mmsi}", liveService.HandleShipDetail)
 		api.With(liveLimiter.Middleware).Get("/live/cameras", liveService.HandleCameras)
 		api.With(liveLimiter.Middleware).Get("/live/camera-image", liveService.HandleCameraImage)
 		api.With(liveLimiter.Middleware).Get("/live/incidents", liveService.HandleIncidents)

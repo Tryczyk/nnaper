@@ -22,9 +22,15 @@ import (
 const (
 	maxUpstreamJSONBytes  = 12 << 20 // 12 MiB
 	maxCameraImageBytes   = 4 << 20  // 4 MiB
-	defaultUserAgent      = "nnaper/1.0 (self-hosted open-data map)"
-	digitrafficUserHeader = "nnaper/1.0"
+	defaultUserAgent      = "NNaper/2.0 (https://github.com/Tryczyk/nnaper)"
+	digitrafficUserHeader = "NNaper/2.0"
 )
+
+type shipTileEntry struct {
+	Body    []byte
+	Gzipped bool
+	Empty   bool
+}
 
 // GeoJSONFeatureCollection is a standard RFC 7946 FeatureCollection response.
 type GeoJSONFeatureCollection struct {
@@ -75,6 +81,7 @@ type Service struct {
 	adsbLolBase     string
 	adsbFiBase      string
 	openSkyBase     string
+	openWatersBase  string
 	digitrafficAIS  string
 	digitrafficRoad string
 	tristarGdynia   string
@@ -84,9 +91,12 @@ type Service struct {
 	rainviewerURL   string
 	windyBase       string
 
-	aircraftCache  *cache.LRU[[]byte]
-	radarCache     *cache.LRU[[]byte]
-	incidentsCache *cache.LRU[[]byte]
+	aircraftCache   *cache.LRU[[]byte]
+	radarCache      *cache.LRU[[]byte]
+	incidentsCache  *cache.LRU[[]byte]
+	shipTileCache   *cache.LRU[shipTileEntry]
+	shipBBoxCache   *cache.LRU[[]byte]
+	shipDetailCache *cache.LRU[[]byte]
 
 	shipsMu          sync.RWMutex
 	shipsCachedAt    time.Time
@@ -110,6 +120,7 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		adsbLolBase:     "https://api.adsb.lol/v2",
 		adsbFiBase:      "https://opendata.adsb.fi/api/v2",
 		openSkyBase:     "https://opensky-network.org/api/states/all",
+		openWatersBase:  "https://ais.openwaters.io",
 		digitrafficAIS:  "https://meri.digitraffic.fi/api/ais/v1",
 		digitrafficRoad: "https://tie.digitraffic.fi/api",
 		tristarGdynia:   "https://api.zdiz.gdynia.pl/ri",
@@ -125,6 +136,15 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 			return int64(len(b))
 		}),
 		incidentsCache: cache.NewLRU[[]byte](16, 4<<20, 3*time.Minute, func(b []byte) int64 {
+			return int64(len(b))
+		}),
+		shipTileCache: cache.NewLRU[shipTileEntry](512, 32<<20, 15*time.Second, func(e shipTileEntry) int64 {
+			return int64(len(e.Body)) + 64
+		}),
+		shipBBoxCache: cache.NewLRU[[]byte](64, 16<<20, 20*time.Second, func(b []byte) int64 {
+			return int64(len(b))
+		}),
+		shipDetailCache: cache.NewLRU[[]byte](256, 4<<20, 30*time.Second, func(b []byte) int64 {
 			return int64(len(b))
 		}),
 		vesselsMeta: make(map[int64]aisVesselMeta),

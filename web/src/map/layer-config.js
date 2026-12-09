@@ -47,6 +47,7 @@ export const DEFAULT_LAYER_PRESETS = [
         'Punkty POI/Gastronomia': { visibility: 'none' },
         'Punkty POI/Sklepy i usługi': { visibility: 'none' },
         'Infrastruktura drogowa/Fotoradary': { visibility: 'visible' },
+        'Infrastruktura drogowa/Kamery RedLight': { visibility: 'visible' },
         'Infrastruktura drogowa/Odcinkowe pomiary prędkości': { visibility: 'visible', lineWidth: 3.5 },
         'Infrastruktura drogowa/Sygnalizacja drogowa': { visibility: 'visible' },
         'Infrastruktura drogowa/Progi zwalniające': { visibility: 'visible' },

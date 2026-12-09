@@ -67,3 +67,50 @@ export function computeAircraftRadiusNmFromBounds(bounds) {
   const nm = Math.round((diagDeg * 60) / 1.8);
   return Math.max(25, Math.min(250, nm));
 }
+
+export function translateAISShipTypePL(code) {
+  const n = Number(code);
+  if (!Number.isFinite(n) || n <= 0) return 'Jednostka morska';
+  if (n >= 80 && n <= 89) return 'Tankowiec';
+  if (n >= 70 && n <= 79) return 'Statek towarowy (Cargo)';
+  if (n >= 60 && n <= 69) return 'Statek pasażerski / Prom';
+  if (n === 30) return 'Statek rybacki';
+  if (n === 31 || n === 32 || n === 52) return 'Holownik';
+  if (n === 33) return 'Pogłębiarka';
+  if (n === 35) return 'Jednostka wojskowa';
+  if (n === 36) return 'Żaglowiec';
+  if (n === 37) return 'Jacht / Rekreacyjny';
+  if (n === 50) return 'Pilotówka';
+  if (n === 51) return 'Jednostka ratownicza (SAR)';
+  if (n === 55) return 'Jednostka służb / straż przybrzeżna';
+  if (n >= 40 && n <= 49) return 'Jednostka szybkobieżna (HSC)';
+  return 'Jednostka morska';
+}
+
+export function translateAISNavStatusPL(code) {
+  if (code === undefined || code === null || code === '') return '';
+  const n = Number(code);
+  if (!Number.isFinite(n)) return String(code);
+  switch (n) {
+    case 0: return 'W drodze (napęd silnikowy)';
+    case 1: return 'Na kotwicy';
+    case 2: return 'Nie odpowiada za swoje ruchy';
+    case 3: return 'Ograniczona zdolność manewrowa';
+    case 4: return 'Ograniczona zanurzeniem';
+    case 5: return 'Zacumowany w porcie';
+    case 6: return 'Na mieliźnie';
+    case 7: return 'Zajęty połowem';
+    case 8: return 'Pod żaglami';
+    default: return '';
+  }
+}
+
+export function formatAgePL(ageSeconds) {
+  const s = Number(ageSeconds);
+  if (!Number.isFinite(s) || s < 0) return '';
+  if (s < 60) return `${Math.round(s)} s temu`;
+  if (s < 3600) return `${Math.round(s / 60)} min temu`;
+  const hours = Math.floor(s / 3600);
+  const mins = Math.round((s % 3600) / 60);
+  return mins > 0 ? `${hours} godz. ${mins} min temu` : `${hours} godz. temu`;
+}

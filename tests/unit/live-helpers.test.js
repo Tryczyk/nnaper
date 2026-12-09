@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   computeAircraftRadiusNmFromBounds,
   computeTripFuelEstimate,
+  formatAgePL,
   formatAltitude,
   formatHeading,
   formatRadarTime,
   formatSpeedWithKnots,
-  formatVerticalRate
+  formatVerticalRate,
+  translateAISNavStatusPL,
+  translateAISShipTypePL
 } from '../../web/src/features/live/live-helpers.js';
 
 describe('features/live/live-helpers', () => {
@@ -41,5 +44,17 @@ describe('features/live/live-helpers', () => {
     const huge = { getNorth: () => 70, getSouth: () => 40, getEast: () => 40, getWest: () => 0 };
     expect(computeAircraftRadiusNmFromBounds(tiny)).toBe(25);
     expect(computeAircraftRadiusNmFromBounds(huge)).toBe(250);
+  });
+
+  it('translates AIS ship types, navigational statuses, and signal age to Polish', () => {
+    expect(translateAISShipTypePL(70)).toBe('Statek towarowy (Cargo)');
+    expect(translateAISShipTypePL(80)).toBe('Tankowiec');
+    expect(translateAISShipTypePL(60)).toBe('Statek pasażerski / Prom');
+    expect(translateAISShipTypePL(37)).toBe('Jacht / Rekreacyjny');
+    expect(translateAISNavStatusPL(0)).toContain('W drodze');
+    expect(translateAISNavStatusPL(5)).toContain('Zacumowany');
+    expect(formatAgePL(35)).toBe('35 s temu');
+    expect(formatAgePL(180)).toBe('3 min temu');
+    expect(formatAgePL(3900)).toBe('1 godz. 5 min temu');
   });
 });

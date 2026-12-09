@@ -1,10 +1,15 @@
 package live
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func TestHandleAircraftWithFallback(t *testing.T) {
@@ -54,6 +59,7 @@ func TestHandleShipsJoinsVesselMetadataAndFiltersBBox(t *testing.T) {
 	defer srv.Close()
 
 	svc := NewService(nil, Options{})
+	svc.openWatersBase = ""
 	svc.digitrafficAIS = srv.URL
 
 	req := httptest.NewRequest(http.MethodGet, "/api/live/ships?bbox=18.0,54.0,19.5,55.0", nil)
@@ -69,6 +75,106 @@ func TestHandleShipsJoinsVesselMetadataAndFiltersBBox(t *testing.T) {
 	}
 	if fc.Count != 1 || fc.Features[0].Properties["name"] != "STENA SPIRIT" {
 		t.Fatalf("expected 1 filtered ship STENA SPIRIT, got %+v", fc)
+	}
+}
+
+func TestHandleShipsOpenWatersPrimaryTileProxyAndDetail(t *testing.T) {
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, _ = gzw.Write([]byte("fake-mvt-protobuf-payload"))
+	_ = gzw.Close()
+	gzippedTile := gzBuf.Bytes()
+
+	tileCalls := 0
+	owSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/vessels":
+			w.Header().Set("Content-Type", "application/geo+json")
+			_, _ = w.Write([]byte(`{"type":"FeatureCollection","features":[
+				{"type":"Feature","id":261021390,"geometry":{"type":"Point","coordinates":[18.66,54.41]},"properties":{"mmsi":261021390,"name":"GDANSK EXPRESS","callsign":"SP1234","flag":"PL","type":70,"sog":11.2,"cog":320,"heading":318,"nav_status":0,"destination":"GDANSK","draught":6.4,"length":140,"beam":22,"source":"aishub"}}
+			]}`))
+		case "/v1/vessels/261021390":
+			w.Header().Set("Content-Type", "application/geo+json")
+			_, _ = w.Write([]byte(`{"type":"Feature","id":261021390,"geometry":{"type":"Point","coordinates":[18.66,54.41]},"properties":{"mmsi":261021390,"name":"GDANSK EXPRESS","callsign":"SP1234","imo":9876543,"flag":"PL","type":70,"sog":11.2,"cog":320,"heading":318,"nav_status":0,"destination":"GDANSK","eta":"12-10 08:00","near":"Gdańsk, Poland","draught":6.4,"length":140,"beam":22,"source":"aishub"}}`))
+		case "/v1/vessels/tiles/5/17/10":
+			tileCalls++
+			w.Header().Set("Content-Type", "application/vnd.mapbox-vector-tile")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(gzippedTile)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer owSrv.Close()
+
+	svc := NewService(nil, Options{})
+	svc.openWatersBase = owSrv.URL
+	svc.digitrafficAIS = ""
+
+	// 1. GeoJSON endpoint with oversized bbox clamps cleanly and returns Gdansk ship
+	rec := httptest.NewRecorder()
+	svc.HandleShips(rec, httptest.NewRequest(http.MethodGet, "/api/live/ships?bbox=5.0,45.0,32.0,66.0", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var fc GeoJSONFeatureCollection
+	if err := json.Unmarshal(rec.Body.Bytes(), &fc); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if fc.Count != 1 || fc.Features[0].Properties["flag"] != "PL" || fc.Features[0].Properties["destination"] != "GDANSK" {
+		t.Fatalf("unexpected Open Waters response: %+v", fc)
+	}
+
+	// 2. Vector tile proxy: gzip passthrough + LRU cache hit + transparent gunzip
+	makeTileReq := func(z, x, y, acceptEnc string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/api/live/ships/tiles/"+z+"/"+x+"/"+y+".pbf", nil)
+		if acceptEnc != "" {
+			req.Header.Set("Accept-Encoding", acceptEnc)
+		}
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("z", z)
+		rctx.URLParams.Add("x", x)
+		rctx.URLParams.Add("y", y)
+		return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	}
+
+	tRec1 := httptest.NewRecorder()
+	svc.HandleShipTile(tRec1, makeTileReq("5", "17", "10", "gzip"))
+	if tRec1.Code != http.StatusOK || tRec1.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected 200 gzipped tile, got %d ce=%q", tRec1.Code, tRec1.Header().Get("Content-Encoding"))
+	}
+
+	tRec2 := httptest.NewRecorder()
+	svc.HandleShipTile(tRec2, makeTileReq("5", "17", "10", ""))
+	if tRec2.Code != http.StatusOK || tRec2.Header().Get("Content-Encoding") != "" || tRec2.Body.String() != "fake-mvt-protobuf-payload" {
+		t.Fatalf("expected cached gunzipped payload, got %d body=%q", tRec2.Code, tRec2.Body.String())
+	}
+	if tileCalls != 1 {
+		t.Fatalf("expected tile LRU cache hit (1 upstream call), got %d", tileCalls)
+	}
+
+	tRecBad := httptest.NewRecorder()
+	svc.HandleShipTile(tRecBad, makeTileReq("19", "0", "0", "gzip"))
+	if tRecBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for z=19, got %d", tRecBad.Code)
+	}
+
+	// 3. Single vessel detail endpoint
+	dReq := httptest.NewRequest(http.MethodGet, "/api/live/ships/vessel/261021390", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("mmsi", "261021390")
+	dReq = dReq.WithContext(context.WithValue(dReq.Context(), chi.RouteCtxKey, rctx))
+	dRec := httptest.NewRecorder()
+	svc.HandleShipDetail(dRec, dReq)
+	if dRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 detail, got %d: %s", dRec.Code, dRec.Body.String())
+	}
+	var detail map[string]any
+	if err := json.Unmarshal(dRec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if detail["near"] != "Gdańsk, Poland" || detail["destination"] != "GDANSK" {
+		t.Fatalf("unexpected ship detail: %+v", detail)
 	}
 }
 
