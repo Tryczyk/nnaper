@@ -89,12 +89,17 @@ type Service struct {
 	vegagerdinURL   string
 	autobahnBase    string
 	gdanskBskURL    string
+	ztmGdanskGPSURL string
+	imgwSynopURL    string
+	imgwWarningsURL string
 	rainviewerURL   string
 	windyBase       string
 
 	aircraftCache   *cache.LRU[[]byte]
 	radarCache      *cache.LRU[[]byte]
 	incidentsCache  *cache.LRU[[]byte]
+	weatherCache    *cache.LRU[[]byte]
+	transitCache    *cache.LRU[[]byte]
 	shipTileCache   *cache.LRU[shipTileEntry]
 	shipBBoxCache   *cache.LRU[[]byte]
 	shipDetailCache *cache.LRU[[]byte]
@@ -135,6 +140,9 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		vegagerdinURL:   "https://gagnaveita.vegagerdin.is/api/vefmyndavelar2014_1",
 		autobahnBase:    "https://verkehr.autobahn.de/o/autobahn",
 		gdanskBskURL:    "https://files.cloudgdansk.pl/d/otwarte-dane/ztm/bsk.json",
+		ztmGdanskGPSURL: "https://ckan2.multimediagdansk.pl/gpsPositions?v=2",
+		imgwSynopURL:    "https://danepubliczne.imgw.pl/api/data/synop",
+		imgwWarningsURL: "https://danepubliczne.imgw.pl/api/data/warningsmeteo",
 		rainviewerURL:   "https://api.rainviewer.com/public/weather-maps.json",
 		windyBase:       "https://api.windy.com/webcams/api/v3",
 		aircraftCache: cache.NewLRU[[]byte](256, 16<<20, 12*time.Second, func(b []byte) int64 {
@@ -145,6 +153,12 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 			return int64(len(b))
 		}),
 		incidentsCache: cache.NewLRU[[]byte](16, 4<<20, 3*time.Minute, func(b []byte) int64 {
+			return int64(len(b))
+		}),
+		weatherCache: cache.NewLRU[[]byte](4, 2<<20, 8*time.Minute, func(b []byte) int64 {
+			return int64(len(b))
+		}),
+		transitCache: cache.NewLRU[[]byte](4, 4<<20, 12*time.Second, func(b []byte) int64 {
 			return int64(len(b))
 		}),
 		shipTileCache: cache.NewLRU[shipTileEntry](512, 32<<20, 15*time.Second, func(e shipTileEntry) int64 {

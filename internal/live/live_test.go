@@ -408,3 +408,62 @@ func TestHandleRadarAndIncidents(t *testing.T) {
 		t.Fatalf("unexpected incidents: %+v", incFC)
 	}
 }
+
+func TestHandleWeatherAndTransit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/synop":
+			_, _ = w.Write([]byte(`[
+				{"id_stacji":"12155","stacja":"Gdańsk","data_pomiaru":"2026-12-09","godzina_pomiaru":"21","temperatura":"2.5","predkosc_wiatru":"5","kierunek_wiatru":"270","wilgotnosc_wzgledna":"85","suma_opadu":"0.4","cisnienie":"1012.3"}
+			]`))
+		case "/warningsmeteo":
+			_, _ = w.Write([]byte(`[
+				{"id":"W1","nazwa_zdarzenia":"Silny wiatr","stopien":"2","prawdopodobienstwo":"80","obowiazuje_od":"2026-12-09 18:00:00","obowiazuje_do":"2026-12-10 06:00:00","tresc":"Porywy do 85 km/h","teryt":["2261","2262"]}
+			]`))
+		case "/gpsPositions":
+			_, _ = w.Write([]byte(`{"vehicles":[
+				{"vehicleId":1,"vehicleCode":"1042","routeShortName":"6","routeId":6,"headsign":"Jelitkowo","speed":32,"direction":180,"delay":125,"lat":54.36,"lon":18.62,"generated":"2026-12-09T21:20:00Z"},
+				{"vehicleId":2,"vehicleCode":"2557","routeShortName":"167","routeId":167,"headsign":"Bysewo","speed":40,"direction":90,"delay":5,"lat":54.35,"lon":18.64,"generated":"2026-12-09T21:20:00Z"}
+			]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	svc := NewService(nil, Options{})
+	svc.imgwSynopURL = srv.URL + "/synop"
+	svc.imgwWarningsURL = srv.URL + "/warningsmeteo"
+	svc.ztmGdanskGPSURL = srv.URL + "/gpsPositions"
+
+	recW := httptest.NewRecorder()
+	svc.HandleWeather(recW, httptest.NewRequest(http.MethodGet, "/api/live/weather", nil))
+	if recW.Code != http.StatusOK {
+		t.Fatalf("weather expected 200, got %d", recW.Code)
+	}
+	var wResp map[string]any
+	if err := json.Unmarshal(recW.Body.Bytes(), &wResp); err != nil {
+		t.Fatalf("decode weather: %v", err)
+	}
+	if int(wResp["count"].(float64)) != 1 || int(wResp["warnings_count"].(float64)) != 1 {
+		t.Fatalf("unexpected weather response: %+v", wResp)
+	}
+	nearest, err := svc.NearestWeather(t.Context(), 18.65, 54.35)
+	if err != nil || nearest.Station != "Gdańsk" || nearest.WarningLevel != 2 {
+		t.Fatalf("unexpected nearest weather: %+v err=%v", nearest, err)
+	}
+
+	recT := httptest.NewRecorder()
+	svc.HandleTransit(recT, httptest.NewRequest(http.MethodGet, "/api/live/transit?bbox=18.2,54.2,19.0,54.5", nil))
+	if recT.Code != http.StatusOK {
+		t.Fatalf("transit expected 200, got %d", recT.Code)
+	}
+	var tFC GeoJSONFeatureCollection
+	if err := json.Unmarshal(recT.Body.Bytes(), &tFC); err != nil {
+		t.Fatalf("decode transit: %v", err)
+	}
+	if tFC.Count != 2 || tFC.Features[0].Properties["vehicle_kind"] != "Tramwaj" || tFC.Features[1].Properties["vehicle_kind"] != "Autobus" {
+		t.Fatalf("unexpected transit features: %+v", tFC)
+	}
+}

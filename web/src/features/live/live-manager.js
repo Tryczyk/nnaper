@@ -21,7 +21,9 @@ const LIVE_LAYERS = {
   ships: { sourceId: 'live-ships-src', layerId: 'live-ships-layer', pollMs: 25000 },
   cameras: { sourceId: 'live-cameras-src', layerId: 'live-cameras-layer', pollMs: 180000 },
   incidents: { sourceId: 'live-incidents-src', layerId: 'live-incidents-layer', pollMs: 180000 },
-  radar: { sourceId: 'live-radar-src', layerId: 'live-radar-layer', pollMs: 300000 }
+  radar: { sourceId: 'live-radar-src', layerId: 'live-radar-layer', pollMs: 300000 },
+  weather: { sourceId: 'live-weather-src', layerId: 'live-weather-layer', pollMs: 300000 },
+  transit: { sourceId: 'live-transit-src', layerId: 'live-transit-layer', pollMs: 15000 }
 };
 
 export function initLiveManager(map, { isStyleStudioOpen } = {}) {
@@ -32,7 +34,9 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     ships: false,
     cameras: false,
     incidents: false,
-    radar: false
+    radar: false,
+    weather: false,
+    transit: false
   };
 
   const counts = {
@@ -40,7 +44,9 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     ships: 0,
     cameras: 0,
     incidents: 0,
-    radarTime: 0
+    radarTime: 0,
+    weather: 0,
+    transit: 0
   };
 
   const timers = {};
@@ -81,6 +87,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     if (state.ships) parts.push(`Statki: ${counts.ships}`);
     if (state.cameras) parts.push(`Kamery: ${counts.cameras}`);
     if (state.incidents) parts.push(`Utrudnienia: ${counts.incidents}`);
+    if (state.weather) parts.push(`Pogoda IMGW: ${counts.weather}`);
+    if (state.transit) parts.push(`ZTM: ${counts.transit}`);
     if (state.radar) parts.push(`Radar: ${formatRadarTime(counts.radarTime)}`);
     if (parts.length === 0) {
       statusPill.style.display = 'none';
@@ -280,6 +288,52 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
           'icon-pitch-alignment': 'viewport'
         }
       });
+    } else if (key === 'weather') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': ['case', ['>', ['coalesce', ['get', 'warning_level'], 0], 0], 'icon-live-weather-warn', 'icon-live-weather'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 4, 0.62, 8, 0.85, 12, 1.0],
+          'icon-allow-overlap': true,
+          'text-field': ['get', 'temp_label'],
+          'text-size': 11,
+          'text-offset': [0, 1.45],
+          'text-anchor': 'top',
+          'text-font': ['Open Sans Bold'],
+          'text-optional': false
+        },
+        paint: {
+          'text-color': ['case', ['>', ['coalesce', ['get', 'warning_level'], 0], 0], '#fdba74', '#e0f2fe'],
+          'text-halo-color': '#090d16',
+          'text-halo-width': 1.8
+        }
+      });
+    } else if (key === 'transit') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': 'icon-live-transit',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 9, 0.52, 12, 0.78, 15, 1.0],
+          'icon-rotate': ['coalesce', ['get', 'heading'], 0],
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'text-field': ['step', ['zoom'], '', 11, ['get', 'route']],
+          'text-size': 10.5,
+          'text-offset': [0, 1.35],
+          'text-anchor': 'top',
+          'text-font': ['Open Sans Bold'],
+          'text-optional': true
+        },
+        paint: {
+          'text-color': '#f5d0fe',
+          'text-halo-color': '#090d16',
+          'text-halo-width': 1.6
+        }
+      });
     }
   }
 
@@ -456,6 +510,10 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         path = `/api/live/cameras?bbox=${encodeURIComponent(currentBBoxParam())}`;
       } else if (key === 'incidents') {
         path = `/api/live/incidents?bbox=${encodeURIComponent(currentBBoxParam())}`;
+      } else if (key === 'weather') {
+        path = '/api/live/weather';
+      } else if (key === 'transit') {
+        path = `/api/live/transit?bbox=${encodeURIComponent(currentBBoxParam())}`;
       }
 
       const res = await apiFetch(path, { signal: ctrl.signal, skipAuthEvent: true });
@@ -538,7 +596,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   // Refresh viewport-scoped live layers when user pans/zooms map
   map.on('moveend', () => {
     if (state.ships) scheduleShipCountUpdate();
-    const activeViewportFeeds = ['aircraft', 'cameras', 'incidents'].filter((k) => state[k]);
+    const activeViewportFeeds = ['aircraft', 'cameras', 'incidents', 'transit'].filter((k) => state[k]);
     if (activeViewportFeeds.length === 0) return;
     clearTimeout(moveEndDebounce);
     moveEndDebounce = setTimeout(() => {
@@ -823,13 +881,67 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     return box;
   }
 
+  function buildWeatherPopup(props, coords) {
+    const box = document.createElement('div');
+    box.className = 'poi-click-card';
+    const cat = document.createElement('div');
+    cat.className = 'poi-click-cat';
+    cat.textContent = 'Stacja synoptyczna IMGW-PIB';
+    const title = document.createElement('div');
+    title.className = 'poi-click-title';
+    title.textContent = `${props.station || 'Stacja IMGW'} · ${props.temp_label || '--'}`;
+    box.append(cat, title);
+
+    if (Number(props.warning_level) > 0 && props.warning_event) {
+      const warn = document.createElement('div');
+      warn.className = 'live-incident-desc';
+      warn.style.borderLeft = '3px solid #f97316';
+      warn.style.paddingLeft = '8px';
+      warn.style.color = '#fed7aa';
+      warn.textContent = `⚠ Ostrzeżenie IMGW st. ${props.warning_level}: ${props.warning_event}${props.warning_text ? ` — ${props.warning_text}` : ''}`;
+      box.appendChild(warn);
+    }
+
+    box.appendChild(buildLiveTable([
+      ['Temperatura', props.temp_label],
+      ['Wiatr', Number.isFinite(Number(props.wind_kmh)) ? `${props.wind_kmh} km/h (${formatHeading(props.wind_dir_deg)})` : ''],
+      ['Opad (suma)', Number.isFinite(Number(props.precip_mm)) ? `${props.precip_mm} mm` : ''],
+      ['Ciśnienie', Number(props.pressure_hpa) > 0 ? `${props.pressure_hpa} hPa` : ''],
+      ['Wilgotność', Number(props.humidity_pct) > 0 ? `${props.humidity_pct}%` : ''],
+      ['Pomiar', props.measured_at],
+      ['Pozycja', formatLatLon(coords[1], coords[0], 4)],
+      ['Źródło', props.source || 'IMGW-PIB']
+    ]));
+    return box;
+  }
+
+  function buildTransitPopup(props, coords) {
+    const box = document.createElement('div');
+    box.className = 'poi-click-card';
+    const cat = document.createElement('div');
+    cat.className = 'poi-click-cat';
+    cat.textContent = `${props.vehicle_kind || 'Pojazd'} na żywo (ZTM Gdańsk)`;
+    const title = document.createElement('div');
+    title.className = 'poi-click-title';
+    title.textContent = `Linia ${props.route || '?'} → ${props.headsign || 'Kierunek nieznany'}`;
+    box.append(cat, title, buildLiveTable([
+      ['Prędkość', Number.isFinite(Number(props.speed_kmh)) ? `${Math.round(Number(props.speed_kmh))} km/h` : ''],
+      ['Punktualność', props.delay_label],
+      ['Nr taborowy', props.vehicle_code],
+      ['Kurs', formatHeading(props.heading)],
+      ['Pozycja', formatLatLon(coords[1], coords[0], 5)],
+      ['Źródło', props.source || 'Otwarty Gdańsk (ZTM)']
+    ]));
+    return box;
+  }
+
   map.on('click', (e) => {
     const routePlanner = document.getElementById('route-planner-panel');
     if (routePlanner && routePlanner.classList.contains('active')) return;
     if (document.body.classList.contains('playback-mode')) return;
     if (isStyleStudioOpen?.()) return;
 
-    const activeLayers = ['aircraft', 'ships', 'cameras', 'incidents']
+    const activeLayers = ['aircraft', 'ships', 'cameras', 'incidents', 'weather', 'transit']
       .filter((k) => state[k] && map.getLayer(LIVE_LAYERS[k].layerId))
       .map((k) => LIVE_LAYERS[k].layerId);
     if (activeLayers.length === 0) return;
@@ -847,6 +959,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     else if (f.layer.id === LIVE_LAYERS.ships.layerId) dom = buildShipPopup(props, coords);
     else if (f.layer.id === LIVE_LAYERS.cameras.layerId) dom = buildCameraPopup(props, coords);
     else if (f.layer.id === LIVE_LAYERS.incidents.layerId) dom = buildIncidentPopup(props, coords);
+    else if (f.layer.id === LIVE_LAYERS.weather.layerId) dom = buildWeatherPopup(props, coords);
+    else if (f.layer.id === LIVE_LAYERS.transit.layerId) dom = buildTransitPopup(props, coords);
 
     if (dom) {
       popup.setLngLat(coords).setDOMContent(dom).addTo(map);

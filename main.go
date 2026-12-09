@@ -175,6 +175,8 @@ func main() {
 		api.With(liveLimiter.Middleware).Get("/live/camera-image", liveService.HandleCameraImage)
 		api.With(liveLimiter.Middleware).Get("/live/incidents", liveService.HandleIncidents)
 		api.With(liveLimiter.Middleware).Get("/live/radar", liveService.HandleRadar)
+		api.With(liveLimiter.Middleware).Get("/live/weather", liveService.HandleWeather)
+		api.With(liveLimiter.Middleware).Get("/live/transit", liveService.HandleTransit)
 
 		// Lokalny serwis geokodowania i wyszukiwania adresów (100% offline, kompatybilny z Photon)
 		api.With(geocodeLimiter.Middleware).Get("/geocode/api", osmService.HandleGeocodeSearch)
