@@ -1,4 +1,4 @@
-import { apiUrl } from '../core/api.js';
+import { absoluteApiUrl } from '../core/api.js';
 import { events, EVENTS } from '../core/events.js';
 import { getActiveProfileId } from '../features/auth/session.js';
 
@@ -14,7 +14,7 @@ export function createHeatmapController(map, { onHeatmapDisabled } = {}) {
       v: String(version)
     });
     if (profileId) params.set('profile_id', profileId);
-    return `${apiUrl('/api/heatmap/tiles/{z}/{x}/{y}.png')}?${params.toString()}`;
+    return `${absoluteApiUrl('/api/heatmap/tiles/{z}/{x}/{y}.png')}?${params.toString()}`;
   }
 
   function applyLayers() {

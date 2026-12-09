@@ -1,4 +1,4 @@
-import { apiJson, apiUrl } from '../core/api.js';
+import { absoluteApiUrl, apiJson } from '../core/api.js';
 import { bindVerticalItemDrag } from '../core/drag-drop.js';
 import { events, EVENTS } from '../core/events.js';
 import { MONTH_NAMES, sanitizeDatesTree } from '../core/geo.js';
@@ -47,7 +47,7 @@ export function createLayerTreeController(map, { isHeatmapActive, getCurrentStud
     });
     const profileId = getActiveProfileId();
     if (profileId) params.set('profile_id', profileId);
-    return `${apiUrl('/api/track/{z}/{x}/{y}.pbf')}?${params.toString()}`;
+    return `${absoluteApiUrl('/api/track/{z}/{x}/{y}.pbf')}?${params.toString()}`;
   }
 
   function ensureBaseTrackLayers() {

@@ -105,14 +105,24 @@ export function createMap({ onToggleStyleStudio } = {}) {
     attributionControl: false,
     style,
     transformRequest: (url) => {
+      let resolvedUrl = url;
+      if (
+        resolvedUrl.startsWith('/') &&
+        typeof window !== 'undefined' &&
+        window.location &&
+        window.location.origin &&
+        window.location.origin !== 'null'
+      ) {
+        resolvedUrl = `${window.location.origin}${resolvedUrl}`;
+      }
       const isApiUrl =
         url.startsWith('/api/') ||
-        (apiBase && url.startsWith(`${apiBase}/api/`)) ||
-        (typeof window !== 'undefined' && url.startsWith(`${window.location.origin}/api/`));
+        (apiBase && resolvedUrl.startsWith(`${apiBase}/api/`)) ||
+        (typeof window !== 'undefined' && resolvedUrl.startsWith(`${window.location.origin}/api/`));
       if (isApiUrl) {
-        return { url, credentials: credentialsMode };
+        return { url: resolvedUrl, credentials: credentialsMode };
       }
-      return { url };
+      return { url: resolvedUrl };
     }
   });
 

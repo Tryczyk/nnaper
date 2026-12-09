@@ -41,6 +41,21 @@ export function apiUrl(path) {
   return `${getApiBaseUrl()}${cleanPath}`;
 }
 
+/**
+ * Returns an absolute http(s):// API URL.
+ * Required for MapLibre GL tile sources (`tiles: [...]`), because MapLibre fetches
+ * tiles from a `blob:` Web Worker where relative `/api/...` paths fail to parse.
+ */
+export function absoluteApiUrl(path) {
+  const relOrAbs = apiUrl(path);
+  if (/^https?:\/\//i.test(relOrAbs)) return relOrAbs;
+  if (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') {
+    const cleanPath = relOrAbs.startsWith('/') ? relOrAbs : `/${relOrAbs}`;
+    return `${window.location.origin}${cleanPath}`;
+  }
+  return relOrAbs;
+}
+
 export function getFetchCredentials() {
   return isCrossOriginApi() ? 'include' : 'same-origin';
 }

@@ -1,4 +1,4 @@
-import { apiUrl } from '../core/api.js';
+import { absoluteApiUrl } from '../core/api.js';
 import {
   BASEMAP_SOURCE_ID,
   getGlyphsUrl,
@@ -17,13 +17,13 @@ export function buildMapStyle() {
       },
       'osm-infrastructure-source': {
         type: 'vector',
-        tiles: [apiUrl('/api/infrastructure/{z}/{x}/{y}.pbf')],
+        tiles: [absoluteApiUrl('/api/infrastructure/{z}/{x}/{y}.pbf')],
         minzoom: 6,
         maxzoom: 18
       },
       'osm-pois-source': {
         type: 'vector',
-        tiles: [apiUrl('/api/poi/{z}/{x}/{y}.pbf')],
+        tiles: [absoluteApiUrl('/api/poi/{z}/{x}/{y}.pbf')],
         minzoom: 11,
         maxzoom: 18
       },

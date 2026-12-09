@@ -133,6 +133,14 @@ export async function verifySession() {
     return null;
   } catch (err) {
     sessionChecked = true;
+    if (err?.status === 401) {
+      if (currentUser !== null) {
+        setCurrentUserInternal(null);
+      } else {
+        events.emit(EVENTS.AUTH_CHANGED, { user: null, authenticated: false });
+      }
+      return null;
+    }
     console.warn('Nie udało się zweryfikować sesji z serwerem:', err);
     return getCurrentUser();
   }

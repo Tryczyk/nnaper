@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiFetch, getCookie, getCsrfToken } from '../../web/src/core/api.js';
+import { absoluteApiUrl, apiFetch, getCookie, getCsrfToken } from '../../web/src/core/api.js';
 
 describe('core/api', () => {
   afterEach(() => {
@@ -40,5 +40,10 @@ describe('core/api', () => {
 
     const [, init] = fetchSpy.mock.calls[0];
     expect(init.headers.get('X-CSRF-Token')).toBeNull();
+  });
+
+  it('resolves absolute http(s) URLs for MapLibre blob worker tile sources', () => {
+    const url = absoluteApiUrl('/api/infrastructure/{z}/{x}/{y}.pbf');
+    expect(url).toMatch(/^https?:\/\/.+\/api\/infrastructure\/\{z\}\/\{x\}\/\{y\}\.pbf$/);
   });
 });
