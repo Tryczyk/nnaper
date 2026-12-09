@@ -26,7 +26,7 @@ type LevelInfo struct {
 }
 
 var canonicalLevels = []LevelInfo{
-	{Level: LevelWorld, Label: "Świat", Order: 1},
+	{Level: LevelWorld, Label: "Ziemia", Order: 1},
 	{Level: LevelContinent, Label: "Kontynent", Order: 2},
 	{Level: LevelCountry, Label: "Kraj", Order: 3},
 	{Level: LevelVoivodeship, Label: "Województwo", Order: 4},
@@ -237,6 +237,8 @@ type DiscoveryItem struct {
 	HasFullOSMData         bool      `json:"has_full_osm_data"`
 	Centroid               *Centroid `json:"centroid"`
 	BBox                   []float64 `json:"bbox"`
+	Wikidata               string    `json:"wikidata,omitempty"`
+	RoadRef                string    `json:"road_ref,omitempty"`
 }
 
 // UnitsResponse is returned by GET /api/discovery/units.

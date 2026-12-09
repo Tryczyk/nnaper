@@ -54,6 +54,8 @@ func (s *Service) querySearch(
 				), 0) AS visited_child_units_count,
 				u.is_synthetic,
 				u.has_full_osm_data,
+				COALESCE(u.wikidata, '') AS wikidata,
+				''::text AS road_ref,
 				u.centroid_lon, u.centroid_lat,
 				u.bbox_min_lon, u.bbox_min_lat, u.bbox_max_lon, u.bbox_max_lat
 			FROM osm_admin_units u
@@ -89,6 +91,8 @@ func (s *Service) querySearch(
 				0::bigint AS visited_child_units_count,
 				FALSE AS is_synthetic,
 				TRUE AS has_full_osm_data,
+				''::text AS wikidata,
+				COALESCE(s.road_ref, '') AS road_ref,
 				s.centroid_lon, s.centroid_lat,
 				s.bbox_min_lon, s.bbox_min_lat, s.bbox_max_lon, s.bbox_max_lat
 			FROM osm_streets s
@@ -143,7 +147,7 @@ func (s *Service) querySearch(
 			id, unit_id, street_id, level, name, parent_id, parent_name,
 			world_id, continent_id, country_id, voivodeship_id, county_id, commune_id, locality_id, district_id,
 			total_length_m, covered_length_m, total_streets_count, visited_streets_count,
-			child_units_count, visited_child_units_count, is_synthetic, has_full_osm_data,
+			child_units_count, visited_child_units_count, is_synthetic, has_full_osm_data, wikidata, road_ref,
 			centroid_lon, centroid_lat, bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat
 		FROM candidates
 		WHERE %s
@@ -179,7 +183,7 @@ func (s *Service) querySearch(
 			&it.ID, &it.UnitID, &it.StreetID, &it.Level, &it.Name, &it.ParentID, &it.ParentName,
 			&ac.WorldID, &ac.ContinentID, &ac.CountryID, &ac.VoivodeshipID, &ac.CountyID, &ac.CommuneID, &ac.LocalityID, &ac.DistrictID,
 			&it.TotalLengthM, &it.CoveredLengthM, &it.TotalStreetsCount, &it.VisitedStreetsCount,
-			&it.ChildUnitsCount, &it.VisitedChildUnitsCount, &it.IsSynthetic, &it.HasFullOSMData,
+			&it.ChildUnitsCount, &it.VisitedChildUnitsCount, &it.IsSynthetic, &it.HasFullOSMData, &it.Wikidata, &it.RoadRef,
 			&cLon, &cLat, &minLon, &minLat, &maxLon, &maxLat,
 		); err != nil {
 			return nil, err

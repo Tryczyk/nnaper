@@ -49,6 +49,34 @@ func scopeArg(userID, profileID string) string {
 	return userID
 }
 
+func (s *Service) indexingOverviewResponse(profileLabel string) *OverviewResponse {
+	fileName := ""
+	if strings.TrimSpace(s.pbfPath) != "" {
+		fileName = filepath.Base(s.pbfPath)
+	}
+	if strings.TrimSpace(fileName) == "" {
+		fileName = "pomorskie.osm.pbf"
+	}
+	levels := AllLevels()
+	outLevels := make([]LevelOverview, len(levels))
+	for i, li := range levels {
+		outLevels[i] = LevelOverview{
+			Level:      li.Level,
+			Label:      li.Label,
+			LevelOrder: li.Order,
+		}
+	}
+	return &OverviewResponse{
+		ProfileID: profileLabel,
+		OSMDataset: OSMDatasetInfo{
+			FileName:           fileName,
+			Indexed:            false,
+			IndexingInProgress: true,
+		},
+		Levels: outLevels,
+	}
+}
+
 func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileLabel string) (*OverviewResponse, error) {
 	fileName := ""
 	_ = s.pool.QueryRow(ctx, `SELECT file_name FROM osm_import_meta ORDER BY imported_at DESC LIMIT 1;`).Scan(&fileName)

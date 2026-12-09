@@ -37,6 +37,10 @@ func (s *Service) HandleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	if osm.IsBoundariesIndexing() {
+		writeJSON(w, http.StatusOK, s.indexingOverviewResponse(profileLabel))
+		return
+	}
 	if err := EnsureUserCoverageFresh(ctx, s.pool, user.UserID, profileID); err != nil {
 		writeDetailError(w, http.StatusInternalServerError, "Błąd przeliczania pokrycia dróg.")
 		return
@@ -93,6 +97,17 @@ func (s *Service) HandleUnits(w http.ResponseWriter, r *http.Request) {
 	offset := parseClampedInt(q.Get("offset"), 0, 0, 1_000_000_000)
 
 	ctx := r.Context()
+	if osm.IsBoundariesIndexing() {
+		writeJSON(w, http.StatusOK, UnitsResponse{
+			Level:       reqLevel.Level,
+			LevelLabel:  reqLevel.Label,
+			Breadcrumbs: []UnitRef{},
+			Items:       []DiscoveryItem{},
+			Limit:       limit,
+			Offset:      offset,
+		})
+		return
+	}
 	var parentMeta *parentScopeMeta
 	var breadcrumbs []UnitRef
 	if parentID != nil {
@@ -195,7 +210,7 @@ func (s *Service) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	limit := parseClampedInt(q.Get("limit"), 30, 1, 100)
 	offset := parseClampedInt(q.Get("offset"), 0, 0, 1_000_000_000)
 
-	if qNorm == "" {
+	if qNorm == "" || osm.IsBoundariesIndexing() {
 		writeJSON(w, http.StatusOK, SearchResponse{
 			Q:      searchRaw,
 			Level:  levelKey,

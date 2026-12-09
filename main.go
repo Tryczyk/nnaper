@@ -197,6 +197,7 @@ func main() {
 
 			// Statystyki odkrycia (hierarchia 9 poziomów OSM)
 			protected.Get("/discovery/overview", discoveryService.HandleOverview)
+			protected.Get("/discovery/map-streets", discoveryService.HandleMapStreets)
 			protected.Get("/discovery/units", discoveryService.HandleUnits)
 			protected.Get("/discovery/search", discoveryService.HandleSearch)
 			protected.Post("/discovery/refresh", discoveryService.HandleRefresh)

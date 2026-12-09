@@ -28,7 +28,7 @@ func TestCanonicalLevelsAndHelpers(t *testing.T) {
 		label string
 		order int
 	}{
-		{"world", "Świat", 1},
+		{"world", "Ziemia", 1},
 		{"continent", "Kontynent", 2},
 		{"country", "Kraj", 3},
 		{"voivodeship", "Województwo", 4},

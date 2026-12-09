@@ -82,6 +82,7 @@ func (s *Service) queryUnitsAdmin(
 				), 0) AS visited_child_units_count,
 				u.is_synthetic,
 				u.has_full_osm_data,
+				COALESCE(u.wikidata, '') AS wikidata,
 				u.centroid_lon, u.centroid_lat,
 				u.bbox_min_lon, u.bbox_min_lat, u.bbox_max_lon, u.bbox_max_lat
 			FROM osm_admin_units u
@@ -130,7 +131,7 @@ func (s *Service) queryUnitsAdmin(
 			unit_id, level, name, parent_id, parent_name,
 			world_id, continent_id, country_id, voivodeship_id, county_id, commune_id, locality_id,
 			total_length_m, covered_length_m, total_streets_count, visited_streets_count,
-			child_units_count, visited_child_units_count, is_synthetic, has_full_osm_data,
+			child_units_count, visited_child_units_count, is_synthetic, has_full_osm_data, wikidata,
 			centroid_lon, centroid_lat, bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat
 		FROM scoped
 		WHERE %s
@@ -156,7 +157,7 @@ func (s *Service) queryUnitsAdmin(
 			&uID, &it.Level, &it.Name, &it.ParentID, &it.ParentName,
 			&ac.WorldID, &ac.ContinentID, &ac.CountryID, &ac.VoivodeshipID, &ac.CountyID, &ac.CommuneID, &ac.LocalityID,
 			&it.TotalLengthM, &it.CoveredLengthM, &it.TotalStreetsCount, &it.VisitedStreetsCount,
-			&it.ChildUnitsCount, &it.VisitedChildUnitsCount, &it.IsSynthetic, &it.HasFullOSMData,
+			&it.ChildUnitsCount, &it.VisitedChildUnitsCount, &it.IsSynthetic, &it.HasFullOSMData, &it.Wikidata,
 			&cLon, &cLat, &minLon, &minLat, &maxLon, &maxLat,
 		); err != nil {
 			return nil, err

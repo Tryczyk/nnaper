@@ -19,7 +19,11 @@ func (s *Service) queryUnitsStreet(
 	nextArg := 2
 
 	var baseCTE string
-	if parent != nil && parent.Level == LevelDistrict {
+	if parent != nil && parent.Order >= 5 {
+		pCol, ok := LevelColumn(parent.Level)
+		if !ok {
+			return nil, fmt.Errorf("invalid parent level %q", parent.Level)
+		}
 		args = append(args, parent.UnitID, parent.Name)
 		nextArg += 2
 		baseCTE = fmt.Sprintf(`
@@ -29,11 +33,17 @@ func (s *Service) queryUnitsStreet(
 					s.street_id,
 					s.name,
 					s.name_normalized,
+					COALESCE(s.road_ref, '') AS road_ref,
 					$2::bigint AS parent_id,
 					$3::text AS parent_name,
-					s.world_id, s.continent_id, s.country_id, s.voivodeship_id,
-					s.county_id, s.commune_id, s.locality_id,
-					$2::bigint AS district_id,
+					MIN(a.world_id) AS world_id,
+					MIN(a.continent_id) AS continent_id,
+					MIN(a.country_id) AS country_id,
+					MIN(a.voivodeship_id) AS voivodeship_id,
+					CASE WHEN COUNT(DISTINCT a.county_id) = 1 AND BOOL_AND(a.county_id IS NOT NULL) THEN MIN(a.county_id) END AS county_id,
+					CASE WHEN COUNT(DISTINCT a.commune_id) = 1 AND BOOL_AND(a.commune_id IS NOT NULL) THEN MIN(a.commune_id) END AS commune_id,
+					CASE WHEN COUNT(DISTINCT a.locality_id) = 1 AND BOOL_AND(a.locality_id IS NOT NULL) THEN MIN(a.locality_id) END AS locality_id,
+					CASE WHEN COUNT(DISTINCT a.district_id) = 1 AND BOOL_AND(a.district_id IS NOT NULL) THEN MIN(a.district_id) END AS district_id,
 					COALESCE(SUM(r.length_m), 0) AS total_length_m,
 					LEAST(COALESCE(SUM(r.length_m), 0), COALESCE(SUM(uec.covered_m), 0)) AS covered_length_m,
 					CASE WHEN COALESCE(SUM(r.length_m), 0) > 0
@@ -50,12 +60,10 @@ func (s *Service) queryUnitsStreet(
 				JOIN osm_road_edges r ON r.edge_id = a.edge_id
 				JOIN osm_streets s ON s.street_id = a.street_id
 				LEFT JOIN user_edge_cov uec ON uec.edge_id = a.edge_id
-				WHERE a.district_id = $2 AND a.street_id IS NOT NULL
-				GROUP BY s.street_id, s.name, s.name_normalized,
-					s.world_id, s.continent_id, s.country_id, s.voivodeship_id,
-					s.county_id, s.commune_id, s.locality_id
+				WHERE a.%s = $2 AND a.street_id IS NOT NULL
+				GROUP BY s.street_id, s.name, s.name_normalized, s.road_ref
 			)
-		`, userEdgeCovCTE(profileID))
+		`, userEdgeCovCTE(profileID), pCol)
 	} else {
 		edgeParentCond := ""
 		streetParentCond := ""
@@ -83,6 +91,7 @@ func (s *Service) queryUnitsStreet(
 					s.street_id,
 					s.name,
 					s.name_normalized,
+					COALESCE(s.road_ref, '') AS road_ref,
 					s.parent_unit_id AS parent_id,
 					pu.name AS parent_name,
 					s.world_id, s.continent_id, s.country_id, s.voivodeship_id,
@@ -139,7 +148,7 @@ func (s *Service) queryUnitsStreet(
 	args = append(args, limit, offset)
 	pageSQL := baseCTE + fmt.Sprintf(`
 		SELECT
-			street_id, name, parent_id, parent_name,
+			street_id, name, road_ref, parent_id, parent_name,
 			world_id, continent_id, country_id, voivodeship_id, county_id, commune_id, locality_id, district_id,
 			total_length_m, covered_length_m,
 			centroid_lon, centroid_lat, bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat
@@ -164,7 +173,7 @@ func (s *Service) queryUnitsStreet(
 		var ac ancestorChain
 		var cLon, cLat, minLon, minLat, maxLon, maxLat *float64
 		if err := rows.Scan(
-			&sID, &it.Name, &it.ParentID, &it.ParentName,
+			&sID, &it.Name, &it.RoadRef, &it.ParentID, &it.ParentName,
 			&ac.WorldID, &ac.ContinentID, &ac.CountryID, &ac.VoivodeshipID, &ac.CountyID, &ac.CommuneID, &ac.LocalityID, &ac.DistrictID,
 			&it.TotalLengthM, &it.CoveredLengthM,
 			&cLon, &cLat, &minLon, &minLat, &maxLon, &maxLat,
