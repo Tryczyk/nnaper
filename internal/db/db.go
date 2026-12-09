@@ -326,6 +326,6 @@ func (d *DB) EnsureSchema(ctx context.Context) error {
 			// Ignorujemy błędy przy istniejących już elementach
 		}
 	}
-	return nil
+	return d.EnsureDiscoverySchema(ctx)
 }
 

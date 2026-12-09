@@ -1,0 +1,305 @@
+package osm
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"nnaper/internal/db"
+)
+
+func TestFoldPolish(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"Gdańsk", "gdansk"},
+		{"  Aleja   Grunwaldzka ", "aleja grunwaldzka"},
+		{"Żółć Łąka Źdźbło Ćma Śnieg Ń", "zolc laka zdzblo cma snieg n"},
+		{"ĄĆĘŁŃÓŚŹŻ", "acelnoszz"},
+		{"ul. Świętojańska", "ul. swietojanska"},
+		{"Łódź", "lodz"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := FoldPolish(tc.in); got != tc.want {
+			t.Errorf("FoldPolish(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestAdminLevelMeta(t *testing.T) {
+	valid := map[string]struct {
+		level string
+		order int16
+	}{
+		"2": {"country", 3},
+		"4": {"voivodeship", 4},
+		"6": {"county", 5},
+		"7": {"commune", 6},
+		"8": {"locality", 7},
+		"9": {"district", 8},
+	}
+	for k, want := range valid {
+		lvl, ord, _, ok := adminLevelMeta(k)
+		if !ok || lvl != want.level || ord != want.order {
+			t.Errorf("adminLevelMeta(%q) = (%q, %d, %v), want (%q, %d, true)", k, lvl, ord, ok, want.level, want.order)
+		}
+	}
+	for _, bad := range []string{"", "3", "5", "10", "11"} {
+		if _, _, _, ok := adminLevelMeta(bad); ok {
+			t.Errorf("adminLevelMeta(%q) expected false", bad)
+		}
+	}
+}
+
+func TestAssembleRelationPolygonWKT_ClosedRingsAndHoles(t *testing.T) {
+	nodeCoords := map[int64]coordPair{
+		1: {lat: 54.0, lon: 18.0},
+		2: {lat: 54.0, lon: 19.0},
+		3: {lat: 55.0, lon: 19.0},
+		4: {lat: 55.0, lon: 18.0},
+		// inner hole
+		10: {lat: 54.2, lon: 18.2},
+		11: {lat: 54.2, lon: 18.8},
+		12: {lat: 54.8, lon: 18.8},
+		13: {lat: 54.8, lon: 18.2},
+	}
+	wayNodes := map[int64][]int64{
+		// 3 open ways forming outer square, with way 102 reversed to test stitching
+		101: {1, 2, 3},
+		102: {4, 3},
+		103: {4, 1},
+		// single closed inner way
+		201: {10, 11, 12, 13, 10},
+	}
+	rel := boundaryRelation{
+		ID:         130975,
+		Name:       "województwo pomorskie",
+		Level:      "voivodeship",
+		LevelOrder: 4,
+		AdmLevel:   4,
+		Members: []RelationMember{
+			{ID: 101, Type: 1, Role: "outer"},
+			{ID: 102, Type: 1, Role: ""}, // empty role treated as outer
+			{ID: 103, Type: 1, Role: "outer"},
+			{ID: 103, Type: 1, Role: "outer"}, // duplicate member must be deduplicated
+			{ID: 201, Type: 1, Role: "inner"},
+		},
+	}
+
+	wkt, bbox, ok := assembleRelationPolygonWKT(rel, wayNodes, nodeCoords)
+	if !ok {
+		t.Fatalf("expected valid closed polygon WKT")
+	}
+	if !strings.HasPrefix(wkt, "MULTILINESTRING((") {
+		t.Fatalf("unexpected WKT prefix: %s", wkt)
+	}
+	// Should contain 2 rings: outer and inner
+	if strings.Count(wkt, "), (") != 1 {
+		t.Fatalf("expected 2 rings in MULTILINESTRING, got: %s", wkt)
+	}
+	if bbox[0] < 17.99 || bbox[1] < 53.99 || bbox[2] > 19.01 || bbox[3] > 55.01 {
+		t.Fatalf("unexpected bbox: %+v", bbox)
+	}
+}
+
+func TestAssembleRelationPolygonWKT_MultiOuterIslands(t *testing.T) {
+	nodeCoords := map[int64]coordPair{
+		1: {lat: 54.0, lon: 18.0}, 2: {lat: 54.0, lon: 18.2}, 3: {lat: 54.2, lon: 18.2}, 4: {lat: 54.2, lon: 18.0},
+		5: {lat: 54.5, lon: 18.5}, 6: {lat: 54.5, lon: 18.7}, 7: {lat: 54.7, lon: 18.7}, 8: {lat: 54.7, lon: 18.5},
+	}
+	wayNodes := map[int64][]int64{
+		101: {1, 2, 3, 4, 1},
+		102: {5, 6},
+		103: {6, 7, 8},
+		104: {8, 5},
+	}
+	rel := boundaryRelation{
+		ID: 777, Name: "Wyspa i Ląd", Level: "commune", LevelOrder: 6, AdmLevel: 7,
+		Members: []RelationMember{
+			{ID: 101, Type: 1, Role: "outer"},
+			{ID: 102, Type: 1, Role: "outer"},
+			{ID: 103, Type: 1, Role: "outer"},
+			{ID: 104, Type: 1, Role: "outer"},
+		},
+	}
+	wkt, bbox, ok := assembleRelationPolygonWKT(rel, wayNodes, nodeCoords)
+	if !ok {
+		t.Fatalf("expected multi-outer island polygon WKT")
+	}
+	if strings.Count(wkt, "), (") != 1 {
+		t.Fatalf("expected 2 outer rings, got: %s", wkt)
+	}
+	if bbox[0] > 18.01 || bbox[2] < 18.69 || bbox[1] > 54.01 || bbox[3] < 54.69 {
+		t.Fatalf("unexpected multi-island bbox: %+v", bbox)
+	}
+}
+
+func TestStreetNameAndDiscoverySchemaHelpers(t *testing.T) {
+	if got := pickBestStreetName(map[string]int{"ul. Długa": 2, "Długa": 5}); got != "Długa" {
+		t.Errorf("pickBestStreetName = %q, want Długa", got)
+	}
+	if got := pickBestStreetName(map[string]int{"A": 2, "B": 2}); got != "A" {
+		t.Errorf("pickBestStreetName tie-breaker = %q, want A", got)
+	}
+	v := int64(42)
+	if got := firstNonNilInt64(nil, &v, nil); got == nil || *got != 42 {
+		t.Errorf("firstNonNilInt64 failed: %v", got)
+	}
+	if err := db.EnsureDiscoverySchema(context.Background(), nil); err == nil {
+		t.Errorf("expected error for nil pool in EnsureDiscoverySchema")
+	}
+	var nilDB *db.DB
+	if err := nilDB.EnsureDiscoverySchema(context.Background()); err == nil {
+		t.Errorf("expected error for nil *db.DB in EnsureDiscoverySchema")
+	}
+}
+
+func TestAssembleRelationPolygonWKT_IncompleteRejected(t *testing.T) {
+	nodeCoords := map[int64]coordPair{
+		1: {lat: 54.0, lon: 18.0},
+		2: {lat: 54.0, lon: 19.0},
+		3: {lat: 55.0, lon: 19.0},
+		4: {lat: 55.0, lon: 18.0},
+	}
+	wayNodes := map[int64][]int64{
+		101: {1, 2, 3},
+		102: {3, 4},
+		103: {4, 1},
+		104: {1, 2, 999}, // node 999 missing
+	}
+
+	// 1. Clipped open ring (missing closing way 103)
+	openRel := boundaryRelation{
+		ID: 49715,
+		Members: []RelationMember{
+			{ID: 101, Type: 1, Role: "outer"},
+			{ID: 102, Type: 1, Role: "outer"},
+		},
+	}
+	if _, _, ok := assembleRelationPolygonWKT(openRel, wayNodes, nodeCoords); ok {
+		t.Errorf("expected clipped/open relation to be rejected")
+	}
+
+	// 2. Missing way member
+	missingWayRel := boundaryRelation{
+		ID: 49716,
+		Members: []RelationMember{
+			{ID: 101, Type: 1, Role: "outer"},
+			{ID: 8888, Type: 1, Role: "outer"},
+		},
+	}
+	if _, _, ok := assembleRelationPolygonWKT(missingWayRel, wayNodes, nodeCoords); ok {
+		t.Errorf("expected relation with missing way to be rejected")
+	}
+
+	// 3. Missing node coordinate
+	missingNodeRel := boundaryRelation{
+		ID: 49717,
+		Members: []RelationMember{
+			{ID: 104, Type: 1, Role: "outer"},
+			{ID: 102, Type: 1, Role: "outer"},
+		},
+	}
+	if _, _, ok := assembleRelationPolygonWKT(missingNodeRel, wayNodes, nodeCoords); ok {
+		t.Errorf("expected relation with missing node coordinate to be rejected")
+	}
+
+	// 4. Inner only (no outer ring)
+	innerOnlyRel := boundaryRelation{
+		ID: 49718,
+		Members: []RelationMember{
+			{ID: 101, Type: 1, Role: "inner"},
+			{ID: 102, Type: 1, Role: "inner"},
+			{ID: 103, Type: 1, Role: "inner"},
+		},
+	}
+	if _, _, ok := assembleRelationPolygonWKT(innerOnlyRel, wayNodes, nodeCoords); ok {
+		t.Errorf("expected inner-only relation to be rejected")
+	}
+}
+
+func TestExtractPomorskieBoundaries(t *testing.T) {
+	pbfPath := "../../osm_data/pomorskie.osm.pbf"
+	if _, err := os.Stat(pbfPath); os.IsNotExist(err) {
+		t.Skip("pomorskie.osm.pbf not present in test environment")
+	}
+
+	boundaries, err := extractAdminBoundariesFromPBF(pbfPath)
+	if err != nil {
+		t.Fatalf("extractAdminBoundariesFromPBF failed: %v", err)
+	}
+
+	counts := map[string]int{}
+	keys := make(map[string]bool, len(boundaries))
+	for _, b := range boundaries {
+		counts[b.Level]++
+		if keys[b.UnitKey] {
+			t.Fatalf("duplicate unit_key detected: %s", b.UnitKey)
+		}
+		keys[b.UnitKey] = true
+	}
+
+	t.Logf("Extracted closed boundaries from pomorskie.osm.pbf: %+v", counts)
+	if counts["voivodeship"] != 1 {
+		t.Errorf("expected 1 closed voivodeship (pomorskie), got %d", counts["voivodeship"])
+	}
+	if counts["county"] < 20 {
+		t.Errorf("expected >= 20 closed counties, got %d", counts["county"])
+	}
+	if counts["commune"] < 123 {
+		t.Errorf("expected >= 123 closed communes, got %d", counts["commune"])
+	}
+	if counts["locality"] < 800 {
+		t.Errorf("expected >= 800 closed localities, got %d", counts["locality"])
+	}
+	if counts["district"] < 70 {
+		t.Errorf("expected >= 70 closed districts, got %d", counts["district"])
+	}
+}
+
+func TestDiscoveryHierarchyAndFallback_DB(t *testing.T) {
+	dbURL := os.Getenv("DB_URL")
+	if dbURL == "" {
+		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Skipf("PostgreSQL unavailable: %v", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Skipf("PostgreSQL ping failed: %v", err)
+	}
+
+	if err := db.EnsureDiscoverySchema(ctx, pool); err != nil {
+		t.Fatalf("EnsureDiscoverySchema failed: %v", err)
+	}
+	if IsBoundariesIndexing() {
+		t.Fatalf("IsBoundariesIndexing should be false when idle")
+	}
+
+	// Verify fallback hierarchy builds world->continent->country without error
+	// Only run destructive fallback test when explicitly enabled or on empty test DB
+	var realCount int64
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE is_synthetic = FALSE`).Scan(&realCount)
+	if realCount == 0 {
+		if err := EnsureFallbackHierarchy(ctx, pool); err != nil {
+			t.Fatalf("EnsureFallbackHierarchy failed: %v", err)
+		}
+		var worldCnt, contCnt, countryCnt int64
+		_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE unit_key='world:earth'`).Scan(&worldCnt)
+		_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE unit_key='continent:europe'`).Scan(&contCnt)
+		_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE unit_key='country:PL'`).Scan(&countryCnt)
+		if worldCnt != 1 || contCnt != 1 || countryCnt != 1 {
+			t.Fatalf("expected 1 world/continent/country in fallback hierarchy, got %d/%d/%d", worldCnt, contCnt, countryCnt)
+		}
+	}
+}

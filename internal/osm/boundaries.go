@@ -1,0 +1,410 @@
+package osm
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var (
+	boundariesMu       sync.Mutex
+	boundariesIndexing atomic.Bool
+)
+
+// IsBoundariesIndexing reports whether boundary ingestion is currently running in-process.
+func IsBoundariesIndexing() bool {
+	return boundariesIndexing.Load()
+}
+
+// EnsureBoundariesIndexed extracts administrative boundaries from pbfPath and attributes road edges
+// whenever osm_admin_units is empty or osm_road_edges exist without osm_road_edge_admin rows.
+func EnsureBoundariesIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) error {
+	boundariesMu.Lock()
+	defer boundariesMu.Unlock()
+
+	unitsCount, realUnitsCount, needsWork, err := checkBoundariesWork(ctx, pool)
+	if err != nil || !needsWork {
+		return err
+	}
+	boundariesIndexing.Store(true)
+	defer boundariesIndexing.Store(false)
+
+	if _, err := os.Stat(pbfPath); err != nil {
+		if unitsCount > 0 && realUnitsCount > 0 {
+			return runInTx(ctx, pool, attributeEdgesAndBuildStreetsTx)
+		}
+		return ensureFallbackHierarchyLocked(ctx, pool)
+	}
+
+	start := time.Now()
+	log.Printf("[OSM BOUNDARIES] Indeksowanie granic administracyjnych z %s...", pbfPath)
+	extracted, err := extractAdminBoundariesFromPBF(pbfPath)
+	if err != nil {
+		return fmt.Errorf("ekstrakcja granic z PBF: %w", err)
+	}
+	if len(extracted) == 0 {
+		log.Printf("[OSM BOUNDARIES] Brak zamkniętych granic w %s — używam hierarchii zastępczej.", pbfPath)
+		return ensureFallbackHierarchyLocked(ctx, pool)
+	}
+
+	if err := runInTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return ingestBoundariesTx(ctx, tx, extracted)
+	}); err != nil {
+		return err
+	}
+	log.Printf("[OSM BOUNDARIES] Zakończono indeksowanie %d granic w %v.", len(extracted), time.Since(start).Round(time.Millisecond))
+	return nil
+}
+
+// EnsureFallbackHierarchyIfEmpty creates synthetic world->continent->country hierarchy when osm_admin_units is empty.
+func EnsureFallbackHierarchyIfEmpty(ctx context.Context, pool *pgxpool.Pool) error {
+	boundariesMu.Lock()
+	defer boundariesMu.Unlock()
+
+	_, _, needsWork, err := checkBoundariesWork(ctx, pool)
+	if err != nil || !needsWork {
+		return err
+	}
+	boundariesIndexing.Store(true)
+	defer boundariesIndexing.Store(false)
+	return ensureFallbackHierarchyLocked(ctx, pool)
+}
+
+// EnsureFallbackHierarchy builds the synthetic 3-level hierarchy (world -> continent -> country)
+// and attributes all existing osm_road_edges + osm_streets when no PBF file is available.
+func EnsureFallbackHierarchy(ctx context.Context, pool *pgxpool.Pool) error {
+	boundariesMu.Lock()
+	defer boundariesMu.Unlock()
+	boundariesIndexing.Store(true)
+	defer boundariesIndexing.Store(false)
+	return ensureFallbackHierarchyLocked(ctx, pool)
+}
+
+func checkBoundariesWork(ctx context.Context, pool *pgxpool.Pool) (unitsCount, realUnitsCount int64, needsWork bool, err error) {
+	var edgesCount, edgeAdminCount int64
+	if err = pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE is_synthetic = FALSE) FROM osm_admin_units`).Scan(&unitsCount, &realUnitsCount); err != nil {
+		return 0, 0, false, fmt.Errorf("sprawdzanie osm_admin_units: %w", err)
+	}
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_road_edges`).Scan(&edgesCount)
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM osm_road_edge_admin`).Scan(&edgeAdminCount)
+	needsWork = unitsCount == 0 || (edgesCount > 0 && edgeAdminCount == 0)
+	return unitsCount, realUnitsCount, needsWork, nil
+}
+
+func runInTx(ctx context.Context, pool *pgxpool.Pool, fn func(context.Context, pgx.Tx) error) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := fn(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func ensureFallbackHierarchyLocked(ctx context.Context, pool *pgxpool.Pool) error {
+	return runInTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `TRUNCATE TABLE osm_road_edge_admin, osm_streets, osm_admin_units RESTART IDENTITY CASCADE;`); err != nil {
+			return fmt.Errorf("czyszczenie przed fallback hierarchy: %w", err)
+		}
+		worldID, continentID, err := insertWorldAndContinentTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var countryID int64
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO osm_admin_units (unit_key, osm_id, osm_type, level, level_order, admin_level, name, name_normalized, parent_id, world_id, continent_id, is_synthetic, has_full_osm_data)
+			VALUES ('country:PL', 49715, 'synthetic', 'country', 3, 2, 'Polska', 'polska', $1, $2, $1, TRUE, FALSE)
+			RETURNING unit_id`, continentID, worldID).Scan(&countryID); err != nil {
+			return fmt.Errorf("wstawianie fallback country:PL: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO osm_road_edge_admin (edge_id, world_id, continent_id, country_id)
+			SELECT edge_id, $1, $2, $3 FROM osm_road_edges ON CONFLICT (edge_id) DO NOTHING;`, worldID, continentID, countryID); err != nil {
+			return fmt.Errorf("przypisanie krawędzi fallback: %w", err)
+		}
+		if err := buildStreetsFromEdgesTx(ctx, tx); err != nil {
+			return err
+		}
+		if err := updateChildCountsAndMetricsTx(ctx, tx); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			WITH ext AS (SELECT MIN(ST_XMin(geom)) AS min_lon, MIN(ST_YMin(geom)) AS min_lat, MAX(ST_XMax(geom)) AS max_lon, MAX(ST_YMax(geom)) AS max_lat FROM osm_road_edges)
+			UPDATE osm_admin_units u SET bbox_min_lon = ext.min_lon, bbox_min_lat = ext.min_lat, bbox_max_lon = ext.max_lon, bbox_max_lat = ext.max_lat,
+				centroid_lon = (ext.min_lon + ext.max_lon)*0.5, centroid_lat = (ext.min_lat + ext.max_lat)*0.5
+			FROM ext WHERE ext.min_lon IS NOT NULL AND u.unit_id IN ($1, $2, $3);`, worldID, continentID, countryID)
+		return err
+	})
+}
+
+func extractAdminBoundariesFromPBF(pbfPath string) ([]extractedBoundary, error) {
+	var relations []boundaryRelation
+	neededWays := make(map[int64]struct{}, 16_000)
+	if err := ReadPBF(pbfPath, Callbacks{OnRelation: func(r RelationData) {
+		if r.Tags["boundary"] != "administrative" {
+			return
+		}
+		level, order, admLevel, ok := adminLevelMeta(r.Tags["admin_level"])
+		name := firstNonEmpty(r.Tags["name"], r.Tags["name:pl"])
+		if !ok || name == "" {
+			return
+		}
+		hasWay := false
+		for _, m := range r.Members {
+			if m.Type == 1 && (m.Role == "" || m.Role == "outer" || m.Role == "inner") {
+				neededWays[m.ID] = struct{}{}
+				hasWay = true
+			}
+		}
+		if hasWay {
+			relations = append(relations, boundaryRelation{
+				ID: r.ID, Name: name, Level: level, LevelOrder: order,
+				AdmLevel: admLevel, ISO3166_2: r.Tags["ISO3166-2"], Members: r.Members,
+			})
+		}
+	}}); err != nil || len(relations) == 0 {
+		return nil, err
+	}
+
+	wayNodes := make(map[int64][]int64, len(neededWays))
+	neededNodes := make(map[int64]struct{}, len(neededWays)*16)
+	if err := ReadPBF(pbfPath, Callbacks{OnWay: func(w WayData) {
+		if _, ok := neededWays[w.ID]; ok && len(w.NodeIDs) >= 2 {
+			wayNodes[w.ID] = w.NodeIDs
+			for _, nid := range w.NodeIDs {
+				neededNodes[nid] = struct{}{}
+			}
+		}
+	}}); err != nil {
+		return nil, err
+	}
+
+	nodeCoords := make(map[int64]coordPair, len(neededNodes))
+	if err := ReadPBF(pbfPath, Callbacks{OnNode: func(n NodeData) {
+		if _, ok := neededNodes[n.ID]; ok {
+			nodeCoords[n.ID] = coordPair{lat: float32(n.Lat), lon: float32(n.Lon)}
+		}
+	}}); err != nil {
+		return nil, err
+	}
+
+	out := make([]extractedBoundary, 0, len(relations))
+	for _, rel := range relations {
+		if wkt, bbox, ok := assembleRelationPolygonWKT(rel, wayNodes, nodeCoords); ok {
+			out = append(out, extractedBoundary{
+				UnitKey: fmt.Sprintf("rel:%d", rel.ID), OSMID: rel.ID,
+				Level: rel.Level, LevelOrder: rel.LevelOrder, AdminLevel: rel.AdmLevel,
+				Name: rel.Name, NameNormalized: FoldPolish(rel.Name), ISO3166_2: rel.ISO3166_2,
+				MultiLineWKT: wkt, MinLon: bbox[0], MinLat: bbox[1], MaxLon: bbox[2], MaxLat: bbox[3],
+			})
+		}
+	}
+	return out, nil
+}
+
+func ingestBoundariesTx(ctx context.Context, tx pgx.Tx, extracted []extractedBoundary) error {
+	if _, err := tx.Exec(ctx, `TRUNCATE TABLE osm_road_edge_admin, osm_streets, osm_admin_units RESTART IDENTITY CASCADE;`); err != nil {
+		return fmt.Errorf("czyszczenie tabel granic: %w", err)
+	}
+	_, continentID, err := insertWorldAndContinentTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+
+	const batchSize = 200
+	for i := 0; i < len(extracted); i += batchSize {
+		end := min(i+batchSize, len(extracted))
+		batch := &pgx.Batch{}
+		for _, b := range extracted[i:end] {
+			batch.Queue(`
+				INSERT INTO osm_admin_units (unit_key, osm_id, osm_type, level, level_order, admin_level, name, name_normalized,
+					is_synthetic, has_full_osm_data, bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat, centroid_lon, centroid_lat, geom)
+				SELECT $1, $2, 'relation', $3, $4, $5, $6, $7, FALSE, TRUE,
+					ST_XMin(g), ST_YMin(g), ST_XMax(g), ST_YMax(g), ST_X(ST_PointOnSurface(g)), ST_Y(ST_PointOnSurface(g)), g
+				FROM (SELECT ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_BuildArea(ST_GeomFromText($8, 4326))), 3)) AS g) sub
+				WHERE g IS NOT NULL AND NOT ST_IsEmpty(g) AND ST_Area(g) > 0;`,
+				b.UnitKey, b.OSMID, b.Level, b.LevelOrder, b.AdminLevel, b.Name, b.NameNormalized, b.MultiLineWKT)
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return fmt.Errorf("wstawianie geometrii granic: %w", err)
+		}
+	}
+	if err := linkAdminHierarchyTx(ctx, tx, continentID); err != nil {
+		return err
+	}
+	return attributeEdgesAndBuildStreetsTx(ctx, tx)
+}
+
+func insertWorldAndContinentTx(ctx context.Context, tx pgx.Tx) (int64, int64, error) {
+	var worldID, continentID int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO osm_admin_units (unit_key, osm_type, level, level_order, name, name_normalized, is_synthetic, has_full_osm_data)
+		VALUES ('world:earth', 'synthetic', 'world', 1, 'Świat', 'swiat', TRUE, FALSE) RETURNING unit_id`).Scan(&worldID); err != nil {
+		return 0, 0, fmt.Errorf("wstawianie world:earth: %w", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO osm_admin_units (unit_key, osm_type, level, level_order, name, name_normalized, parent_id, world_id, is_synthetic, has_full_osm_data)
+		VALUES ('continent:europe', 'synthetic', 'continent', 2, 'Europa', 'europa', $1, $1, TRUE, FALSE) RETURNING unit_id`, worldID).Scan(&continentID); err != nil {
+		return 0, 0, fmt.Errorf("wstawianie continent:europe: %w", err)
+	}
+	return worldID, continentID, nil
+}
+
+func linkAdminHierarchyTx(ctx context.Context, tx pgx.Tx, continentID int64) error {
+	if _, err := tx.Exec(ctx, `UPDATE osm_admin_units SET parent_id = $1 WHERE level_order = 3 AND parent_id IS NULL;`, continentID); err != nil {
+		return err
+	}
+	if err := linkLevelToParentsTx(ctx, tx, 4, []int16{3}, false); err != nil {
+		return err
+	}
+
+	var unlinkedVoiv, countryCount int64
+	_ = tx.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE level_order = 4 AND parent_id IS NULL`).Scan(&unlinkedVoiv)
+	_ = tx.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE level_order = 3`).Scan(&countryCount)
+	if unlinkedVoiv > 0 || countryCount == 0 {
+		var countryPLID int64
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO osm_admin_units (unit_key, osm_id, osm_type, level, level_order, admin_level, name, name_normalized, parent_id, is_synthetic, has_full_osm_data)
+			VALUES ('country:PL', 49715, 'synthetic', 'country', 3, 2, 'Polska', 'polska', $1, TRUE, FALSE)
+			ON CONFLICT (unit_key) DO UPDATE SET parent_id = EXCLUDED.parent_id RETURNING unit_id`, continentID).Scan(&countryPLID); err != nil {
+			return fmt.Errorf("tworzenie country:PL: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE osm_admin_units SET parent_id = $1 WHERE level_order = 4 AND parent_id IS NULL;`, countryPLID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			WITH cu AS (SELECT ST_Multi(ST_Union(geom)) AS g FROM osm_admin_units WHERE parent_id = $1 AND geom IS NOT NULL),
+			fu AS (SELECT ST_Multi(ST_Union(geom)) AS g FROM osm_admin_units WHERE level_order = (SELECT MIN(level_order) FROM osm_admin_units WHERE level_order >= 4 AND geom IS NOT NULL) AND geom IS NOT NULL),
+			ch AS (SELECT COALESCE((SELECT g FROM cu), (SELECT g FROM fu)) AS g)
+			UPDATE osm_admin_units u SET geom = ch.g, bbox_min_lon = ST_XMin(ch.g), bbox_min_lat = ST_YMin(ch.g),
+				bbox_max_lon = ST_XMax(ch.g), bbox_max_lat = ST_YMax(ch.g), centroid_lon = ST_X(ST_PointOnSurface(ch.g)), centroid_lat = ST_Y(ST_PointOnSurface(ch.g))
+			FROM ch WHERE u.unit_id = $1 AND ch.g IS NOT NULL;`, countryPLID); err != nil {
+			return err
+		}
+	}
+
+	parentChoice := func(order int16, primary, fallback []int16) []int16 {
+		var exists bool
+		_ = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM osm_admin_units WHERE level_order = $1)`, order).Scan(&exists)
+		if exists {
+			return primary
+		}
+		return fallback
+	}
+	for _, st := range []struct {
+		child   int16
+		parents []int16
+	}{
+		{5, parentChoice(4, []int16{4}, []int16{3})},
+		{6, parentChoice(5, []int16{5}, []int16{4, 3})},
+		{7, parentChoice(6, []int16{6}, []int16{5, 4, 3})},
+		{8, []int16{7, 6}},
+	} {
+		if err := linkLevelToParentsTx(ctx, tx, st.child, st.parents, true); err != nil {
+			return err
+		}
+	}
+
+	for order := int16(2); order <= 8; order++ {
+		if _, err := tx.Exec(ctx, `
+			UPDATE osm_admin_units c SET
+				world_id = COALESCE(p.world_id, CASE WHEN p.level = 'world' THEN p.unit_id END),
+				continent_id = COALESCE(p.continent_id, CASE WHEN p.level = 'continent' THEN p.unit_id END),
+				country_id = COALESCE(p.country_id, CASE WHEN p.level = 'country' THEN p.unit_id END),
+				voivodeship_id = COALESCE(p.voivodeship_id, CASE WHEN p.level = 'voivodeship' THEN p.unit_id END),
+				county_id = COALESCE(p.county_id, CASE WHEN p.level = 'county' THEN p.unit_id END),
+				commune_id = COALESCE(p.commune_id, CASE WHEN p.level = 'commune' THEN p.unit_id END),
+				locality_id = COALESCE(p.locality_id, CASE WHEN p.level = 'locality' THEN p.unit_id END)
+			FROM osm_admin_units p WHERE c.parent_id = p.unit_id AND c.level_order = $1;`, order); err != nil {
+			return fmt.Errorf("propagacja przodków %d: %w", order, err)
+		}
+	}
+	for _, pOrder := range []int16{2, 1} {
+		if _, err := tx.Exec(ctx, `
+			WITH agg AS (SELECT parent_id, MIN(bbox_min_lon) AS min_lon, MIN(bbox_min_lat) AS min_lat, MAX(bbox_max_lon) AS max_lon, MAX(bbox_max_lat) AS max_lat
+				FROM osm_admin_units WHERE parent_id IS NOT NULL AND bbox_min_lon IS NOT NULL GROUP BY parent_id)
+			UPDATE osm_admin_units p SET bbox_min_lon = agg.min_lon, bbox_min_lat = agg.min_lat, bbox_max_lon = agg.max_lon, bbox_max_lat = agg.max_lat,
+				centroid_lon = (agg.min_lon + agg.max_lon)*0.5, centroid_lat = (agg.min_lat + agg.max_lat)*0.5
+			FROM agg WHERE p.unit_id = agg.parent_id AND p.level_order = $1;`, pOrder); err != nil {
+			return fmt.Errorf("agregacja bbox %d: %w", pOrder, err)
+		}
+	}
+	return nil
+}
+
+func linkLevelToParentsTx(ctx context.Context, tx pgx.Tx, childOrder int16, parentOrders []int16, pruneOrphans bool) error {
+	for _, pOrder := range parentOrders {
+		if _, err := tx.Exec(ctx, `
+			UPDATE osm_admin_units c SET parent_id = m.unit_id FROM (
+				SELECT DISTINCT ON (ch.unit_id) ch.unit_id AS child_id, pa.unit_id AS unit_id
+				FROM osm_admin_units ch JOIN osm_admin_units pa ON pa.level_order = $2 AND pa.geom IS NOT NULL AND ch.geom IS NOT NULL AND pa.geom && ch.geom
+				 AND (ST_Covers(pa.geom, ST_PointOnSurface(ch.geom)) OR ST_Area(ST_Intersection(pa.geom, ch.geom)) > ST_Area(ch.geom) * 0.5)
+				WHERE ch.level_order = $1 AND ch.parent_id IS NULL
+				ORDER BY ch.unit_id, CASE WHEN ST_Covers(pa.geom, ST_PointOnSurface(ch.geom)) THEN 0 ELSE 1 END, ST_Area(ST_Intersection(pa.geom, ch.geom)) DESC
+			) m WHERE c.unit_id = m.child_id;`, childOrder, pOrder); err != nil {
+			return fmt.Errorf("linkowanie %d->%d: %w", childOrder, pOrder, err)
+		}
+	}
+	if pruneOrphans {
+		_, err := tx.Exec(ctx, `DELETE FROM osm_admin_units WHERE level_order = $1 AND parent_id IS NULL;`, childOrder)
+		return err
+	}
+	return nil
+}
+
+func attributeEdgesAndBuildStreetsTx(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `TRUNCATE TABLE osm_road_edge_admin, osm_streets RESTART IDENTITY CASCADE;`); err != nil {
+		return err
+	}
+	var hasPolys bool
+	_ = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM osm_admin_units WHERE geom IS NOT NULL)`).Scan(&hasPolys)
+	if !hasPolys {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO osm_road_edge_admin (edge_id, world_id, continent_id, country_id)
+			SELECT r.edge_id, (SELECT unit_id FROM osm_admin_units WHERE level = 'world' ORDER BY unit_id LIMIT 1),
+				(SELECT unit_id FROM osm_admin_units WHERE level = 'continent' ORDER BY unit_id LIMIT 1),
+				(SELECT unit_id FROM osm_admin_units WHERE level = 'country' ORDER BY unit_id LIMIT 1)
+			FROM osm_road_edges r ON CONFLICT (edge_id) DO NOTHING;`); err != nil {
+			return err
+		}
+	} else if _, err := tx.Exec(ctx, `
+		WITH sg AS (SELECT EXISTS (SELECT 1 FROM osm_admin_units WHERE level = 'voivodeship' AND geom IS NOT NULL) AS has_voiv,
+			EXISTS (SELECT 1 FROM osm_admin_units WHERE level IN ('county','commune','locality','country') AND geom IS NOT NULL) AS has_any_poly),
+		ep AS (SELECT r.edge_id, ST_PointOnSurface(r.geom) AS pt FROM osm_road_edges r),
+		fe AS (
+			SELECT ep.edge_id, ep.pt FROM ep CROSS JOIN sg
+			WHERE (sg.has_voiv AND EXISTS (SELECT 1 FROM osm_admin_units v WHERE v.level = 'voivodeship' AND v.geom IS NOT NULL AND v.geom && ep.pt AND ST_Covers(v.geom, ep.pt)))
+			   OR (NOT sg.has_voiv AND sg.has_any_poly AND EXISTS (SELECT 1 FROM osm_admin_units a WHERE a.level IN ('county','commune','locality','country') AND a.geom IS NOT NULL AND a.geom && ep.pt AND ST_Covers(a.geom, ep.pt)))
+			   OR (NOT sg.has_voiv AND NOT sg.has_any_poly)
+		),
+		deepest AS (
+			SELECT DISTINCT ON (fe.edge_id) fe.edge_id, u.unit_id, u.level, u.world_id, u.continent_id,
+				u.country_id, u.voivodeship_id, u.county_id, u.commune_id, u.locality_id
+			FROM fe JOIN osm_admin_units u ON u.level_order BETWEEN 3 AND 8 AND u.geom IS NOT NULL AND u.geom && fe.pt AND ST_Covers(u.geom, fe.pt)
+			ORDER BY fe.edge_id, u.level_order DESC, u.unit_id ASC
+		)
+		INSERT INTO osm_road_edge_admin (edge_id, world_id, continent_id, country_id, voivodeship_id, county_id, commune_id, locality_id, district_id)
+		SELECT d.edge_id, d.world_id, d.continent_id,
+			CASE WHEN d.level = 'country' THEN d.unit_id ELSE d.country_id END,
+			CASE WHEN d.level = 'voivodeship' THEN d.unit_id ELSE d.voivodeship_id END,
+			CASE WHEN d.level = 'county' THEN d.unit_id ELSE d.county_id END,
+			CASE WHEN d.level = 'commune' THEN d.unit_id ELSE d.commune_id END,
+			CASE WHEN d.level = 'locality' THEN d.unit_id ELSE d.locality_id END,
+			CASE WHEN d.level = 'district' THEN d.unit_id ELSE NULL END
+		FROM deepest d;`); err != nil {
+		return fmt.Errorf("przypisanie krawędzi dróg: %w", err)
+	}
+	if err := buildStreetsFromEdgesTx(ctx, tx); err != nil {
+		return err
+	}
+	return updateChildCountsAndMetricsTx(ctx, tx)
+}

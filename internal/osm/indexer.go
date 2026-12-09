@@ -106,7 +106,10 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 	info, err := os.Stat(pbfPath)
 	if err != nil {
 		log.Printf("[OSM INDEXER] Plik PBF (%s) niedostępny (%v) — sprawdzam dane w bazie.", pbfPath, err)
-		return ensureFallbackParcelsIfEmpty(ctx, pool)
+		if err := ensureFallbackParcelsIfEmpty(ctx, pool); err != nil {
+			return err
+		}
+		return EnsureFallbackHierarchyIfEmpty(ctx, pool)
 	}
 
 	fileName := filepath.Base(pbfPath)
@@ -124,7 +127,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 		if infraCount > 0 && poiCount > 0 && addrCount > 0 && edgeCount > 0 && fogCount > 0 {
 			log.Printf("[OSM INDEXER] Indeks PostGIS dla %s jest aktualny (infra=%d, poi=%d, adresy=%d, krawędzie=%d, działki=%d).",
 				fileName, infraCount, poiCount, addrCount, edgeCount, fogCount)
-			return nil
+			return EnsureBoundariesIndexed(ctx, pool, pbfPath)
 		}
 	}
 
@@ -545,6 +548,10 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 		return err
 	}
 
+	if err := EnsureBoundariesIndexed(ctx, pool, pbfPath); err != nil {
+		return fmt.Errorf("indeksowanie granic administracyjnych: %w", err)
+	}
+
 	log.Printf("[OSM INDEXER] Zakończono indeksowanie %s w %v: infra=%d, poi=%d, adresy=%d, krawędzie=%d, działki_mgły=%d",
 		fileName, time.Since(startTime).Round(time.Millisecond),
 		len(infraList), len(poiList), len(addrList), len(edgeList), len(parcelList))
@@ -749,7 +756,12 @@ func saveIndexedDataToDB(
 	edges []roadEdgeRecord,
 	parcels []fogParcelRecord,
 ) error {
-	_, _ = pool.Exec(ctx, `TRUNCATE TABLE osm_infrastructure, osm_pois, osm_addresses, osm_road_edges, fog_parcels RESTART IDENTITY;`)
+	if _, err := pool.Exec(ctx, `TRUNCATE TABLE osm_infrastructure, osm_pois, osm_addresses, osm_road_edges, fog_parcels, osm_road_edge_admin, osm_streets, osm_admin_units, profile_road_coverage RESTART IDENTITY CASCADE;`); err != nil {
+		return fmt.Errorf("błąd czyszczenia tabel OSM: %w", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE profile_discovery_sync SET is_dirty = TRUE, synced_epochs_cnt = 0;`); err != nil {
+		return fmt.Errorf("błąd resetowania profile_discovery_sync: %w", err)
+	}
 
 	// 1. Infrastruktura drogowa
 	const batchSize = 1500
@@ -766,7 +778,9 @@ func saveIndexedDataToDB(
 			`, r.osmID, r.osmType, r.category, r.subtype, r.name, r.maxspeed, r.tagsJSON, r.wkt)
 		}
 		br := pool.SendBatch(ctx, batch)
-		_ = br.Close()
+		if err := br.Close(); err != nil {
+			return fmt.Errorf("błąd zapisu osm_infrastructure: %w", err)
+		}
 	}
 
 	// Deduplikacja przestrzenna sygnalizacji świetlnej (1 ikona na całe skrzyżowanie w promieniu 65m),
@@ -910,7 +924,9 @@ func saveIndexedDataToDB(
 			`, r.osmWayID, r.sourceNode, r.targetNode, r.oneway, r.highway, r.name, r.lengthM, r.speedKMH, r.durationS, r.isRoundabout, r.speedBumps, r.crossings, r.trafficSignals, r.isIntersection, r.wkt)
 		}
 		br := pool.SendBatch(ctx, batch)
-		_ = br.Close()
+		if err := br.Close(); err != nil {
+			return fmt.Errorf("błąd zapisu osm_road_edges: %w", err)
+		}
 	}
 
 	// 5. Działki mgły wojny (fog_parcels) generowane z kwartałów otoczonych ulicami
@@ -919,11 +935,13 @@ func saveIndexedDataToDB(
 		log.Printf("[OSM INDEXER WARNING] Błąd procedury rebuild_fog_parcels: %v", err)
 	}
 
-	_, _ = pool.Exec(ctx, `
+	if _, err := pool.Exec(ctx, `
 		INSERT INTO osm_import_meta (file_name, file_size, imported_at)
 		VALUES ($1, $2, CURRENT_TIMESTAMP)
 		ON CONFLICT (file_name) DO UPDATE SET file_size = EXCLUDED.file_size, imported_at = CURRENT_TIMESTAMP
-	`, fileName, fileSize)
+	`, fileName, fileSize); err != nil {
+		return fmt.Errorf("błąd zapisu osm_import_meta: %w", err)
+	}
 
 	return nil
 }
