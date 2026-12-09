@@ -2,7 +2,7 @@
   'use strict';
 
   const POLL_INTERVAL_MS = 2500;
-  const MAX_POLL_ATTEMPTS = 24;
+  const MAX_POLL_ATTEMPTS = 240;
 
   const state = {
     isOpen: false, level: 'world', parentId: null, query: '', isGlobalSearch: false,
@@ -86,6 +86,9 @@
     if (!getToken()) { window.DiscoveryUI.renderAuthRequired(els); return; }
     if (els.toolbar) els.toolbar.style.display = 'flex';
     if (els.navRow) els.navRow.style.display = 'flex';
+    if (els.resultsList && !els.resultsList.children.length) {
+      els.resultsList.innerHTML = '<div class="discovery-empty-box">Ładowanie statystyk odkrycia...</div>';
+    }
     if (listAbort) listAbort.abort();
     listAbort = new AbortController();
     window.DiscoveryUI.renderErrorBanner(els.errorBanner, '');
@@ -130,7 +133,12 @@
     if (!getToken()) { window.DiscoveryUI.renderAuthRequired(els); return; }
     if (els.toolbar) els.toolbar.style.display = 'flex';
     if (els.navRow) els.navRow.style.display = 'flex';
-    await Promise.all([loadOverview(false), loadResults()]);
+    if (els.resultsList) {
+      els.resultsList.innerHTML = '<div class="discovery-empty-box">Ładowanie statystyk odkrycia...</div>';
+    }
+    await loadOverview(false);
+    if (!state.isOpen || pollTimer) return;
+    await loadResults();
   }
 
   function openModal() {
@@ -199,7 +207,46 @@
     loadResults();
   }
 
-  function zoomMapToItem(bboxStr, centroidStr) {
+  let savedLayerVisibilities = null;
+
+  function exitDiscoveryMapMode() {
+    const map = window.mapInstance || window.map;
+    const pill = document.getElementById('discovery-map-exit-pill');
+    if (pill) pill.remove();
+    if (!map) return;
+    ['discovery-map-streets-covered', 'discovery-map-streets-uncovered'].forEach((id) => {
+      if (map.getLayer(id)) map.removeLayer(id);
+    });
+    if (map.getSource('discovery-map-streets')) map.removeSource('discovery-map-streets');
+    if (savedLayerVisibilities) {
+      savedLayerVisibilities.forEach((vis, id) => {
+        if (map.getLayer(id)) {
+          try { map.setLayoutProperty(id, 'visibility', vis); } catch (_) {}
+        }
+      });
+      savedLayerVisibilities = null;
+    }
+  }
+
+  function showDiscoveryExitPill(label) {
+    let pill = document.getElementById('discovery-map-exit-pill');
+    if (pill) pill.remove();
+    pill = document.createElement('button');
+    pill.id = 'discovery-map-exit-pill';
+    pill.type = 'button';
+    pill.textContent = `✕ Wyjdź z podglądu odkrycia${label ? `: ${label}` : ''}`;
+    Object.assign(pill.style, {
+      position: 'fixed', bottom: '28px', left: '50%', transform: 'translateX(-50%)',
+      zIndex: '9999', padding: '8px 16px', borderRadius: '999px',
+      background: '#0f172a', color: '#38bdf8', border: '1px solid #38bdf8',
+      fontSize: '12.5px', fontWeight: '700', cursor: 'pointer',
+      boxShadow: '0 8px 24px rgba(0,0,0,0.65)'
+    });
+    pill.addEventListener('click', exitDiscoveryMapMode);
+    document.body.appendChild(pill);
+  }
+
+  async function zoomMapToItem(bboxStr, centroidStr, unitId, streetId, label) {
     const map = window.mapInstance || window.map;
     if (!map) return;
     let bbox = null;
@@ -212,6 +259,47 @@
     } else if (window.DiscoveryUI.isValidCentroid(centroid)) {
       map.flyTo({ center: [centroid.lon, centroid.lat], zoom: 16, duration: 900 });
     }
+
+    if (!unitId && !streetId) return;
+
+    exitDiscoveryMapMode();
+    savedLayerVisibilities = new Map();
+    const style = map.getStyle();
+    const baseSources = new Set(['openmaptiles', 'osm', 'carto', 'basemap', 'raster-tiles']);
+    (style && style.layers ? style.layers : []).forEach((l) => {
+      if (!l || l.type === 'background' || baseSources.has(l.source)) return;
+      // Podkłady (ortofotomapa/satelita) zostają bez zmian
+      if (String(l.id).startsWith('Podkłady/')) return;
+      if (l.id.startsWith('discovery-map-streets')) return;
+      const vis = map.getLayoutProperty(l.id, 'visibility') || 'visible';
+      savedLayerVisibilities.set(l.id, vis);
+      try { map.setLayoutProperty(l.id, 'visibility', 'none'); } catch (_) {}
+    });
+
+    showDiscoveryExitPill(label);
+
+    try {
+      const params = new URLSearchParams({ profile_id: state.profileId || 'all' });
+      if (streetId) params.set('street_id', String(streetId));
+      else if (unitId) params.set('unit_id', String(unitId));
+      const geojson = await apiFetch(`/api/discovery/map-streets?${params.toString()}`, { method: 'GET' });
+      if (!document.getElementById('discovery-map-exit-pill')) return;
+      map.addSource('discovery-map-streets', { type: 'geojson', data: geojson });
+      map.addLayer({
+        id: 'discovery-map-streets-uncovered',
+        type: 'line',
+        source: 'discovery-map-streets',
+        filter: ['==', ['get', 'covered'], false],
+        paint: { 'line-color': '#64748b', 'line-width': 3, 'line-opacity': 0.85 }
+      });
+      map.addLayer({
+        id: 'discovery-map-streets-covered',
+        type: 'line',
+        source: 'discovery-map-streets',
+        filter: ['==', ['get', 'covered'], true],
+        paint: { 'line-color': '#38bdf8', 'line-width': 4, 'line-opacity': 0.95 }
+      });
+    } catch (_) {}
   }
 
   function resetUnauthState(els) {
@@ -246,8 +334,21 @@
       if (els.searchInput) els.searchInput.value = '';
       if (els.chkGlobalSearch) els.chkGlobalSearch.checked = false;
       loadResults();
+    } else if (actionBtn.dataset.action === 'streets') {
+      state.level = 'street';
+      state.parentId = Number(actionBtn.dataset.unitId);
+      state.offset = 0; state.isGlobalSearch = false; state.query = '';
+      if (els.searchInput) els.searchInput.value = '';
+      if (els.chkGlobalSearch) els.chkGlobalSearch.checked = false;
+      loadResults();
     } else if (actionBtn.dataset.action === 'map') {
-      zoomMapToItem(actionBtn.dataset.bbox || '', actionBtn.dataset.centroid || '');
+      zoomMapToItem(
+        actionBtn.dataset.bbox || '',
+        actionBtn.dataset.centroid || '',
+        actionBtn.dataset.unitId || '',
+        actionBtn.dataset.streetId || '',
+        actionBtn.dataset.name || ''
+      );
     }
   }
 
@@ -344,6 +445,7 @@
       }
     });
     window.addEventListener('nnaper_epochs_deleted', () => { if (state.isOpen && getToken()) refreshAll(); });
+    window.addEventListener('nnaper_tracks_updated', () => { if (state.isOpen && getToken()) refreshAll(); });
   }
 
   window.openDiscoveryStatsModal = openModal;

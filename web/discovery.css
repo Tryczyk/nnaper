@@ -28,10 +28,10 @@
   width: 100%;
   margin-top: 8px;
   padding: 6px 10px;
-  background: rgba(16, 185, 129, 0.14);
-  border: 1px solid rgba(16, 185, 129, 0.38);
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
   border-radius: 6px;
-  color: #34d399;
+  color: #38bdf8;
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
@@ -40,9 +40,9 @@
 }
 
 .discovery-account-open-btn:hover {
-  background: rgba(16, 185, 129, 0.24);
-  border-color: #10b981;
-  color: #ecfdf5;
+  background: rgba(56, 189, 248, 0.24);
+  border-color: #38bdf8;
+  color: #e0f2fe;
 }
 
 .discovery-modal-dialog {
@@ -209,6 +209,7 @@
   gap: 6px;
   overflow-x: auto;
   padding-bottom: 4px;
+  flex-shrink: 0;
 }
 
 .discovery-level-step {
@@ -262,6 +263,7 @@
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .discovery-breadcrumbs {
@@ -515,4 +517,74 @@
   .discovery-item-row {
     grid-template-columns: 1fr;
   }
+}
+
+.discovery-road-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+}
+
+.discovery-road-badge-a,
+.discovery-road-badge-s,
+.discovery-road-badge-dk {
+  background: #dc2626;
+  color: #ffffff;
+  border: 1px solid #f87171;
+}
+
+.discovery-road-badge-dw {
+  background: #facc15;
+  color: #0f172a;
+  border: 1px solid #fde047;
+}
+
+.discovery-road-badge-e {
+  background: #16a34a;
+  color: #ffffff;
+  border: 1px solid #4ade80;
+}
+
+.discovery-road-badge-other {
+  background: #e2e8f0;
+  color: #0f172a;
+  border: 1px solid #94a3b8;
+}
+
+.discovery-unit-crest {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  flex-shrink: 0;
+  border-radius: 2px;
+}
+
+.discovery-wiki-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #cbd5e1;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: Georgia, serif;
+  text-decoration: none;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.discovery-wiki-btn:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: #38bdf8;
+  color: #f8fafc;
 }
