@@ -467,3 +467,52 @@ func TestHandleWeatherAndTransit(t *testing.T) {
 		t.Fatalf("unexpected transit features: %+v", tFC)
 	}
 }
+
+func TestHandleRouteBriefingWeatherAndValidation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/synop":
+			_, _ = w.Write([]byte(`[
+				{"id_stacji":"12155","stacja":"Gdańsk","data_pomiaru":"2026-12-09","godzina_pomiaru":"21","temperatura":"2.0","predkosc_wiatru":"4","kierunek_wiatru":"250","wilgotnosc_wzgledna":"80","suma_opadu":"0.0","cisnienie":"1014.0"},
+				{"id_stacji":"12375","stacja":"Warszawa","data_pomiaru":"2026-12-09","godzina_pomiaru":"21","temperatura":"-1.5","predkosc_wiatru":"6","kierunek_wiatru":"280","wilgotnosc_wzgledna":"90","suma_opadu":"1.8","cisnienie":"1010.0"}
+			]`))
+		case "/warningsmeteo":
+			_, _ = w.Write([]byte(`[
+				{"id":"W2","nazwa_zdarzenia":"Oblodzenie","stopien":"1","prawdopodobienstwo":"80","obowiazuje_od":"2026-12-09 20:00:00","obowiazuje_do":"2026-12-10 08:00:00","tresc":"Zamarzanie mokrej nawierzchni","teryt":["1465"]}
+			]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	svc := NewService(nil, Options{})
+	svc.imgwSynopURL = srv.URL + "/synop"
+	svc.imgwWarningsURL = srv.URL + "/warningsmeteo"
+
+	// Invalid payload (< 2 coords) -> 400
+	badRec := httptest.NewRecorder()
+	badReq := httptest.NewRequest(http.MethodPost, "/api/route/briefing", bytes.NewBufferString(`{"coordinates":[[18.6,54.3]]}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	svc.HandleRouteBriefing(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for 1 coord, got %d", badRec.Code)
+	}
+
+	// Valid Gdansk -> Warsaw route -> 200 with start/end weather + active Oblodzenie warning
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/route/briefing", bytes.NewBufferString(`{"coordinates":[[18.6466,54.3520],[19.8,53.2],[21.0122,52.2297]]}`))
+	req.Header.Set("Content-Type", "application/json")
+	svc.HandleRouteBriefing(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp RouteBriefingResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode briefing: %v", err)
+	}
+	if resp.TotalKm < 250 || len(resp.WeatherPoints) < 2 || len(resp.Warnings) != 1 || resp.Warnings[0].Event != "Oblodzenie" {
+		t.Fatalf("unexpected route briefing response: %+v", resp)
+	}
+}

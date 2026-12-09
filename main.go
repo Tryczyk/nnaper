@@ -189,6 +189,7 @@ func main() {
 		api.Get("/heatmap/tiles/{z}/{x}/{y}.pbf", featuresService.HandleGetHeatmapVectorTile)
 		api.Get("/heatmap/grid", featuresService.HandleGetHeatmapGrid)
 		api.With(routeLimiter.Middleware).Post("/route/plan", routingService.HandlePlanRoute)
+		api.With(routeLimiter.Middleware).Post("/route/briefing", liveService.HandleRouteBriefing)
 
 		// Trasy chronione — wymagające aktywnej sesji (HttpOnly cookie + CSRF lub Authorization: Bearer)
 		api.Group(func(protected chi.Router) {

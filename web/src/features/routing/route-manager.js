@@ -1097,7 +1097,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
           `Ronda: ${obs.roundabouts || 0}`,
           `Nowe drogi: ${obs.new_roads_percent !== undefined ? obs.new_roads_percent : 100}%`
         ].join(' | ');
-        renderRouteStatsWithFuel(planData.distance_m, planData.duration_s, extraStats);
+        renderRouteStatsWithFuel(planData.distance_m, planData.duration_s, extraStats, planData.coordinates, calculationId);
         lastCalculatedPlannedRoute = {
           points: inlineRouteState.points.filter((p) => p?.place).map((p) => ({ ...p.place, name: inlineRoutePlaceLabel(p.place) })),
           segmentRoutes,
@@ -1125,7 +1125,8 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       const segmentRoutes = renderCalculatedLegs(osrmLegs, false, routePoints);
       const distance = segmentRoutes.reduce((sum, s) => sum + Number(s.distance || 0), 0);
       const duration = segmentRoutes.reduce((sum, s) => sum + Number(s.duration || 0), 0);
-      renderRouteStatsWithFuel(distance, duration, '');
+      const allCoords = segmentRoutes.flatMap((s) => (Array.isArray(s.geometry?.coordinates) ? s.geometry.coordinates : []));
+      renderRouteStatsWithFuel(distance, duration, '', allCoords, calculationId);
       lastCalculatedPlannedRoute = {
         points: routePoints.map((p) => ({ ...p.place, name: inlineRoutePlaceLabel(p.place) })),
         segmentRoutes,
@@ -1141,7 +1142,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     }
   }
 
-  function renderRouteStatsWithFuel(distanceMeters, durationSeconds, extraStats = '') {
+  function renderRouteStatsWithFuel(distanceMeters, durationSeconds, extraStats = '', routeCoords = [], calculationId = 0) {
     if (!routePlannerStats) return;
     const distKm = Math.max(0, Number(distanceMeters) || 0) / 1000;
     const durMin = Math.round((Number(durationSeconds) || 0) / 60);
@@ -1160,6 +1161,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
         </div>
         <div class="route-fuel-result" id="route-fuel-result">Szac. paliwo: <strong>${est.liters.toFixed(1)} L</strong> (~<strong>${est.cost.toFixed(0)} zł</strong>)</div>
       </div>
+      <div id="route-briefing-box" class="route-briefing-box" style="display: none;"></div>
     `;
 
     const burnInput = routePlannerStats.querySelector('#route-fuel-burn');
@@ -1176,6 +1178,96 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     };
     burnInput?.addEventListener('input', recalc);
     priceInput?.addEventListener('input', recalc);
+
+    if (Array.isArray(routeCoords) && routeCoords.length >= 2) {
+      fetchAndRenderRouteBriefing(routeCoords, calculationId);
+    }
+  }
+
+  async function fetchAndRenderRouteBriefing(routeCoords, calculationId) {
+    const box = routePlannerStats?.querySelector('#route-briefing-box');
+    if (!box) return;
+    box.style.display = 'flex';
+    box.innerHTML = '<div class="route-briefing-loading">Analiza fotoradarów, OPP i pogody IMGW na trasie...</div>';
+
+    try {
+      const data = await apiJson('/api/route/briefing', {
+        method: 'POST',
+        json: { coordinates: routeCoords },
+        skipAuthEvent: true
+      });
+      if (calculationId && calculationId !== inlineRouteCalculationId) return;
+      const targetBox = routePlannerStats?.querySelector('#route-briefing-box');
+      if (!targetBox) return;
+
+      targetBox.replaceChildren();
+      const title = document.createElement('div');
+      title.className = 'route-briefing-title';
+      title.textContent = 'Raport trasy (CANARD + IMGW)';
+      targetBox.appendChild(title);
+
+      const badges = document.createElement('div');
+      badges.className = 'route-briefing-badges';
+      const addBadge = (text, cls) => {
+        const span = document.createElement('span');
+        span.className = `route-briefing-badge ${cls}`;
+        span.textContent = text;
+        badges.appendChild(span);
+      };
+      addBadge(`Fotoradary: ${data.speed_cameras_count || 0}`, data.speed_cameras_count > 0 ? 'warn' : 'ok');
+      addBadge(`OPP: ${data.opp_count || 0}`, data.opp_count > 0 ? 'opp' : 'ok');
+      addBadge(`RedLight: ${data.red_light_count || 0}`, data.red_light_count > 0 ? 'danger' : 'ok');
+      targetBox.appendChild(badges);
+
+      if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+        data.warnings.forEach((w) => {
+          const warnEl = document.createElement('div');
+          warnEl.className = 'route-briefing-warning';
+          warnEl.textContent = `⚠ IMGW st. ${w.level}: ${w.event} (${w.station})${w.text ? ` — ${w.text}` : ''}`;
+          targetBox.appendChild(warnEl);
+        });
+      }
+
+      if (Array.isArray(data.weather_points) && data.weather_points.length > 0) {
+        const weatherList = document.createElement('div');
+        weatherList.className = 'route-briefing-weather';
+        data.weather_points.forEach((wp) => {
+          const row = document.createElement('div');
+          row.className = 'route-briefing-weather-row';
+          const tempStr = wp.has_temp ? `${Number(wp.temp_c).toFixed(1)}°C` : '--';
+          const rainStr = Number(wp.precip_mm) > 0 ? ` · opad ${wp.precip_mm} mm` : '';
+          row.textContent = `${wp.label} (${wp.station}): ${tempStr} · wiatr ${Math.round(wp.wind_kmh || 0)} km/h${rainStr}`;
+          weatherList.appendChild(row);
+        });
+        targetBox.appendChild(weatherList);
+      }
+
+      if (Array.isArray(data.cameras) && data.cameras.length > 0) {
+        const camList = document.createElement('div');
+        camList.className = 'route-briefing-cam-list';
+        data.cameras.forEach((cam) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'route-briefing-cam-item';
+          const parts = [`${Number(cam.km_from_start || 0).toFixed(1)} km`, cam.label];
+          if (cam.road_ref) parts.push(cam.road_ref);
+          if (cam.maxspeed) parts.push(`${cam.maxspeed} km/h`);
+          if (cam.locality) parts.push(cam.locality);
+          btn.textContent = parts.join(' · ');
+          btn.title = `${cam.name || cam.label} (${cam.source}) — kliknij, aby przybliżyć`;
+          btn.addEventListener('click', () => {
+            if (Number.isFinite(Number(cam.lon)) && Number.isFinite(Number(cam.lat))) {
+              map.flyTo({ center: [Number(cam.lon), Number(cam.lat)], zoom: 15, duration: 750 });
+            }
+          });
+          camList.appendChild(btn);
+        });
+        targetBox.appendChild(camList);
+      }
+    } catch {
+      const targetBox = routePlannerStats?.querySelector('#route-briefing-box');
+      if (targetBox) targetBox.style.display = 'none';
+    }
   }
 
   function openPanelCommon() {
