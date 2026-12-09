@@ -118,7 +118,7 @@ func main() {
 	authLimiter := httpx.NewRateLimiter(15, 10)
 	routeLimiter := httpx.NewRateLimiter(30, 10)
 	geocodeLimiter := httpx.NewRateLimiter(90, 30)
-	liveLimiter := httpx.NewRateLimiter(60, 25)
+	liveLimiter := httpx.NewRateLimiter(180, 60)
 	liveTileLimiter := httpx.NewRateLimiter(480, 120)
 	refreshLimiter := httpx.NewRateLimiter(6, 3)
 

@@ -398,7 +398,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     clearTimeout(moveEndDebounce);
     moveEndDebounce = setTimeout(() => {
       activeViewportFeeds.forEach((k) => refreshFeed(k, { silent: true }));
-    }, 450);
+    }, 650);
   });
 
   map.on('sourcedata', (e) => {
