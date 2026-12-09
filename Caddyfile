@@ -1,14 +1,23 @@
 :8080 {
     root * /usr/share/caddy
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "geolocation=(self), camera=(), microphone=()"
+        Content-Security-Policy "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com https://upload.wikimedia.org https://tilecache.rainviewer.com; font-src 'self' data: https://fonts.openmaptiles.org; connect-src 'self' https://server.arcgisonline.com https://tiles.openfreemap.org https://fonts.openmaptiles.org https://s3.amazonaws.com https://en.wikipedia.org https://pl.wikipedia.org https://commons.wikimedia.org https://www.wikidata.org https://tilecache.rainviewer.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    }
+
     redir / /web/ 301
     redir /index.html /web/ 301
     redir /map.html /web/ 301
-    redir /maps/map.html /web/index.html 301
+    redir /maps/map.html /web/ 301
     redir /maps /web/ 301
     redir /maps/ /web/ 301
     redir /maps/* /web/ 301
 
-    # Reverse proxy do backendu Go dla całego API (ujednolicony port 8080, brak problemów z CORS)
+    # Reverse proxy do backendu Go dla calego API (same-origin na porcie 8080)
     handle /api/* {
         reverse_proxy api:8000 {
             header_up Host {host}
@@ -18,25 +27,24 @@
         }
     }
 
-    # Blokada dostępu do wrażliwych plików, katalogów i źródeł
+    # Blokada dostepu do wrazliwych plikow, zrodel oraz surowych PBF/OSRM (udostepniamy wylacznie *.pmtiles)
     @blocked {
-        path /.* /.env* /*.sql /data/* /osm_data/sources/* /internal/* /Dockerfile* /go.*
+        path /.* /.env* /*.sql /data/* /internal/* /Dockerfile* /go.* /osm_data/*.pbf /osm_data/*.osm* /osm_data/*.osrm* /osm_data/sources/*
     }
     respond @blocked 403
 
-    # Dynamiczna konfiguracja środowiskowa serwowana w pamięci (bez modyfikowania plików na dysku)
+    # Dynamiczna konfiguracja srodowiskowa serwowana w pamieci
     @runtime_config path /web/runtime-config.local.js /runtime-config.local.js
     handle @runtime_config {
         header Content-Type "application/javascript; charset=utf-8"
         header Cache-Control "no-cache, must-revalidate"
-        header Access-Control-Allow-Origin *
         respond <<EOF
 window.NNAPER_CONFIG = Object.assign(window.NNAPER_CONFIG || {}, {
-  API_BASE_URL: '{$API_PUBLIC_URL:http://localhost:8080}',
-  TILES_BASE_URL: '{$TILES_PUBLIC_URL:http://localhost:8080}',
-  OSRM_URL: '{$OSRM_PUBLIC_URL:http://localhost:5000}',
-  PHOTON_URL: '{$PHOTON_URL:http://localhost:8080/api/geocode}',
-  PHOTON_BBOX: '{$PHOTON_BBOX:14.1,53.9,19.9,55.9}',
+  API_BASE_URL: '{$API_PUBLIC_URL:}',
+  TILES_BASE_URL: '{$TILES_PUBLIC_URL:}',
+  OSRM_URL: '{$OSRM_PUBLIC_URL:}',
+  PHOTON_URL: '{$PHOTON_URL:/api/geocode}',
+  PHOTON_BBOX: '{$PHOTON_BBOX:}',
   PHOTON_SEARCH_LIMIT: {$PHOTON_SEARCH_LIMIT:50},
   PMTILES_FILE: '{$PMTILES_FILE:pomorskie.pmtiles}'
 });
@@ -46,19 +54,15 @@ EOF 200
     handle {
         file_server
 
-        header {
-            Access-Control-Allow-Origin *
-            Access-Control-Expose-Headers "Content-Range, Accept-Ranges, Content-Length, ETag"
-        }
+        header Access-Control-Expose-Headers "Content-Range, Accept-Ranges, Content-Length, ETag"
 
-        @pmtiles path *.pmtiles
-        header @pmtiles {
-            Cache-Control "no-store, no-cache, must-revalidate"
-        }
+        @pmtiles path /osm_data/*.pmtiles
+        header @pmtiles Cache-Control "public, max-age=86400"
 
-        @nocache path *.js *.html *.css
-        header @nocache {
-            Cache-Control "no-cache, must-revalidate"
-        }
+        @hashed_assets path /web/assets/*
+        header @hashed_assets Cache-Control "public, max-age=31536000, immutable"
+
+        @html path *.html /web/
+        header @html Cache-Control "no-cache, must-revalidate"
     }
 }

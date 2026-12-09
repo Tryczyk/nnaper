@@ -30,20 +30,29 @@ services:
       - ./osm_data:/app/osm_data
       - ./data:/app/data
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     environment:
       - DB_URL=postgresql://${POSTGRES_USER:-nnaper}:${POSTGRES_PASSWORD:-nnaper}@db:5432/${POSTGRES_DB:-nnaper_db}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
+      - COOKIE_SECURE=${COOKIE_SECURE:-false}
+      - ADMIN_BOOTSTRAP_USERNAME=${ADMIN_BOOTSTRAP_USERNAME:-}
+      - SESSION_TTL_DAYS=${SESSION_TTL_DAYS:-30}
+      - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-100}
       - OSRM_URL=http://osrm:5000
       - OSM_PBF_PATH=/app/osm_data/${OSM_FILE_NAME:-pomorskie.osm.pbf}
       - OSM_AUTO_UPDATE_ENABLED=${OSM_AUTO_UPDATE_ENABLED:-true}
       - OSM_PREFERRED_HOUR=${OSM_PREFERRED_HOUR:-3}
       - OSM_RETRY_INTERVAL_MINUTES=${OSM_RETRY_INTERVAL_MINUTES:-15}
       - OSM_UPDATE_BASE_URL=${OSM_UPDATE_BASE_URL:-}
+      - CANARD_AUTO_SYNC=${CANARD_AUTO_SYNC:-true}
+      - WINDY_WEBCAMS_API_KEY=${WINDY_WEBCAMS_API_KEY:-}
+      - AISSTREAM_API_KEY=${AISSTREAM_API_KEY:-}
       - PORT=8000
     depends_on:
       db:
         condition: service_healthy
+      tiles-downloader:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   osrm:
@@ -53,7 +62,7 @@ services:
       - ./osm_data:/data
       - ./osrm/car.lua:/opt/car.lua:ro
     ports:
-      - "${OSRM_PORT:-5000}:5000"
+      - "127.0.0.1:${OSRM_PORT:-5000}:5000"
     environment:
       - OSM_FILE_NAME=${OSM_FILE_NAME:-pomorskie.osm.pbf}
     entrypoint: ["/bin/sh", "-c"]
@@ -73,7 +82,7 @@ services:
     restart: unless-stopped
 
   tiles-downloader:
-    image: alpine:latest
+    image: alpine:3.21
     container_name: nnaper_downloader
     volumes:
       - ./osm_data:/data
@@ -121,24 +130,27 @@ services:
        java -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/data/$${PMTILES_FILE} --download"
 
   tiles-server:
-    image: caddy:alpine
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: nnaper-web:caddy
     container_name: nnaper_tiles_server
     depends_on:
+      api:
+        condition: service_healthy
       tiles-generator:
         condition: service_completed_successfully
     ports:
       - "${TILES_PORT:-8080}:8080"
     volumes:
-      - ./web:/usr/share/caddy/web:ro
-      - ./assets:/usr/share/caddy/assets:ro
       - ./osm_data:/usr/share/caddy/osm_data:ro
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     environment:
-      - API_PUBLIC_URL=${API_PUBLIC_URL:-http://localhost:8080}
-      - TILES_PUBLIC_URL=${TILES_PUBLIC_URL:-http://localhost:8080}
-      - OSRM_PUBLIC_URL=${OSRM_PUBLIC_URL:-http://localhost:5000}
-      - PHOTON_URL=${PHOTON_URL:-http://localhost:8000/api/geocode}
-      - PHOTON_BBOX=${PHOTON_BBOX:-14.1,53.9,19.9,55.9}
+      - API_PUBLIC_URL=${API_PUBLIC_URL:-}
+      - TILES_PUBLIC_URL=${TILES_PUBLIC_URL:-}
+      - OSRM_PUBLIC_URL=${OSRM_PUBLIC_URL:-}
+      - PHOTON_URL=${PHOTON_URL:-/api/geocode}
+      - PHOTON_BBOX=${PHOTON_BBOX:-}
       - PHOTON_SEARCH_LIMIT=${PHOTON_SEARCH_LIMIT:-50}
       - PMTILES_FILE=${PMTILES_FILE:-pomorskie.pmtiles}
     restart: unless-stopped

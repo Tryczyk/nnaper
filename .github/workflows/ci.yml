@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go:
+    name: Go vet, tests (-race), build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - name: Go vet
+        run: go vet ./...
+      - name: Go test with race detector
+        run: go test -race -count=1 ./...
+      - name: Go build
+        run: CGO_ENABLED=0 go build -o /tmp/nnaper-server .
+
+  web:
+    name: Web lint, Vitest unit tests, Vite build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - name: Install dependencies
+        run: npm ci
+      - name: ESLint
+        run: npm run lint
+      - name: Unit tests (Vitest)
+        run: npm run test:unit
+      - name: Production bundle (Vite)
+        run: npm run build
+
+  docker:
+    name: Docker Compose config and image builds
+    runs-on: ubuntu-latest
+    needs: [go, web]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate docker-compose.yml
+        run: docker compose config -q
+      - name: Build Go API image
+        run: docker build -f Dockerfile -t nnaper-api:ci .
+      - name: Build Caddy + Vite Web image
+        run: docker build -f Dockerfile.web -t nnaper-web:ci .
