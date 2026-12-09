@@ -10,6 +10,7 @@ const path = require('path');
 const assert = require('assert');
 const http = require('http');
 const { execFileSync } = require('child_process');
+const { runDiscoveryStaticTests, runDiscoveryLiveTests } = require('./discovery_tests');
 
 const rootDir = path.resolve(__dirname, '..');
 const API_BASE = process.env.NNAPER_TEST_API || 'http://localhost:8000';
@@ -324,6 +325,8 @@ function computeEdgeCostJS(e, avoidPoints, avoidMode, prefs) {
     countAssert(cssContent.includes('.route-avoid-checkbox') && cssContent.includes('border-radius: 50%'), 'Checkboxy unikania powinny być okrągłe (border-radius: 50%)');
   });
 
+  await runDiscoveryStaticTests({ rootDir, runSuite, countAssert });
+
   // ---------------------------------------------------------------------------
   // CZĘŚĆ 2: TESTY INTEGRACYJNE WSZYSTKICH ENDPOINTÓW API NA ŻYWO
   // ---------------------------------------------------------------------------
@@ -637,6 +640,8 @@ function computeEdgeCostJS(e, avoidPoints, avoidMode, prefs) {
     const signalCount = parseInt(out, 10);
     countAssert(signalCount > 100 && signalCount < 1500, `Sygnalizacja świetlna powinna być zdeduplikowana (~916 skrzyżowań zamiast 5072), otrzymano: ${signalCount}`);
   });
+
+  await runDiscoveryLiveTests({ API_BASE, httpRequest, runSuite, countAssert });
 
   // ---------------------------------------------------------------------------
   // CZĘŚĆ 3: 10 000+ PRZYPADKÓW BRZEGOWYCH (FUZZING & PROPERTY-BASED TESTING)
