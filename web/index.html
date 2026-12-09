@@ -54,6 +54,36 @@
           </button>
         </div>
       </div>
+      <div class="left-panel-group" id="group-live-layers">
+        <div class="left-panel-group-title">Na żywo (Otwarte API)</div>
+        <div class="left-toggles-grid">
+          <button id="btn-live-aircraft" class="menu-toggle-btn" type="button" aria-pressed="false"
+            title="Samoloty na żywo (ADS-B: adsb.lol / adsb.fi / OpenSky)">
+            <span class="menu-toggle-label">Samoloty</span>
+            <span class="toggle-switch"></span>
+          </button>
+          <button id="btn-live-ships" class="menu-toggle-btn" type="button" aria-pressed="false"
+            title="Statki na żywo (AIS: Digitraffic Marine — Bałtyk i porty)">
+            <span class="menu-toggle-label">Statki</span>
+            <span class="toggle-switch"></span>
+          </button>
+          <button id="btn-live-cameras" class="menu-toggle-btn" type="button" aria-pressed="false"
+            title="Kamery drogowe na żywo (TRISTAR / EismoInfo / Digitraffic / OSM)">
+            <span class="menu-toggle-label">Kamery</span>
+            <span class="toggle-switch"></span>
+          </button>
+          <button id="btn-live-incidents" class="menu-toggle-btn" type="button" aria-pressed="false"
+            title="Utrudnienia, roboty drogowe i komunikaty na żywo">
+            <span class="menu-toggle-label">Utrudnienia</span>
+            <span class="toggle-switch"></span>
+          </button>
+          <button id="btn-live-radar" class="menu-toggle-btn" type="button" aria-pressed="false"
+            title="Radar opadów pogodowych na żywo (RainViewer)">
+            <span class="menu-toggle-label">Radar opadów</span>
+            <span class="toggle-switch"></span>
+          </button>
+        </div>
+      </div>
       <div id="tree-container"></div>
       <div id="location-details-panel" class="location-details-panel"></div>
 
@@ -1291,6 +1321,8 @@
       </div>
     </div>
   </div>
+
+  <div id="live-status-pill" class="live-status-pill" style="display: none;" aria-live="polite"></div>
 
   <div id="map"></div>
 

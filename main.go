@@ -26,6 +26,7 @@ import (
 	"nnaper/internal/features"
 	"nnaper/internal/httpx"
 	"nnaper/internal/jobs"
+	"nnaper/internal/live"
 	"nnaper/internal/osm"
 	"nnaper/internal/routing"
 	"nnaper/internal/tiles"
@@ -74,6 +75,9 @@ func main() {
 	osmUpdater := osm.NewUpdater(database.Pool, cfg, routingService.InvalidateGraphCache)
 	discoveryService := discovery.NewService(database.Pool, cfg.OSMPBFPath)
 	canardService := canard.NewService(database.Pool, cfg.CanardSyncBbox, nil)
+	liveService := live.NewService(database.Pool, live.Options{
+		WindyWebcamsAPIKey: cfg.WindyWebcamsAPIKey,
+	})
 
 	var bgWG sync.WaitGroup
 
@@ -114,6 +118,7 @@ func main() {
 	authLimiter := httpx.NewRateLimiter(15, 10)
 	routeLimiter := httpx.NewRateLimiter(30, 10)
 	geocodeLimiter := httpx.NewRateLimiter(90, 30)
+	liveLimiter := httpx.NewRateLimiter(60, 25)
 	refreshLimiter := httpx.NewRateLimiter(6, 3)
 
 	// Konfiguracja routera Chi
@@ -158,6 +163,14 @@ func main() {
 		// Status aktualizacji OSM oraz rejestru CANARD (fotoradary, OPP, RedLight)
 		api.Get("/osm/update/status", osmUpdater.HandleGetStatus)
 		api.Get("/canard/status", canardService.HandleStatus)
+
+		// Warstwy na żywo (darmowe otwarte API: ADS-B samoloty, AIS statki, kamery drogowe, utrudnienia, radar opadów)
+		api.With(liveLimiter.Middleware).Get("/live/aircraft", liveService.HandleAircraft)
+		api.With(liveLimiter.Middleware).Get("/live/ships", liveService.HandleShips)
+		api.With(liveLimiter.Middleware).Get("/live/cameras", liveService.HandleCameras)
+		api.With(liveLimiter.Middleware).Get("/live/camera-image", liveService.HandleCameraImage)
+		api.With(liveLimiter.Middleware).Get("/live/incidents", liveService.HandleIncidents)
+		api.With(liveLimiter.Middleware).Get("/live/radar", liveService.HandleRadar)
 
 		// Lokalny serwis geokodowania i wyszukiwania adresów (100% offline, kompatybilny z Photon)
 		api.With(geocodeLimiter.Middleware).Get("/geocode/api", osmService.HandleGeocodeSearch)

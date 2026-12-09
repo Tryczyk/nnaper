@@ -1,12 +1,13 @@
 import maplibregl from 'maplibre-gl';
 import { apiJson, apiUrl } from '../../core/api.js';
 import { getOsrmUrl, getPhotonBbox, getPhotonSearchLimit, getPhotonUrl } from '../../core/config.js';
-import { copyTextToClipboard, showToast } from '../../core/dom.js';
+import { copyTextToClipboard, escapeHtml, showToast } from '../../core/dom.js';
 import { bindVerticalItemDrag } from '../../core/drag-drop.js';
 import { events, EVENTS } from '../../core/events.js';
 import { createBoundedMap, escapeXml } from '../../core/geo.js';
 import { readJSON, removeKey, writeJSON } from '../../core/storage.js';
 import { getActiveProfileId, getCurrentUser } from '../auth/session.js';
+import { computeTripFuelEstimate } from '../live/live-helpers.js';
 import { buildGoogleMapsRouteUrl, parseGoogleMapsRouteUrl } from './google-maps-url.js';
 
 const ROUTE_SEGMENT_COLORS = [
@@ -1096,12 +1097,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
           `Ronda: ${obs.roundabouts || 0}`,
           `Nowe drogi: ${obs.new_roads_percent !== undefined ? obs.new_roads_percent : 100}%`
         ].join(' | ');
-        if (routePlannerStats) {
-          routePlannerStats.innerHTML = `
-            <div><strong>Dystans: ${(planData.distance_m / 1000).toFixed(1)} km | Czas: ${Math.round(planData.duration_s / 60)} min</strong></div>
-            <div class="route-stats-extra">${extraStats}</div>
-          `;
-        }
+        renderRouteStatsWithFuel(planData.distance_m, planData.duration_s, extraStats);
         lastCalculatedPlannedRoute = {
           points: inlineRouteState.points.filter((p) => p?.place).map((p) => ({ ...p.place, name: inlineRoutePlaceLabel(p.place) })),
           segmentRoutes,
@@ -1129,7 +1125,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       const segmentRoutes = renderCalculatedLegs(osrmLegs, false, routePoints);
       const distance = segmentRoutes.reduce((sum, s) => sum + Number(s.distance || 0), 0);
       const duration = segmentRoutes.reduce((sum, s) => sum + Number(s.duration || 0), 0);
-      if (routePlannerStats) routePlannerStats.textContent = `Dystans: ${(distance / 1000).toFixed(1)} km | Czas: ${Math.round(duration / 60)} min`;
+      renderRouteStatsWithFuel(distance, duration, '');
       lastCalculatedPlannedRoute = {
         points: routePoints.map((p) => ({ ...p.place, name: inlineRoutePlaceLabel(p.place) })),
         segmentRoutes,
@@ -1143,6 +1139,43 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       if (routePlannerStats) routePlannerStats.textContent = 'Nie udało się wyznaczyć trasy.';
       console.error('Błąd wyznaczania trasy OSRM:', err);
     }
+  }
+
+  function renderRouteStatsWithFuel(distanceMeters, durationSeconds, extraStats = '') {
+    if (!routePlannerStats) return;
+    const distKm = Math.max(0, Number(distanceMeters) || 0) / 1000;
+    const durMin = Math.round((Number(durationSeconds) || 0) / 60);
+    const savedFuel = readJSON('nnaper_fuel_calc', null) || { burn: 7.0, price: 6.4 };
+    const burn = Number.isFinite(Number(savedFuel.burn)) ? Number(savedFuel.burn) : 7.0;
+    const price = Number.isFinite(Number(savedFuel.price)) ? Number(savedFuel.price) : 6.4;
+
+    const est = computeTripFuelEstimate(distKm, burn, price);
+    routePlannerStats.innerHTML = `
+      <div><strong>Dystans: ${distKm.toFixed(1)} km | Czas: ${durMin} min</strong></div>
+      ${extraStats ? `<div class="route-stats-extra">${escapeHtml(extraStats)}</div>` : ''}
+      <div class="route-fuel-calc">
+        <div class="route-fuel-inputs">
+          <label>Spalanie <input type="number" id="route-fuel-burn" min="0" max="40" step="0.1" value="${burn}" /> L/100</label>
+          <label>Cena <input type="number" id="route-fuel-price" min="0" max="25" step="0.05" value="${price}" /> zł/L</label>
+        </div>
+        <div class="route-fuel-result" id="route-fuel-result">Szac. paliwo: <strong>${est.liters.toFixed(1)} L</strong> (~<strong>${est.cost.toFixed(0)} zł</strong>)</div>
+      </div>
+    `;
+
+    const burnInput = routePlannerStats.querySelector('#route-fuel-burn');
+    const priceInput = routePlannerStats.querySelector('#route-fuel-price');
+    const resEl = routePlannerStats.querySelector('#route-fuel-result');
+    const recalc = () => {
+      const b = parseFloat(burnInput?.value) || 0;
+      const p = parseFloat(priceInput?.value) || 0;
+      writeJSON('nnaper_fuel_calc', { burn: b, price: p });
+      const next = computeTripFuelEstimate(distKm, b, p);
+      if (resEl) {
+        resEl.innerHTML = `Szac. paliwo: <strong>${next.liters.toFixed(1)} L</strong> (~<strong>${next.cost.toFixed(0)} zł</strong>)`;
+      }
+    };
+    burnInput?.addEventListener('input', recalc);
+    priceInput?.addEventListener('input', recalc);
   }
 
   function openPanelCommon() {

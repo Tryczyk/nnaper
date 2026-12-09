@@ -7,6 +7,7 @@ import { isAuthenticated, verifySession } from './features/auth/session.js';
 import { initSettingsModal } from './features/auth/settings-modal.js';
 import { initDiscoveryManager } from './features/discovery/discovery-manager.js';
 import { initExportManager } from './features/export/export-manager.js';
+import { initLiveManager } from './features/live/live-manager.js';
 import { initParserManager } from './features/parser/parser-manager.js';
 import { initPlaybackManager } from './features/playback/playback-manager.js';
 import { initRouteManager } from './features/routing/route-manager.js';
@@ -83,6 +84,7 @@ function bootstrap() {
   });
 
   initDiscoveryManager(map);
+  initLiveManager(map, { isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()) });
 
   const initMapTree = () => {
     layerTree.autoBuildTree();
