@@ -53,8 +53,10 @@ func EnsureDiscoverySchema(ctx context.Context, pool *pgxpool.Pool) error {
 			bbox_max_lon        DOUBLE PRECISION,
 			bbox_max_lat        DOUBLE PRECISION,
 			geom                GEOMETRY(MultiPolygon, 4326),
+			wikidata            TEXT,
 			created_at          TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 		);`,
+		`ALTER TABLE osm_admin_units ADD COLUMN IF NOT EXISTS wikidata TEXT;`,
 		`CREATE INDEX IF NOT EXISTS idx_osm_admin_units_level_parent ON osm_admin_units (level, parent_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_osm_admin_units_parent ON osm_admin_units (parent_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_osm_admin_units_name_norm ON osm_admin_units (name_normalized text_pattern_ops);`,
@@ -65,6 +67,7 @@ func EnsureDiscoverySchema(ctx context.Context, pool *pgxpool.Pool) error {
 			street_key      TEXT NOT NULL UNIQUE,
 			name            TEXT NOT NULL,
 			name_normalized TEXT NOT NULL,
+			road_ref        TEXT,
 			world_id        BIGINT,
 			continent_id    BIGINT,
 			country_id      BIGINT,
@@ -84,6 +87,7 @@ func EnsureDiscoverySchema(ctx context.Context, pool *pgxpool.Pool) error {
 			bbox_max_lat    DOUBLE PRECISION
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_osm_streets_name_norm ON osm_streets (name_normalized text_pattern_ops);`,
+		`ALTER TABLE osm_streets ADD COLUMN IF NOT EXISTS road_ref TEXT;`,
 		`CREATE INDEX IF NOT EXISTS idx_osm_streets_locality ON osm_streets (locality_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_osm_streets_commune ON osm_streets (commune_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_osm_streets_county ON osm_streets (county_id);`,

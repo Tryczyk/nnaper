@@ -17,11 +17,12 @@ type boundaryRelation struct {
 	LevelOrder int16
 	AdmLevel   int16
 	ISO3166_2  string
+	Wikidata   string
 	Members    []RelationMember
 }
 
 type extractedBoundary struct {
-	UnitKey, Level, Name, NameNormalized, ISO3166_2, MultiLineWKT string
+	UnitKey, Level, Name, NameNormalized, ISO3166_2, Wikidata, MultiLineWKT string
 	OSMID                                                         int64
 	LevelOrder, AdminLevel                                        int16
 	MinLon, MinLat, MaxLon, MaxLat                                float64
@@ -51,7 +52,7 @@ func adminLevelMeta(adminLevel string) (string, int16, int16, bool) {
 		return "county", 5, 6, true
 	case "7":
 		return "commune", 6, 7, true
-	case "8":
+	case "8", "10":
 		return "locality", 7, 8, true
 	case "9":
 		return "district", 8, 9, true
@@ -210,20 +211,217 @@ func stitchWayRings(wayIDs []int64, wayNodes map[int64][]int64) ([][]int64, bool
 }
 
 type streetAgg struct {
-	streetKey, nameNorm                                                  string
+	streetKey, nameNorm, roadRef                                         string
 	nameCounts                                                           map[string]int
+	refCounts                                                            map[string]int
 	worldID, continentID, countryID, voivodeship, countyID, communeID    *int64
 	locID, districtID                                                    *int64
+	multiWorld, multiCont, multiCountry, multiVoiv                       bool
+	multiCounty, multiCommune, multiLoc, multiDist                       bool
 	parentUnitID                                                         int64
-	multiDist                                                            bool
 	totalLengthM, sumLonW, sumLatW, sumW, minLon, minLat, maxLon, maxLat float64
 	segmentsCnt                                                          int
+	minEdgeID                                                            int64
 	edgeIDs                                                              []int64
 }
 
-func buildStreetsFromEdgesTx(ctx context.Context, tx pgx.Tx) error {
+type streetEdgeInput struct {
+	edgeID, osmWayID, sourceNode, targetNode        int64
+	name, norm, roadRef, highway                    string
+	lengthM, xMin, yMin, xMax, yMax, midLon, midLat float64
+	wID, conID, cID, vID, coID, comID, locID, distID *int64
+	scopeID                                         int64
+}
+
+func normalizeSingleRef(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	// Collapse spaces between Polish/European letter prefixes and digits, e.g. "E 75" -> "E75", "DK 91" -> "DK91"
+	fields := strings.Fields(s)
+	if len(fields) == 2 && (fields[0] == "E" || fields[0] == "A" || fields[0] == "S" || fields[0] == "DK" || fields[0] == "DW") && len(fields[1]) > 0 && fields[1][0] >= '0' && fields[1][0] <= '9' {
+		return fields[0] + fields[1]
+	}
+	return strings.ReplaceAll(s, " ", "")
+}
+
+func extractERoadRefs(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == ',' }) {
+		tok := normalizeSingleRef(part)
+		if len(tok) >= 2 && len(tok) <= 4 && tok[0] == 'E' {
+			allDigits := true
+			for i := 1; i < len(tok); i++ {
+				if tok[i] < '0' || tok[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				if _, ok := seen[tok]; !ok {
+					seen[tok] = struct{}{}
+					out = append(out, tok)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func combineRoadRefs(ref, intRef string) string {
+	seen := make(map[string]struct{})
+	var out []string
+	addParts := func(s string) {
+		for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == ';' || r == ',' }) {
+			tok := normalizeSingleRef(part)
+			if tok == "" {
+				continue
+			}
+			if _, ok := seen[tok]; !ok {
+				seen[tok] = struct{}{}
+				out = append(out, tok)
+			}
+		}
+	}
+	addParts(ref)
+	addParts(intRef)
+	return strings.Join(out, ";")
+}
+
+func roadRefPriority(code string) int {
+	if len(code) >= 2 && code[0] == 'A' && code[1] >= '0' && code[1] <= '9' {
+		return 1
+	}
+	if len(code) >= 2 && code[0] == 'S' && code[1] >= '0' && code[1] <= '9' {
+		return 2
+	}
+	if strings.HasPrefix(code, "DK") && len(code) >= 3 && code[2] >= '0' && code[2] <= '9' {
+		return 3
+	}
+	if len(code) >= 1 && len(code) <= 3 && code[0] >= '0' && code[0] <= '9' {
+		digits := 0
+		for i := 0; i < len(code); i++ {
+			if code[i] >= '0' && code[i] <= '9' {
+				digits++
+			}
+		}
+		if digits <= 2 {
+			return 3
+		}
+		return 4
+	}
+	if strings.HasPrefix(code, "DW") && len(code) >= 3 && code[2] >= '0' && code[2] <= '9' {
+		return 4
+	}
+	if len(code) >= 2 && code[0] == 'E' && code[1] >= '0' && code[1] <= '9' {
+		return 5
+	}
+	return 9
+}
+
+func isERoadToken(code string) bool {
+	if len(code) < 2 || len(code) > 4 || code[0] != 'E' {
+		return false
+	}
+	for i := 1; i < len(code); i++ {
+		if code[i] < '0' || code[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isMajorHighwayEdge(highway, roadRef string) bool {
+	if highway == "motorway" || highway == "motorway_link" {
+		return true
+	}
+	if roadRef == "" {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(roadRef, func(r rune) bool {
+		return r == ';' || r == ','
+	}) {
+		p := normalizeSingleRef(part)
+		if len(p) >= 2 && (p[0] == 'A' || p[0] == 'S') && p[1] >= '0' && p[1] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+func pickBestRoadRef(counts map[string]int, totalSegments int) string {
+	tokenCounts := make(map[string]int)
+	for raw, cnt := range counts {
+		for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == ',' }) {
+			tok := normalizeSingleRef(part)
+			if tok != "" {
+				tokenCounts[tok] += cnt
+			}
+		}
+	}
+	if len(tokenCounts) == 0 {
+		return ""
+	}
+
+	bestDomestic, bestDomScore := "", -1
+	var eRoads []string
+	minERoadHits := 1
+	if totalSegments >= 10 {
+		minERoadHits = max(2, totalSegments/10)
+	}
+	for tok, cnt := range tokenCounts {
+		if isERoadToken(tok) {
+			if cnt >= minERoadHits {
+				eRoads = append(eRoads, tok)
+			}
+			continue
+		}
+		score := cnt
+		if isMajorHighwayEdge("", tok) {
+			score += 1_000_000
+		}
+		if score > bestDomScore || (score == bestDomScore && (roadRefPriority(tok) < roadRefPriority(bestDomestic) || tok < bestDomestic)) {
+			bestDomestic = tok
+			bestDomScore = score
+		}
+	}
+
+	sort.Slice(eRoads, func(i, j int) bool {
+		if tokenCounts[eRoads[i]] != tokenCounts[eRoads[j]] {
+			return tokenCounts[eRoads[i]] > tokenCounts[eRoads[j]]
+		}
+		return eRoads[i] < eRoads[j]
+	})
+	if len(eRoads) > 2 {
+		eRoads = eRoads[:2]
+	}
+
+	var result []string
+	if bestDomestic != "" {
+		result = append(result, bestDomestic)
+	}
+	result = append(result, eRoads...)
+	return strings.Join(result, ";")
+}
+
+func mergeNullableID(cur **int64, multi *bool, next *int64) {
+	if *multi {
+		return
+	}
+	if next == nil || *cur == nil || **cur != *next {
+		*multi = true
+		*cur = nil
+	}
+}
+
+func buildStreetsFromEdgesTx(ctx context.Context, tx pgx.Tx, wayERefs map[int64]string) error {
 	rows, err := tx.Query(ctx, `
-		SELECT a.edge_id, TRIM(r.name), r.length_m,
+		SELECT a.edge_id, r.osm_way_id, r.source_node, r.target_node, TRIM(r.name), COALESCE(r.road_ref, ''), COALESCE(r.highway, ''), r.length_m,
 			ST_XMin(r.geom), ST_YMin(r.geom), ST_XMax(r.geom), ST_YMax(r.geom),
 			ST_X(ST_PointOnSurface(r.geom)), ST_Y(ST_PointOnSurface(r.geom)),
 			a.world_id, a.continent_id, a.country_id, a.voivodeship_id,
@@ -235,59 +433,160 @@ func buildStreetsFromEdgesTx(ctx context.Context, tx pgx.Tx) error {
 	}
 	defer rows.Close()
 
-	streetsMap := make(map[string]*streetAgg, 16_000)
+	edgesByNorm := make(map[string][]streetEdgeInput, 16_000)
 	for rows.Next() {
-		var edgeID int64
-		var name string
-		var lengthM, xMin, yMin, xMax, yMax, midLon, midLat float64
-		var wID, conID, cID, vID, coID, comID, locID, distID *int64
-		if err := rows.Scan(&edgeID, &name, &lengthM, &xMin, &yMin, &xMax, &yMax, &midLon, &midLat,
-			&wID, &conID, &cID, &vID, &coID, &comID, &locID, &distID); err != nil {
+		var e streetEdgeInput
+		if err := rows.Scan(&e.edgeID, &e.osmWayID, &e.sourceNode, &e.targetNode, &e.name, &e.roadRef, &e.highway, &e.lengthM,
+			&e.xMin, &e.yMin, &e.xMax, &e.yMax, &e.midLon, &e.midLat,
+			&e.wID, &e.conID, &e.cID, &e.vID, &e.coID, &e.comID, &e.locID, &e.distID); err != nil {
 			return fmt.Errorf("skanowanie krawędzi dla osm_streets: %w", err)
 		}
-		scopeID := firstNonNilInt64(locID, comID, coID, vID, cID, conID, wID)
-		norm := FoldPolish(name)
-		if scopeID == nil || norm == "" {
-			continue
-		}
-		key := fmt.Sprintf("%d|%s", *scopeID, norm)
-		w := math.Max(lengthM, 1.0)
-		agg, ok := streetsMap[key]
-		if !ok {
-			streetsMap[key] = &streetAgg{
-				streetKey: key, nameNorm: norm, nameCounts: map[string]int{name: 1},
-				worldID: wID, continentID: conID, countryID: cID, voivodeship: vID,
-				countyID: coID, communeID: comID, locID: locID, parentUnitID: *scopeID,
-				districtID: distID, multiDist: distID == nil, totalLengthM: lengthM, segmentsCnt: 1,
-				sumLonW: midLon * w, sumLatW: midLat * w, sumW: w,
-				minLon: xMin, minLat: yMin, maxLon: xMax, maxLat: yMax, edgeIDs: []int64{edgeID},
+		if wayERefs != nil {
+			if eRef := wayERefs[e.osmWayID]; eRef != "" {
+				e.roadRef = combineRoadRefs(e.roadRef, eRef)
 			}
+		}
+		scopeID := firstNonNilInt64(e.locID, e.comID, e.coID, e.vID, e.cID, e.conID, e.wID)
+		e.norm = FoldPolish(e.name)
+		if scopeID == nil || e.norm == "" {
 			continue
 		}
-		agg.nameCounts[name]++
-		agg.totalLengthM += lengthM
-		agg.segmentsCnt++
-		agg.sumLonW += midLon * w
-		agg.sumLatW += midLat * w
-		agg.sumW += w
-		agg.minLon, agg.minLat = math.Min(agg.minLon, xMin), math.Min(agg.minLat, yMin)
-		agg.maxLon, agg.maxLat = math.Max(agg.maxLon, xMax), math.Max(agg.maxLat, yMax)
-		if !agg.multiDist && (distID == nil || *distID != *agg.districtID) {
-			agg.multiDist = true
-			agg.districtID = nil
-		}
-		agg.edgeIDs = append(agg.edgeIDs, edgeID)
+		e.scopeID = *scopeID
+		edgesByNorm[e.norm] = append(edgesByNorm[e.norm], e)
 	}
-	if err := rows.Err(); err != nil || len(streetsMap) == 0 {
+	if err := rows.Err(); err != nil || len(edgesByNorm) == 0 {
 		return err
 	}
 
-	aggs := make([]*streetAgg, 0, len(streetsMap))
-	streetRows := make([][]any, 0, len(streetsMap))
-	for _, agg := range streetsMap {
-		aggs = append(aggs, agg)
+	aggs := make([]*streetAgg, 0, len(edgesByNorm)*2)
+	for norm, list := range edgesByNorm {
+		n := len(list)
+		parent := make([]int, n)
+		for i := range parent {
+			parent[i] = i
+		}
+		var find func(int) int
+		find = func(x int) int {
+			for parent[x] != x {
+				parent[x] = parent[parent[x]]
+				x = parent[x]
+			}
+			return x
+		}
+		union := func(a, b int) {
+			ra, rb := find(a), find(b)
+			if ra != rb {
+				parent[ra] = rb
+			}
+		}
+
+		// 1. Merge segments within the same locality/commune scope.
+		scopeFirst := make(map[int64]int, 8)
+		// 2. Merge physically connected segments across boundaries via shared OSM nodes.
+		nodeFirst := make(map[int64]int, n)
+		// 3. Merge motorway/expressway segments across boundaries within the same voivodeship/country.
+		hwyFirst := make(map[int64]int, 2)
+
+		for i, e := range list {
+			if prev, ok := scopeFirst[e.scopeID]; ok {
+				union(i, prev)
+			} else {
+				scopeFirst[e.scopeID] = i
+			}
+			if e.sourceNode > 0 {
+				if prev, ok := nodeFirst[e.sourceNode]; ok {
+					union(i, prev)
+				} else {
+					nodeFirst[e.sourceNode] = i
+				}
+			}
+			if e.targetNode > 0 {
+				if prev, ok := nodeFirst[e.targetNode]; ok {
+					union(i, prev)
+				} else {
+					nodeFirst[e.targetNode] = i
+				}
+			}
+			if isMajorHighwayEdge(e.highway, e.roadRef) {
+				regionID := firstNonNilInt64(e.vID, e.cID, e.conID, e.wID)
+				if regionID != nil {
+					if prev, ok := hwyFirst[*regionID]; ok {
+						union(i, prev)
+					} else {
+						hwyFirst[*regionID] = i
+					}
+				}
+			}
+		}
+
+		compMap := make(map[int]*streetAgg, 4)
+		for i, e := range list {
+			root := find(i)
+			w := math.Max(e.lengthM, 1.0)
+			agg, ok := compMap[root]
+			if !ok {
+				refCounts := map[string]int{}
+				if e.roadRef != "" {
+					refCounts[e.roadRef] = 1
+				}
+				compMap[root] = &streetAgg{
+					nameNorm: norm, nameCounts: map[string]int{e.name: 1}, refCounts: refCounts,
+					worldID: e.wID, continentID: e.conID, countryID: e.cID, voivodeship: e.vID,
+					countyID: e.coID, communeID: e.comID, locID: e.locID, districtID: e.distID,
+					multiWorld: e.wID == nil, multiCont: e.conID == nil, multiCountry: e.cID == nil,
+					multiVoiv: e.vID == nil, multiCounty: e.coID == nil, multiCommune: e.comID == nil,
+					multiLoc: e.locID == nil, multiDist: e.distID == nil,
+					totalLengthM: e.lengthM, segmentsCnt: 1,
+					sumLonW: e.midLon * w, sumLatW: e.midLat * w, sumW: w,
+					minLon: e.xMin, minLat: e.yMin, maxLon: e.xMax, maxLat: e.yMax,
+					minEdgeID: e.edgeID, edgeIDs: []int64{e.edgeID},
+				}
+				continue
+			}
+			agg.nameCounts[e.name]++
+			if e.roadRef != "" {
+				agg.refCounts[e.roadRef]++
+			}
+			agg.totalLengthM += e.lengthM
+			agg.segmentsCnt++
+			agg.sumLonW += e.midLon * w
+			agg.sumLatW += e.midLat * w
+			agg.sumW += w
+			agg.minLon, agg.minLat = math.Min(agg.minLon, e.xMin), math.Min(agg.minLat, e.yMin)
+			agg.maxLon, agg.maxLat = math.Max(agg.maxLon, e.xMax), math.Max(agg.maxLat, e.yMax)
+			if e.edgeID < agg.minEdgeID {
+				agg.minEdgeID = e.edgeID
+			}
+			mergeNullableID(&agg.worldID, &agg.multiWorld, e.wID)
+			mergeNullableID(&agg.continentID, &agg.multiCont, e.conID)
+			mergeNullableID(&agg.countryID, &agg.multiCountry, e.cID)
+			mergeNullableID(&agg.voivodeship, &agg.multiVoiv, e.vID)
+			mergeNullableID(&agg.countyID, &agg.multiCounty, e.coID)
+			mergeNullableID(&agg.communeID, &agg.multiCommune, e.comID)
+			mergeNullableID(&agg.locID, &agg.multiLoc, e.locID)
+			mergeNullableID(&agg.districtID, &agg.multiDist, e.distID)
+			agg.edgeIDs = append(agg.edgeIDs, e.edgeID)
+		}
+
+		for _, agg := range compMap {
+			pID := firstNonNilInt64(agg.locID, agg.communeID, agg.countyID, agg.voivodeship, agg.countryID, agg.continentID, agg.worldID)
+			if pID == nil {
+				continue
+			}
+			agg.parentUnitID = *pID
+			agg.roadRef = pickBestRoadRef(agg.refCounts, agg.segmentsCnt)
+			agg.streetKey = fmt.Sprintf("%d|%s|%d", agg.parentUnitID, norm, agg.minEdgeID)
+			aggs = append(aggs, agg)
+		}
+	}
+	if len(aggs) == 0 {
+		return nil
+	}
+
+	streetRows := make([][]any, 0, len(aggs))
+	for _, agg := range aggs {
 		streetRows = append(streetRows, []any{
-			agg.streetKey, pickBestStreetName(agg.nameCounts), agg.nameNorm,
+			agg.streetKey, pickBestStreetName(agg.nameCounts), agg.nameNorm, agg.roadRef,
 			agg.worldID, agg.continentID, agg.countryID, agg.voivodeship,
 			agg.countyID, agg.communeID, agg.locID, agg.districtID, agg.parentUnitID,
 			agg.totalLengthM, agg.segmentsCnt, agg.sumLonW / agg.sumW, agg.sumLatW / agg.sumW,
@@ -295,7 +594,7 @@ func buildStreetsFromEdgesTx(ctx context.Context, tx pgx.Tx) error {
 		})
 	}
 	cols := []string{
-		"street_key", "name", "name_normalized", "world_id", "continent_id", "country_id", "voivodeship_id",
+		"street_key", "name", "name_normalized", "road_ref", "world_id", "continent_id", "country_id", "voivodeship_id",
 		"county_id", "commune_id", "locality_id", "district_id", "parent_unit_id",
 		"total_length_m", "segments_count", "centroid_lon", "centroid_lat",
 		"bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat",
@@ -308,7 +607,7 @@ func buildStreetsFromEdgesTx(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	keyToID := make(map[string]int64, len(streetsMap))
+	keyToID := make(map[string]int64, len(aggs))
 	for idRows.Next() {
 		var k string
 		var id int64

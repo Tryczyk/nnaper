@@ -329,3 +329,5 @@ func (d *DB) EnsureSchema(ctx context.Context) error {
 	return d.EnsureDiscoverySchema(ctx)
 }
 
+			road_ref        TEXT,
+		`ALTER TABLE osm_road_edges ADD COLUMN IF NOT EXISTS road_ref TEXT;`,

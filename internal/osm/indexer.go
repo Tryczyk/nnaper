@@ -75,6 +75,7 @@ type roadEdgeRecord struct {
 	oneway         int16
 	highway        string
 	name           string
+	roadRef        string
 	lengthM        float64
 	speedKMH       float64
 	durationS      float64
@@ -467,6 +468,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string) erro
 				oneway:         edgeOneway,
 				highway:        hw,
 				name:           w.tags["name"],
+				roadRef:        combineRoadRefs(w.tags["ref"], w.tags["int_ref"]),
 				lengthM:        lengthM,
 				speedKMH:       speedKMH,
 				durationS:      durationS,
@@ -919,9 +921,9 @@ func saveIndexedDataToDB(
 		batch := &pgx.Batch{}
 		for _, r := range edges[i:end] {
 			batch.Queue(`
-				INSERT INTO osm_road_edges (osm_way_id, source_node, target_node, oneway, highway, name, length_m, speed_kmh, duration_s, is_roundabout, speed_bumps, crossings, traffic_signals, is_intersection, geom)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, ST_GeomFromText($15, 4326))
-			`, r.osmWayID, r.sourceNode, r.targetNode, r.oneway, r.highway, r.name, r.lengthM, r.speedKMH, r.durationS, r.isRoundabout, r.speedBumps, r.crossings, r.trafficSignals, r.isIntersection, r.wkt)
+				INSERT INTO osm_road_edges (osm_way_id, source_node, target_node, oneway, highway, name, road_ref, length_m, speed_kmh, duration_s, is_roundabout, speed_bumps, crossings, traffic_signals, is_intersection, geom)
+				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9, $10, $11, $12, $13, $14, $15, ST_GeomFromText($16, 4326))
+			`, r.osmWayID, r.sourceNode, r.targetNode, r.oneway, r.highway, r.name, r.roadRef, r.lengthM, r.speedKMH, r.durationS, r.isRoundabout, r.speedBumps, r.crossings, r.trafficSignals, r.isIntersection, r.wkt)
 		}
 		br := pool.SendBatch(ctx, batch)
 		if err := br.Close(); err != nil {
