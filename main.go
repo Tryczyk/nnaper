@@ -170,6 +170,7 @@ func main() {
 		api.With(liveLimiter.Middleware).Get("/live/ships", liveService.HandleShips)
 		api.With(liveTileLimiter.Middleware).Get("/live/ships/tiles/{z}/{x}/{y}.pbf", liveService.HandleShipTile)
 		api.With(liveLimiter.Middleware).Get("/live/ships/vessel/{mmsi}", liveService.HandleShipDetail)
+		api.With(liveLimiter.Middleware).Get("/live/ships/vessel/{mmsi}/track", liveService.HandleShipTrack)
 		api.With(liveLimiter.Middleware).Get("/live/cameras", liveService.HandleCameras)
 		api.With(liveLimiter.Middleware).Get("/live/camera-image", liveService.HandleCameraImage)
 		api.With(liveLimiter.Middleware).Get("/live/incidents", liveService.HandleIncidents)

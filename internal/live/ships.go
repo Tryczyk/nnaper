@@ -288,6 +288,53 @@ func (s *Service) HandleShipDetail(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(encoded)
 }
 
+// HandleShipTrack proxies recent AIS voyage track GeoJSON for a single MMSI
+// from Open Waters AIS (/v1/vessels/{mmsi}/track) with a 60s LRU cache.
+func (s *Service) HandleShipTrack(w http.ResponseWriter, r *http.Request) {
+	rawMMSI := strings.TrimSpace(chi.URLParam(r, "mmsi"))
+	mmsi, err := strconv.ParseInt(rawMMSI, 10, 64)
+	if err != nil || mmsi < 1000000 || mmsi > 999999999 {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy numer MMSI.")
+		return
+	}
+	if s.openWatersBase == "" {
+		httpx.WriteError(w, http.StatusNotFound, "Brak historii trasy dla tej jednostki.")
+		return
+	}
+
+	cacheKey := strconv.FormatInt(mmsi, 10)
+	if cached, ok := s.shipTrackCache.Get(cacheKey); ok {
+		w.Header().Set("Content-Type", "application/geo+json; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		_, _ = w.Write(cached)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	var track map[string]any
+	trackURL := fmt.Sprintf("%s/v1/vessels/%d/track", s.openWatersBase, mmsi)
+	if err := s.fetchJSON(ctx, trackURL, nil, &track); err != nil {
+		httpx.WriteError(w, http.StatusNotFound, "Brak zapisanego śladu rejsu dla tej jednostki.")
+		return
+	}
+	geom, _ := track["geometry"].(map[string]any)
+	if geom == nil {
+		httpx.WriteError(w, http.StatusNotFound, "Brak geometrii śladu rejsu.")
+		return
+	}
+	encoded, err := json.Marshal(track)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd serializacji śladu rejsu.")
+		return
+	}
+	s.shipTrackCache.Set(cacheKey, encoded)
+	w.Header().Set("Content-Type", "application/geo+json; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	_, _ = w.Write(encoded)
+}
+
 // HandleShips serves live AIS vessel positions globally (including Gulf of Gdańsk, Southern Baltic,
 // North Sea, and worldwide) from Open Waters AIS supplemented with Fintraffic Digitraffic Marine Open Data.
 func (s *Service) HandleShips(w http.ResponseWriter, r *http.Request) {

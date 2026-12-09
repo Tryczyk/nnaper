@@ -1322,6 +1322,14 @@
     </div>
   </div>
 
+  <div id="live-radar-player" class="live-radar-player" style="display: none;" role="region" aria-label="Odtwarzacz radaru opadów">
+    <button type="button" id="btn-radar-prev" class="live-radar-btn" title="Poprzednia klatka" aria-label="Poprzednia klatka">&#9664;</button>
+    <button type="button" id="btn-radar-play" class="live-radar-btn live-radar-play-btn" title="Odtwórz / wstrzymaj animację opadów" aria-label="Odtwórz animację opadów">&#9654;</button>
+    <button type="button" id="btn-radar-next" class="live-radar-btn" title="Następna klatka" aria-label="Następna klatka">&#9654;&#124;</button>
+    <input type="range" id="radar-frame-slider" class="live-radar-slider" min="0" max="0" value="0" aria-label="Oś czasu radaru opadów" />
+    <span id="radar-frame-time" class="live-radar-time">--:--</span>
+  </div>
+
   <div id="live-status-pill" class="live-status-pill" style="display: none;" aria-live="polite"></div>
 
   <div id="map"></div>

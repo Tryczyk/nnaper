@@ -47,7 +47,22 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   const aborters = {};
   let moveEndDebounce = null;
   let shipDetailAborter = null;
+  let shipTrackAborter = null;
+  let activeShipTrackMmsi = null;
   let shipCountDebounce = null;
+
+  // Animated RainViewer radar timeline state
+  let radarFrames = [];
+  let radarFrameIdx = 0;
+  let radarMeta = { maxZoom: 7, tileSize: 512 };
+  let radarAnimTimer = null;
+
+  const radarPlayerEl = document.getElementById('live-radar-player');
+  const radarPrevBtn = document.getElementById('btn-radar-prev');
+  const radarPlayBtn = document.getElementById('btn-radar-play');
+  const radarNextBtn = document.getElementById('btn-radar-next');
+  const radarSliderEl = document.getElementById('radar-frame-slider');
+  const radarTimeEl = document.getElementById('radar-frame-time');
 
   const popup = new maplibregl.Popup({
     closeButton: true,
@@ -124,7 +139,54 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     }
   }
 
+  function removeShipTrackLayer() {
+    activeShipTrackMmsi = null;
+    if (shipTrackAborter) {
+      try { shipTrackAborter.abort(); } catch {}
+      shipTrackAborter = null;
+    }
+    try {
+      if (map.getLayer('live-ship-track-line')) map.removeLayer('live-ship-track-line');
+      if (map.getLayer('live-ship-track-casing')) map.removeLayer('live-ship-track-casing');
+      if (map.getSource('live-ship-track-src')) map.removeSource('live-ship-track-src');
+    } catch {
+      // ignore if style is not ready
+    }
+  }
+
+  function showShipTrackGeoJSON(mmsi, feature) {
+    removeShipTrackLayer();
+    if (!feature || !feature.geometry) return;
+    activeShipTrackMmsi = mmsi;
+    map.addSource('live-ship-track-src', {
+      type: 'geojson',
+      data: feature
+    });
+    const beforeId = map.getLayer(LIVE_LAYERS.ships.layerId) ? LIVE_LAYERS.ships.layerId : undefined;
+    map.addLayer(
+      {
+        id: 'live-ship-track-casing',
+        type: 'line',
+        source: 'live-ship-track-src',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#022c22', 'line-width': 5.5, 'line-opacity': 0.8 }
+      },
+      beforeId
+    );
+    map.addLayer(
+      {
+        id: 'live-ship-track-line',
+        type: 'line',
+        source: 'live-ship-track-src',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#34d399', 'line-width': 2.8, 'line-dasharray': [2.5, 1.5], 'line-opacity': 0.95 }
+      },
+      beforeId
+    );
+  }
+
   function removeShipTilesLayer() {
+    removeShipTrackLayer();
     const cfg = LIVE_LAYERS.ships;
     try {
       if (map.getLayer(cfg.layerId)) map.removeLayer(cfg.layerId);
@@ -221,7 +283,22 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     }
   }
 
+  function stopRadarAnimation() {
+    if (radarAnimTimer) {
+      clearInterval(radarAnimTimer);
+      radarAnimTimer = null;
+    }
+    if (radarPlayBtn) {
+      radarPlayBtn.classList.remove('playing');
+      radarPlayBtn.innerHTML = '&#9654;';
+    }
+  }
+
   function removeRadarLayer() {
+    stopRadarAnimation();
+    radarFrames = [];
+    radarFrameIdx = 0;
+    if (radarPlayerEl) radarPlayerEl.style.display = 'none';
     const cfg = LIVE_LAYERS.radar;
     try {
       if (map.getLayer(cfg.layerId)) map.removeLayer(cfg.layerId);
@@ -232,9 +309,17 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   }
 
   function setRadarLayer(tileUrl, maxZoom = 7, tileSize = 512) {
-    removeRadarLayer();
     if (!tileUrl) return;
     const cfg = LIVE_LAYERS.radar;
+    const existingSrc = map.getSource(cfg.sourceId);
+    if (existingSrc && typeof existingSrc.setTiles === 'function') {
+      existingSrc.setTiles([tileUrl]);
+      return;
+    }
+    try {
+      if (map.getLayer(cfg.layerId)) map.removeLayer(cfg.layerId);
+      if (map.getSource(cfg.sourceId)) map.removeSource(cfg.sourceId);
+    } catch {}
     const beforeId = map.getLayer('Drogi/Autostrady i ekspresówki')
       ? 'Drogi/Autostrady i ekspresówki'
       : undefined;
@@ -253,13 +338,64 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         source: cfg.sourceId,
         paint: {
           'raster-opacity': 0.62,
-          'raster-fade-duration': 200,
+          'raster-fade-duration': 150,
           'raster-resampling': 'linear'
         }
       },
       beforeId
     );
   }
+
+  function applyRadarFrame(index) {
+    if (!radarFrames.length) return;
+    const safeIdx = ((index % radarFrames.length) + radarFrames.length) % radarFrames.length;
+    radarFrameIdx = safeIdx;
+    const frame = radarFrames[safeIdx];
+    counts.radarTime = frame.time || 0;
+    setRadarLayer(frame.tile_url, radarMeta.maxZoom, radarMeta.tileSize);
+    if (radarSliderEl) {
+      radarSliderEl.max = String(Math.max(0, radarFrames.length - 1));
+      radarSliderEl.value = String(safeIdx);
+    }
+    if (radarTimeEl) {
+      const isLatest = safeIdx === radarFrames.length - 1;
+      radarTimeEl.textContent = isLatest ? `${formatRadarTime(frame.time)} ●` : formatRadarTime(frame.time);
+    }
+    updateStatusPill();
+  }
+
+  function toggleRadarAnimation() {
+    if (radarAnimTimer) {
+      stopRadarAnimation();
+      return;
+    }
+    if (radarFrames.length < 2) return;
+    if (radarPlayBtn) {
+      radarPlayBtn.classList.add('playing');
+      radarPlayBtn.innerHTML = '&#10074;&#10074;';
+    }
+    radarAnimTimer = setInterval(() => {
+      if (!state.radar || document.visibilityState === 'hidden') {
+        stopRadarAnimation();
+        return;
+      }
+      applyRadarFrame(radarFrameIdx + 1);
+    }, 750);
+  }
+
+  radarPrevBtn?.addEventListener('click', () => {
+    stopRadarAnimation();
+    applyRadarFrame(radarFrameIdx - 1);
+  });
+  radarNextBtn?.addEventListener('click', () => {
+    stopRadarAnimation();
+    applyRadarFrame(radarFrameIdx + 1);
+  });
+  radarPlayBtn?.addEventListener('click', toggleRadarAnimation);
+  radarSliderEl?.addEventListener('input', () => {
+    stopRadarAnimation();
+    applyRadarFrame(Number(radarSliderEl.value) || 0);
+  });
 
   function currentBBoxParam() {
     const b = map.getBounds();
@@ -287,9 +423,18 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (!state.radar) return;
-        counts.radarTime = data.latest_time || 0;
-        setRadarLayer(data.latest_tile_url, data.maxzoom || 7, data.tile_size || 512);
-        updateStatusPill();
+        radarMeta = { maxZoom: data.maxzoom || 7, tileSize: data.tile_size || 512 };
+        const incomingFrames = Array.isArray(data.frames) && data.frames.length > 0
+          ? data.frames
+          : (data.latest_tile_url ? [{ time: data.latest_time || 0, tile_url: data.latest_tile_url }] : []);
+        const wasOnLatest = radarFrames.length === 0 || radarFrameIdx >= radarFrames.length - 1;
+        radarFrames = incomingFrames;
+        if (radarPlayerEl) {
+          radarPlayerEl.style.display = radarFrames.length >= 2 ? 'flex' : 'none';
+        }
+        if (radarFrames.length > 0) {
+          applyRadarFrame(wasOnLatest ? radarFrames.length - 1 : Math.min(radarFrameIdx, radarFrames.length - 1));
+        }
         return;
       }
 
@@ -512,6 +657,47 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
 
     const mmsi = Number(props.mmsi);
     if (Number.isInteger(mmsi) && mmsi >= 1000000) {
+      const trackBtn = document.createElement('button');
+      trackBtn.type = 'button';
+      trackBtn.className = 'live-ship-track-btn';
+      const syncTrackBtn = () => {
+        const isShown = activeShipTrackMmsi === mmsi;
+        trackBtn.classList.toggle('active', isShown);
+        trackBtn.textContent = isShown ? 'Ukryj ślad rejsu' : 'Pokaż ślad rejsu (AIS)';
+      };
+      syncTrackBtn();
+      trackBtn.addEventListener('click', async () => {
+        if (activeShipTrackMmsi === mmsi) {
+          removeShipTrackLayer();
+          syncTrackBtn();
+          return;
+        }
+        trackBtn.disabled = true;
+        trackBtn.textContent = 'Pobieranie śladu rejsu...';
+        if (shipTrackAborter) {
+          try { shipTrackAborter.abort(); } catch {}
+        }
+        const tCtrl = new AbortController();
+        shipTrackAborter = tCtrl;
+        try {
+          const r = await apiFetch(`/api/live/ships/vessel/${mmsi}/track`, { signal: tCtrl.signal, skipAuthEvent: true });
+          if (!r.ok) {
+            showToast('Brak zapisanej historii trasy dla tej jednostki.');
+          } else {
+            const feat = await r.json();
+            if (!tCtrl.signal.aborted) {
+              showShipTrackGeoJSON(mmsi, feat);
+            }
+          }
+        } catch (err) {
+          if (err?.name !== 'AbortError') showToast('Nie udało się pobrać śladu rejsu.');
+        } finally {
+          trackBtn.disabled = false;
+          syncTrackBtn();
+        }
+      });
+      box.appendChild(trackBtn);
+
       if (shipDetailAborter) {
         try { shipDetailAborter.abort(); } catch {}
       }
@@ -675,10 +861,14 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   });
 
   window.addEventListener('pagehide', () => {
+    stopRadarAnimation();
     clearTimeout(moveEndDebounce);
     clearTimeout(shipCountDebounce);
     if (shipDetailAborter) {
       try { shipDetailAborter.abort(); } catch {}
+    }
+    if (shipTrackAborter) {
+      try { shipTrackAborter.abort(); } catch {}
     }
     Object.keys(LIVE_LAYERS).forEach((k) => {
       if (timers[k]) clearInterval(timers[k]);

@@ -165,6 +165,9 @@ func TestHandleShipsOpenWatersPrimaryTileProxyAndDetail(t *testing.T) {
 		case "/v1/vessels/261021390":
 			w.Header().Set("Content-Type", "application/geo+json")
 			_, _ = w.Write([]byte(`{"type":"Feature","id":261021390,"geometry":{"type":"Point","coordinates":[18.66,54.41]},"properties":{"mmsi":261021390,"name":"GDANSK EXPRESS","callsign":"SP1234","imo":9876543,"flag":"PL","type":70,"sog":11.2,"cog":320,"heading":318,"nav_status":0,"destination":"GDANSK","eta":"12-10 08:00","near":"Gdańsk, Poland","draught":6.4,"length":140,"beam":22,"source":"aishub"}}`))
+		case "/v1/vessels/261021390/track":
+			w.Header().Set("Content-Type", "application/geo+json")
+			_, _ = w.Write([]byte(`{"type":"Feature","geometry":{"type":"LineString","coordinates":[[18.60,54.45],[18.66,54.41]]},"properties":{"mmsi":261021390}}`))
 		case "/v1/vessels/tiles/5/17/10":
 			tileCalls++
 			w.Header().Set("Content-Type", "application/vnd.mapbox-vector-tile")
@@ -244,6 +247,25 @@ func TestHandleShipsOpenWatersPrimaryTileProxyAndDetail(t *testing.T) {
 	}
 	if detail["near"] != "Gdańsk, Poland" || detail["destination"] != "GDANSK" {
 		t.Fatalf("unexpected ship detail: %+v", detail)
+	}
+
+	// 4. Vessel voyage track proxy
+	trReq := httptest.NewRequest(http.MethodGet, "/api/live/ships/vessel/261021390/track", nil)
+	trCtx := chi.NewRouteContext()
+	trCtx.URLParams.Add("mmsi", "261021390")
+	trReq = trReq.WithContext(context.WithValue(trReq.Context(), chi.RouteCtxKey, trCtx))
+	trRec := httptest.NewRecorder()
+	svc.HandleShipTrack(trRec, trReq)
+	if trRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 track, got %d: %s", trRec.Code, trRec.Body.String())
+	}
+	var trackObj map[string]any
+	if err := json.Unmarshal(trRec.Body.Bytes(), &trackObj); err != nil {
+		t.Fatalf("decode track: %v", err)
+	}
+	geomObj, _ := trackObj["geometry"].(map[string]any)
+	if geomObj["type"] != "LineString" {
+		t.Fatalf("expected LineString track geometry, got %+v", trackObj)
 	}
 }
 

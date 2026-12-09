@@ -98,6 +98,7 @@ type Service struct {
 	shipTileCache   *cache.LRU[shipTileEntry]
 	shipBBoxCache   *cache.LRU[[]byte]
 	shipDetailCache *cache.LRU[[]byte]
+	shipTrackCache  *cache.LRU[[]byte]
 
 	globalAcMu       sync.RWMutex
 	globalAcCachedAt time.Time
@@ -153,6 +154,9 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 			return int64(len(b))
 		}),
 		shipDetailCache: cache.NewLRU[[]byte](256, 4<<20, 30*time.Second, func(b []byte) int64 {
+			return int64(len(b))
+		}),
+		shipTrackCache: cache.NewLRU[[]byte](128, 8<<20, 60*time.Second, func(b []byte) int64 {
 			return int64(len(b))
 		}),
 		vesselsMeta: make(map[int64]aisVesselMeta),
