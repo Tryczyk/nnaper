@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"nnaper/internal/auth"
+	"nnaper/internal/discovery"
 	"nnaper/internal/tiles"
 
 	"github.com/go-chi/chi/v5"
@@ -95,11 +96,11 @@ func (s *Service) HandleDeleteEpoch(w http.ResponseWriter, r *http.Request) {
 		DELETE FROM epochs
 		WHERE epoch_id = $1::uuid
 		  AND profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $2::uuid)
-		RETURNING epoch_id;
+		RETURNING epoch_id, COALESCE(profile_id::text, '');
 	`
 
-	var deletedID string
-	err := s.pool.QueryRow(ctx, query, epochID, userID).Scan(&deletedID)
+	var deletedID, deletedProfileID string
+	err := s.pool.QueryRow(ctx, query, epochID, userID).Scan(&deletedID, &deletedProfileID)
 	if err != nil {
 		http.Error(w, `{"detail":"Punkt nie istnieje lub brak uprawnień do jego usunięcia"}`, http.StatusNotFound)
 		return
@@ -107,6 +108,11 @@ func (s *Service) HandleDeleteEpoch(w http.ResponseWriter, r *http.Request) {
 
 	s.tiles.ClearCache()
 	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id) WHERE p.user_id = $1::uuid`, userID)
+	if deletedProfileID != "" {
+		_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, deletedProfileID)
+	} else {
+		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -177,6 +183,13 @@ func (s *Service) HandleDeleteEpochsDay(w http.ResponseWriter, r *http.Request) 
 
 	s.tiles.ClearCache()
 	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id) WHERE p.user_id = $1::uuid`, userID)
+	if tag.RowsAffected() > 0 {
+		if profileID != "" && profileID != "all" && profileID != "__all__" {
+			_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, profileID)
+		} else {
+			_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
+		}
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -228,6 +241,9 @@ func (s *Service) HandleDeleteEpochsBatch(w http.ResponseWriter, r *http.Request
 
 	s.tiles.ClearCache()
 	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id) WHERE p.user_id = $1::uuid`, userID)
+	if tag.RowsAffected() > 0 {
+		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -509,16 +525,21 @@ func (s *Service) HandleUpdateEpoch(w http.ResponseWriter, r *http.Request) {
 		SET %s
 		WHERE epoch_id = $%d::uuid
 		  AND profile_id IN (SELECT profile_id FROM profiles WHERE user_id = $%d::uuid)
-		RETURNING epoch_id;
+		RETURNING epoch_id, COALESCE(profile_id::text, '');
 	`, strings.Join(sets, ", "), nextArg, nextArg+1)
 
-	var updatedID string
-	if err := s.pool.QueryRow(ctx, query, args...).Scan(&updatedID); err != nil {
+	var updatedID, updatedProfileID string
+	if err := s.pool.QueryRow(ctx, query, args...).Scan(&updatedID, &updatedProfileID); err != nil {
 		http.Error(w, `{"detail":"Nie znaleziono punktu lub brak uprawnień"}`, http.StatusNotFound)
 		return
 	}
 
 	s.tiles.ClearCache()
+	if updatedProfileID != "" {
+		_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, updatedProfileID)
+	} else {
+		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"success":  true,
@@ -602,6 +623,7 @@ func (s *Service) HandleCreateEpoch(w http.ResponseWriter, r *http.Request) {
 
 	s.tiles.ClearCache()
 	_, _ = s.pool.Exec(ctx, `UPDATE profiles p SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = p.profile_id) WHERE p.user_id = $1::uuid`, userID)
+	_ = discovery.MarkProfileCoverageDirty(ctx, s.pool, validProfileID)
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -788,6 +810,9 @@ func (s *Service) HandleTranslateEpochsBatch(w http.ResponseWriter, r *http.Requ
 	}
 
 	s.tiles.ClearCache()
+	if tag.RowsAffected() > 0 {
+		_ = discovery.MarkUserCoverageDirty(ctx, s.pool, userID)
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{

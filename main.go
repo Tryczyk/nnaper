@@ -18,6 +18,7 @@ import (
 	"nnaper/internal/config"
 	"nnaper/internal/dates"
 	"nnaper/internal/db"
+	"nnaper/internal/discovery"
 	"nnaper/internal/epochs"
 	"nnaper/internal/export"
 	"nnaper/internal/features"
@@ -54,6 +55,7 @@ func main() {
 	osmUpdater := osm.NewUpdater(database.Pool, cfg)
 	featuresService := features.NewService(database.Pool)
 	routingService := routing.NewService(database.Pool, cfg.OSRMURL)
+	discoveryService := discovery.NewService(database.Pool, cfg.OSMPBFPath)
 
 	// Asynchroniczne indeksowanie pliku .osm.pbf (infrastruktura, POI, adresy offline, graf dróg, działki mgły wojny)
 	go func() {
@@ -192,6 +194,12 @@ func main() {
 			protected.Post("/parser/upload", jobsManager.HandleUpload)
 			protected.Get("/parser/jobs", jobsManager.HandleGetJobs)
 			protected.Post("/parser/job/{job_id}/abort", jobsManager.HandleAbortJob)
+
+			// Statystyki odkrycia (hierarchia 9 poziomów OSM)
+			protected.Get("/discovery/overview", discoveryService.HandleOverview)
+			protected.Get("/discovery/units", discoveryService.HandleUnits)
+			protected.Get("/discovery/search", discoveryService.HandleSearch)
+			protected.Post("/discovery/refresh", discoveryService.HandleRefresh)
 		})
 	})
 

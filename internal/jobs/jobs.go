@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"nnaper/internal/auth"
 	"nnaper/internal/config"
+	"nnaper/internal/discovery"
 	"nnaper/internal/parser"
 	"nnaper/internal/tiles"
 )
@@ -500,6 +501,9 @@ func (m *Manager) runBackgroundJob(jobID, filePath, filename, userID, profileID,
 	job := m.jobs[jobID]
 	if job != nil {
 		if err != nil {
+			if stats != nil && stats.Epochs > 0 {
+				_ = discovery.MarkProfileCoverageDirty(context.Background(), m.pool, profileID)
+			}
 			job.Status = "error"
 			errStr := err.Error()
 			job.Error = &errStr
@@ -523,6 +527,9 @@ func (m *Manager) runBackgroundJob(jobID, filePath, filename, userID, profileID,
 	if err == nil {
 		m.recordHistory(userID, filename, fileSize, stats.Epochs, profileID, profileName)
 		m.tiles.ClearCache()
+		if dirtyErr := discovery.MarkProfileCoverageDirty(context.Background(), m.pool, profileID); dirtyErr != nil {
+			log.Printf("[DISCOVERY WARNING] MarkProfileCoverageDirty (%s): %v", profileID, dirtyErr)
+		}
 		_, _ = m.pool.Exec(context.Background(), `
 			WITH filtered AS (
 				SELECT
