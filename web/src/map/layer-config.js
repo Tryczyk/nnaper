@@ -365,7 +365,7 @@ export function applyCustomizationsToMap(map) {
     const layerExists = Boolean(map.getLayer(layerId));
     const outlineId = `${layerId}-outline-line`;
 
-    if (saved.visibility !== undefined && layerId !== 'GPS / Ślad trasy' && layerId !== 'GPS / Ślad trasy / linie') {
+    if (saved.visibility !== undefined && layerId !== 'GPS / Ślad trasy' && layerId !== 'GPS / Ślad trasy / linie' && layerId !== 'Infrastruktura drogowa/Odcinkowe pomiary prędkości - znaki') {
       if (layerExists) {
         try { map.setLayoutProperty(layerId, 'visibility', saved.visibility); } catch {}
       }

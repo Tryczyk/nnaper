@@ -18,7 +18,7 @@ export function buildMapStyle() {
       'osm-infrastructure-source': {
         type: 'vector',
         tiles: [absoluteApiUrl('/api/infrastructure/{z}/{x}/{y}.pbf')],
-        minzoom: 6,
+        minzoom: 5,
         maxzoom: 18
       },
       'osm-pois-source': {
@@ -218,11 +218,12 @@ export function buildMapStyle() {
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'average_speed'],
         type: 'line',
+        minzoom: 5,
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
           'line-color': '#d946ef',
-          'line-width': 3.5,
-          'line-opacity': 0.94
+          'line-width': ['interpolate', ['linear'], ['zoom'], 5, 3.0, 11, 4.5, 16, 6.0],
+          'line-opacity': 0.96
         }
       },
       {
@@ -231,12 +232,12 @@ export function buildMapStyle() {
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'average_speed_point'],
         type: 'symbol',
-        minzoom: 6,
+        minzoom: 5,
         layout: {
           'icon-image': 'icon-infra-average-speed',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.45, 11, 0.75, 15, 1.05],
-          'icon-allow-overlap': false,
-          'icon-padding': 1,
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.45, 10, 0.78, 15, 1.05],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
           'icon-pitch-alignment': 'viewport'
         },
         paint: { 'icon-opacity': 0.98 }
@@ -298,12 +299,12 @@ export function buildMapStyle() {
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'speed_camera'],
         type: 'symbol',
-        minzoom: 6,
+        minzoom: 5,
         layout: {
           'icon-image': 'icon-infra-speed-camera',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.45, 11, 0.78, 15, 1.05],
-          'icon-allow-overlap': false,
-          'icon-padding': 1,
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.48, 10, 0.8, 15, 1.05],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
           'icon-pitch-alignment': 'viewport'
         },
         paint: { 'icon-opacity': 1.0 }
@@ -314,12 +315,12 @@ export function buildMapStyle() {
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'red_light'],
         type: 'symbol',
-        minzoom: 6,
+        minzoom: 5,
         layout: {
           'icon-image': 'icon-infra-red-light',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.45, 11, 0.8, 15, 1.05],
-          'icon-allow-overlap': false,
-          'icon-padding': 1,
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.48, 10, 0.82, 15, 1.05],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
           'icon-pitch-alignment': 'viewport'
         },
         paint: { 'icon-opacity': 1.0 }
@@ -432,13 +433,19 @@ const ICON_DEFS = {
 };
 
 function loadSvgIcon(map, iconId, svgMarkup, width, height) {
-  if (!map || (map.hasImage && map.hasImage(iconId))) return;
+  if (!map || !map.style) return;
+  if (map.hasImage && map.hasImage(iconId)) return;
+  if (!map._infraIconsLoading) map._infraIconsLoading = new Set();
+  if (map._infraIconsLoading.has(iconId)) return;
+  map._infraIconsLoading.add(iconId);
+
   const ratio = Math.max(4, Math.ceil((window.devicePixelRatio || 1) * 2));
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
+    map._infraIconsLoading.delete(iconId);
     try {
-      if (map.hasImage && map.hasImage(iconId)) return;
+      if (!map.style || (map.hasImage && map.hasImage(iconId))) return;
       const pad = Math.round(2 * ratio);
       const cw = Math.round(width * ratio) + pad * 2;
       const ch = Math.round(height * ratio) + pad * 2;
@@ -462,6 +469,9 @@ function loadSvgIcon(map, iconId, svgMarkup, width, height) {
       console.warn('Nie udało się zarejestrować ikony:', iconId, err);
     }
   };
+  img.onerror = () => {
+    map._infraIconsLoading.delete(iconId);
+  };
   img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
 }
 
@@ -473,8 +483,13 @@ export function registerInfrastructureMapIcons(map) {
     const def = ICON_DEFS[id];
     if (def) loadSvgIcon(map, id, def.svg, def.w, def.h);
   };
+  const registerAll = () => {
+    Object.keys(ICON_DEFS).forEach(registerOne);
+  };
 
-  Object.keys(ICON_DEFS).forEach(registerOne);
+  registerAll();
+  map.on('load', registerAll);
+  map.on('styledata', registerAll);
   map.on('styleimagemissing', (e) => {
     if (e && ICON_DEFS[e.id]) registerOne(e.id);
   });
