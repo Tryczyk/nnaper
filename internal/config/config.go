@@ -30,6 +30,10 @@ type Config struct {
 	SessionTTLDays         int
 	AdminBootstrapUsername string
 	MaxUploadBytes         int64
+	CanardAutoSync         bool
+	CanardSyncBbox         string
+	WindyWebcamsAPIKey     string
+	AISStreamAPIKey        string
 }
 
 func LoadConfig() *Config {
@@ -175,6 +179,16 @@ func LoadConfig() *Config {
 		}
 	}
 
+	canardAutoSync := true
+	if csStr := os.Getenv("CANARD_AUTO_SYNC"); csStr != "" {
+		if val, err := strconv.ParseBool(csStr); err == nil {
+			canardAutoSync = val
+		}
+	}
+	canardSyncBbox := strings.TrimSpace(os.Getenv("CANARD_SYNC_BBOX"))
+	windyWebcamsKey := strings.TrimSpace(os.Getenv("WINDY_WEBCAMS_API_KEY"))
+	aisStreamKey := strings.TrimSpace(os.Getenv("AISSTREAM_API_KEY"))
+
 	return &Config{
 		Port:                   port,
 		DBURL:                  dbURL,
@@ -195,6 +209,10 @@ func LoadConfig() *Config {
 		SessionTTLDays:         sessionTTLDays,
 		AdminBootstrapUsername: adminBootstrap,
 		MaxUploadBytes:         maxUploadMB * 1024 * 1024,
+		CanardAutoSync:         canardAutoSync,
+		CanardSyncBbox:         canardSyncBbox,
+		WindyWebcamsAPIKey:     windyWebcamsKey,
+		AISStreamAPIKey:        aisStreamKey,
 	}
 }
 

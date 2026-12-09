@@ -18,7 +18,7 @@ export function buildMapStyle() {
       'osm-infrastructure-source': {
         type: 'vector',
         tiles: [apiUrl('/api/infrastructure/{z}/{x}/{y}.pbf')],
-        minzoom: 8,
+        minzoom: 6,
         maxzoom: 18
       },
       'osm-pois-source': {
@@ -231,9 +231,10 @@ export function buildMapStyle() {
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'average_speed_point'],
         type: 'symbol',
+        minzoom: 6,
         layout: {
           'icon-image': 'icon-infra-average-speed',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 13, 0.85, 16, 1.05],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.45, 11, 0.75, 15, 1.05],
           'icon-allow-overlap': false,
           'icon-padding': 1,
           'icon-pitch-alignment': 'viewport'
@@ -297,10 +298,26 @@ export function buildMapStyle() {
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'speed_camera'],
         type: 'symbol',
-        minzoom: 8,
+        minzoom: 6,
         layout: {
           'icon-image': 'icon-infra-speed-camera',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 8, 0.5, 12, 0.8, 15, 1.05],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.45, 11, 0.78, 15, 1.05],
+          'icon-allow-overlap': false,
+          'icon-padding': 1,
+          'icon-pitch-alignment': 'viewport'
+        },
+        paint: { 'icon-opacity': 1.0 }
+      },
+      {
+        id: 'Infrastruktura drogowa/Kamery RedLight',
+        source: 'osm-infrastructure-source',
+        'source-layer': 'osm-infrastructure',
+        filter: ['==', 'category', 'red_light'],
+        type: 'symbol',
+        minzoom: 6,
+        layout: {
+          'icon-image': 'icon-infra-red-light',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.45, 11, 0.8, 15, 1.05],
           'icon-allow-overlap': false,
           'icon-padding': 1,
           'icon-pitch-alignment': 'viewport'
@@ -395,11 +412,22 @@ const SVG_AVERAGE_SPEED = `<svg xmlns="http://www.w3.org/2000/svg" width="64" he
   <path d="M12 55 L52 55 M48 51 L52 55 L48 59 M16 51 L12 55 L16 59" fill="none" stroke="#dc2626" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
 
+const SVG_RED_LIGHT = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <rect x="3" y="3" width="58" height="58" rx="14" ry="14" fill="#ffffff" stroke="#ef4444" stroke-width="3"/>
+  <rect x="20" y="9" width="24" height="46" rx="12" fill="#18181b"/>
+  <circle cx="32" cy="20" r="6.5" fill="#ef4444"/>
+  <circle cx="32" cy="20" r="9.5" fill="none" stroke="#ef4444" stroke-width="1.8" opacity="0.6"/>
+  <circle cx="32" cy="33" r="4.2" fill="#475569"/>
+  <circle cx="32" cy="45" r="4.2" fill="#475569"/>
+  <circle cx="49" cy="15" r="5" fill="#dc2626" stroke="#ffffff" stroke-width="1.5"/>
+</svg>`;
+
 const ICON_DEFS = {
   'icon-infra-traffic-signals': { svg: SVG_TRAFFIC_SIGNALS, w: 28, h: 28 },
   'icon-infra-crossing': { svg: SVG_CROSSING, w: 28, h: 28 },
   'icon-infra-speed-camera': { svg: SVG_SPEED_CAMERA, w: 28, h: 28 },
   'icon-infra-average-speed': { svg: SVG_AVERAGE_SPEED, w: 28, h: 28 },
+  'icon-infra-red-light': { svg: SVG_RED_LIGHT, w: 28, h: 28 },
   'icon-infra-speed-bump': { svg: SVG_SPEED_BUMP, w: 28, h: 28 }
 };
 

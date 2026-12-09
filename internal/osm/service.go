@@ -54,11 +54,12 @@ func (s *Service) HandleGetInfrastructureTile(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	catFilter := "1=1"
+	osmCatFilter := "i.category <> 'webcam'"
+	canardFilter := "c.is_active = TRUE"
 	if z < 11 {
-		catFilter = "i.category IN ('speed_camera', 'average_speed', 'average_speed_point')"
+		osmCatFilter = "i.category IN ('speed_camera', 'average_speed', 'average_speed_point', 'red_light')"
 	} else if z < 13 {
-		catFilter = "i.category IN ('speed_camera', 'average_speed', 'average_speed_point', 'traffic_signals', 'speed_bump')"
+		osmCatFilter = "i.category IN ('speed_camera', 'average_speed', 'average_speed_point', 'red_light', 'traffic_signals', 'speed_bump')"
 	}
 
 	sqlQuery := fmt.Sprintf(`
@@ -66,7 +67,27 @@ func (s *Service) HandleGetInfrastructureTile(w http.ResponseWriter, r *http.Req
 			SELECT ST_TileEnvelope($1, $2, $3) AS geom,
 			       ST_Transform(ST_TileEnvelope($1, $2, $3), 4326) AS geom4326
 		),
-		raw_features AS (
+		canard_raw AS (
+			SELECT
+				(900000000 + c.id)::bigint AS id,
+				(900000000 + c.id)::bigint AS osm_id,
+				'canard'::text AS osm_type,
+				c.category,
+				COALESCE(c.subtype, '') AS subtype,
+				COALESCE(c.name, '') AS name,
+				COALESCE(c.maxspeed, '') AS maxspeed,
+				COALESCE(c.road_ref, '') AS road_ref,
+				COALESCE(c.locality, '') AS locality,
+				COALESCE(c.device_model, '') AS device_model,
+				COALESCE(c.direction, '') AS direction,
+				'CANARD GITD'::text AS source,
+				c.geom
+			FROM canard_devices c
+			CROSS JOIN bounds
+			WHERE c.geom && bounds.geom4326
+			  AND %s
+		),
+		osm_raw AS (
 			SELECT
 				i.id::bigint AS id,
 				i.osm_id,
@@ -75,11 +96,35 @@ func (s *Service) HandleGetInfrastructureTile(w http.ResponseWriter, r *http.Req
 				COALESCE(i.subtype, '') AS subtype,
 				COALESCE(i.name, '') AS name,
 				COALESCE(i.maxspeed, '') AS maxspeed,
+				COALESCE(i.tags->>'ref', i.tags->>'road_ref', '') AS road_ref,
+				COALESCE(i.tags->>'addr:city', i.tags->>'is_in:city', '') AS locality,
+				COALESCE(i.tags->>'device:model', i.tags->>'camera:type', '') AS device_model,
+				COALESCE(i.tags->>'direction', '') AS direction,
+				CASE
+					WHEN COALESCE(i.tags->>'ref:canard', '') <> '' OR COALESCE(i.tags->>'operator', '') ~* 'canard|gitd|inspekcja'
+						THEN 'CANARD (OSM)'
+					ELSE 'OpenStreetMap'
+				END AS source,
 				i.geom
 			FROM osm_infrastructure i
 			CROSS JOIN bounds
 			WHERE i.geom && bounds.geom4326
 			  AND %s
+			  AND NOT (
+				i.category IN ('speed_camera', 'red_light', 'average_speed_point')
+				AND EXISTS (
+					SELECT 1 FROM canard_devices cd
+					WHERE cd.is_active = TRUE
+					  AND cd.category = i.category
+					  AND ST_DWithin(cd.geom, i.geom, 0.001)
+					  AND ST_DWithin(cd.geom::geography, i.geom::geography, 80)
+				)
+			  )
+		),
+		raw_features AS (
+			SELECT * FROM canard_raw
+			UNION ALL
+			SELECT * FROM osm_raw
 		),
 		tile_features AS (
 			SELECT
@@ -90,6 +135,11 @@ func (s *Service) HandleGetInfrastructureTile(w http.ResponseWriter, r *http.Req
 				rf.subtype,
 				rf.name,
 				rf.maxspeed,
+				rf.road_ref,
+				rf.locality,
+				rf.device_model,
+				rf.direction,
+				rf.source,
 				ST_AsMVTGeom(
 					ST_Transform(rf.geom, 3857),
 					bounds.geom,
@@ -103,7 +153,7 @@ func (s *Service) HandleGetInfrastructureTile(w http.ResponseWriter, r *http.Req
 		SELECT COALESCE(ST_AsMVT(tile_features, 'osm-infrastructure', 4096, 'geom'), ''::bytea)
 		FROM tile_features
 		WHERE geom IS NOT NULL;
-	`, catFilter)
+	`, canardFilter, osmCatFilter)
 
 	var tileBytes []byte
 	if err := s.pool.QueryRow(r.Context(), sqlQuery, z, x, y).Scan(&tileBytes); err != nil {
@@ -618,8 +668,12 @@ func translateCategoryPL(cat string) string {
 		return "Przejście dla pieszych"
 	case "speed_camera":
 		return "Fotoradar"
-	case "average_speed":
+	case "average_speed", "average_speed_point":
 		return "Odcinkowy pomiar prędkości"
+	case "red_light":
+		return "Kamera RedLight (czerwone światło)"
+	case "webcam":
+		return "Kamera drogowa"
 	default:
 		return "Punkt POI"
 	}

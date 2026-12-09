@@ -96,6 +96,8 @@ const (
 	nodeFlagBump     uint8 = 1 << 1
 	nodeFlagCrossing uint8 = 1 << 2
 	nodeFlagCamera   uint8 = 1 << 3
+
+	currentParserVersion = 2
 )
 
 // EnsureIndexed sprawdza, czy dane z pliku .osm.pbf zostały już zaimportowane do PostGIS,
@@ -114,8 +116,9 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 	fileSize := info.Size()
 
 	var existingSize int64
-	err = pool.QueryRow(ctx, `SELECT file_size FROM osm_import_meta WHERE file_name = $1`, fileName).Scan(&existingSize)
-	if err == nil && existingSize == fileSize {
+	var existingParserVer int
+	err = pool.QueryRow(ctx, `SELECT file_size, COALESCE(parser_version, 1) FROM osm_import_meta WHERE file_name = $1`, fileName).Scan(&existingSize, &existingParserVer)
+	if err == nil && existingSize == fileSize && existingParserVer >= currentParserVersion {
 		var infraCount, poiCount, addrCount, edgeCount int64
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM osm_infrastructure`).Scan(&infraCount); err != nil {
 			return fmt.Errorf("sprawdzanie osm_infrastructure: %w", err)
@@ -130,8 +133,8 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 			return fmt.Errorf("sprawdzanie osm_road_edges: %w", err)
 		}
 		if edgeCount > 0 && (infraCount > 0 || poiCount > 0 || addrCount > 0) {
-			log.Printf("[OSM INDEXER] Indeks PostGIS dla %s jest aktualny (infra=%d, poi=%d, adresy=%d, krawędzie=%d).",
-				fileName, infraCount, poiCount, addrCount, edgeCount)
+			log.Printf("[OSM INDEXER] Indeks PostGIS dla %s jest aktualny (v%d, infra=%d, poi=%d, adresy=%d, krawędzie=%d).",
+				fileName, existingParserVer, infraCount, poiCount, addrCount, edgeCount)
 			return EnsureBoundariesIndexed(ctx, pool, pbfPath)
 		}
 	}
@@ -211,7 +214,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 				return
 			}
 			enf := r.Tags["enforcement"]
-			if enf == "average_speed" || enf == "maxspeed" || r.Tags["highway"] == "speed_camera" {
+			if enf == "average_speed" || enf == "maxspeed" || enf == "traffic_signals" || r.Tags["highway"] == "speed_camera" {
 				enforcementRelations = append(enforcementRelations, r)
 				for _, m := range r.Members {
 					if m.Type == 0 {
@@ -500,16 +503,23 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 		}
 	}
 
-	// Krok 4: Przetwarzanie relacji enforcement (odcinkowe pomiary prędkości i fotoradary)
+	// Krok 4: Przetwarzanie relacji enforcement (OPP way + node-only from/to/device, fotoradary maxspeed oraz RedLight traffic_signals)
 	seenAvgSpeedWay := make(map[int64]bool)
+	seenRedLightNode := make(map[int64]bool)
 	for _, r := range enforcementRelations {
 		enf := r.Tags["enforcement"]
-		if enf == "average_speed" {
+		relTags := copyTagsWithRelID(r.Tags, r.ID)
+		relName := firstNonEmpty(r.Tags["name"], r.Tags["description"], r.Tags["ref"])
+
+		switch {
+		case enf == "average_speed":
+			addedWay := false
 			for _, m := range r.Members {
 				if m.Type != 1 {
 					continue
 				}
 				if seenAvgSpeedWay[m.ID] {
+					addedWay = true
 					continue
 				}
 				wIdx, ok := wayByID[m.ID]
@@ -524,21 +534,114 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 				}
 				if len(wayCoords) >= 2 {
 					seenAvgSpeedWay[m.ID] = true
+					addedWay = true
 					infraList = append(infraList, infraRecord{
 						osmID:    m.ID,
 						osmType:  "way",
 						category: "average_speed",
 						subtype:  "section",
-						name:     firstNonEmpty(r.Tags["name"], r.Tags["ref"], "Odcinkowy pomiar prędkości"),
+						name:     firstNonEmpty(relName, "Odcinkowy pomiar prędkości"),
 						maxspeed: r.Tags["maxspeed"],
-						tagsJSON: marshalTags(r.Tags),
+						tagsJSON: marshalTags(relTags),
 						wkt:      lineStringWKT(wayCoords),
 					})
 				}
 			}
-		} else if enf == "maxspeed" || r.Tags["highway"] == "speed_camera" {
+
+			// Zawsze zbieramy bramki node (from/to/device/force) — w Polsce wiele relacji OPP ma WYŁĄCZNIE węzły bez dróg!
+			var fromCoords, toCoords, devCoords [][2]float64
 			for _, m := range r.Members {
-				if m.Type == 0 && (m.Role == "device" || m.Role == "") {
+				if m.Type != 0 {
+					continue
+				}
+				cp, ok := neededNodes[m.ID]
+				if !ok || !cp.valid {
+					continue
+				}
+				pt := [2]float64{cp.lon, cp.lat}
+				switch m.Role {
+				case "from":
+					fromCoords = append(fromCoords, pt)
+				case "to":
+					toCoords = append(toCoords, pt)
+				case "device", "force", "":
+					devCoords = append(devCoords, pt)
+				}
+			}
+
+			if !addedWay {
+				var linePts [][2]float64
+				if len(fromCoords) > 0 && len(toCoords) > 0 {
+					linePts = append(linePts, fromCoords[0], toCoords[len(toCoords)-1])
+				} else if len(devCoords) >= 2 {
+					linePts = append(linePts, devCoords[0], devCoords[len(devCoords)-1])
+				} else if len(fromCoords) > 0 && len(devCoords) > 0 {
+					linePts = append(linePts, fromCoords[0], devCoords[0])
+				} else if len(toCoords) > 0 && len(devCoords) > 0 {
+					linePts = append(linePts, devCoords[0], toCoords[0])
+				}
+				if len(linePts) >= 2 {
+					infraList = append(infraList, infraRecord{
+						osmID:    r.ID,
+						osmType:  "relation",
+						category: "average_speed",
+						subtype:  "section",
+						name:     firstNonEmpty(relName, "Odcinkowy pomiar prędkości"),
+						maxspeed: r.Tags["maxspeed"],
+						tagsJSON: marshalTags(relTags),
+						wkt:      lineStringWKT(linePts),
+					})
+				} else if len(devCoords) == 1 {
+					infraList = append(infraList, infraRecord{
+						osmID:    r.ID,
+						osmType:  "relation",
+						category: "average_speed_point",
+						subtype:  "camera",
+						name:     firstNonEmpty(relName, "Odcinkowy pomiar prędkości (bramka)"),
+						maxspeed: r.Tags["maxspeed"],
+						tagsJSON: marshalTags(relTags),
+						wkt:      fmt.Sprintf("POINT(%.6f %.6f)", devCoords[0][0], devCoords[0][1]),
+					})
+				}
+			}
+
+		case enf == "traffic_signals":
+			// Rejestrator przejazdu na czerwonym świetle (RedLight / CANARD RL)
+			emitted := false
+			for _, m := range r.Members {
+				if m.Type != 0 {
+					continue
+				}
+				if m.Role != "device" && m.Role != "" && m.Role != "force" && m.Role != "from" {
+					continue
+				}
+				if seenRedLightNode[m.ID] {
+					emitted = true
+					continue
+				}
+				if cp, ok := neededNodes[m.ID]; ok && cp.valid {
+					seenRedLightNode[m.ID] = true
+					emitted = true
+					infraList = append(infraList, infraRecord{
+						osmID:    m.ID,
+						osmType:  "node",
+						category: "red_light",
+						subtype:  "traffic_signals",
+						name:     firstNonEmpty(relName, "Kamera RedLight (czerwone światło)"),
+						maxspeed: r.Tags["maxspeed"],
+						tagsJSON: marshalTags(relTags),
+						wkt:      fmt.Sprintf("POINT(%.6f %.6f)", cp.lon, cp.lat),
+					})
+					if m.Role == "device" {
+						break
+					}
+				}
+			}
+			_ = emitted
+
+		case enf == "maxspeed" || r.Tags["highway"] == "speed_camera":
+			for _, m := range r.Members {
+				if m.Type == 0 && (m.Role == "device" || m.Role == "" || m.Role == "force" || m.Role == "from") {
 					if nodeObstacleFlags[m.ID]&nodeFlagCamera != 0 {
 						continue
 					}
@@ -549,11 +652,14 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 							osmType:  "node",
 							category: "speed_camera",
 							subtype:  "maxspeed",
-							name:     firstNonEmpty(r.Tags["name"], r.Tags["ref"], "Fotoradar"),
+							name:     firstNonEmpty(relName, "Fotoradar"),
 							maxspeed: r.Tags["maxspeed"],
-							tagsJSON: marshalTags(r.Tags),
+							tagsJSON: marshalTags(relTags),
 							wkt:      fmt.Sprintf("POINT(%.6f %.6f)", cp.lon, cp.lat),
 						})
+						if m.Role == "device" {
+							break
+						}
 					}
 				}
 			}
@@ -660,20 +766,39 @@ func saveIndexedDataToDB(
 			return fmt.Errorf("błąd deduplikacji osm_infrastructure: %w", err)
 		}
 
-		// Generowanie bramek początkowych i końcowych dla odcinkowych pomiarów prędkości (O(N) po osm_id)
+		// Generowanie bramek początkowych i końcowych dla odcinkowych pomiarów prędkości (grupowane po relacji/odcinku)
 		if _, err := tx.Exec(ctx, `
-			DELETE FROM osm_infrastructure WHERE category = 'average_speed_point';
+			DELETE FROM osm_infrastructure WHERE category = 'average_speed_point' AND subtype IN ('start', 'end');
 
-			WITH sections AS (
+			WITH merged_sections AS (
 				SELECT
-					osm_id,
-					COALESCE(NULLIF(name, ''), 'OPP') AS name,
-					COALESCE(maxspeed, '') AS maxspeed,
-					ST_StartPoint(geom) AS pt_start,
-					ST_EndPoint(geom) AS pt_end
+					MIN(osm_id) AS osm_id,
+					COALESCE(NULLIF(MAX(name), ''), 'OPP') AS name,
+					COALESCE(MAX(NULLIF(maxspeed, '')), '') AS maxspeed,
+					ST_LineMerge(ST_Collect(geom)) AS merged_geom
 				FROM osm_infrastructure
 				WHERE category = 'average_speed'
-				  AND GeometryType(geom) = 'LINESTRING'
+				  AND GeometryType(geom) IN ('LINESTRING', 'MULTILINESTRING')
+				GROUP BY COALESCE(NULLIF(tags->>'relation_id', ''), osm_id::text)
+			),
+			linestrings AS (
+				SELECT
+					osm_id,
+					name,
+					maxspeed,
+					(ST_Dump(merged_geom)).geom AS line_geom
+				FROM merged_sections
+				WHERE merged_geom IS NOT NULL
+			),
+			sections AS (
+				SELECT
+					osm_id,
+					name,
+					maxspeed,
+					ST_StartPoint(line_geom) AS pt_start,
+					ST_EndPoint(line_geom) AS pt_end
+				FROM linestrings
+				WHERE GeometryType(line_geom) = 'LINESTRING'
 			),
 			gates AS (
 				SELECT osm_id, name, maxspeed, pt_start AS geom, 'start' AS subtype FROM sections WHERE pt_start IS NOT NULL
@@ -741,15 +866,36 @@ func saveIndexedDataToDB(
 		}
 
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO osm_import_meta (file_name, file_size, imported_at)
-			VALUES ($1, $2, CURRENT_TIMESTAMP)
-			ON CONFLICT (file_name) DO UPDATE SET file_size = EXCLUDED.file_size, imported_at = CURRENT_TIMESTAMP
-		`, fileName, fileSize); err != nil {
+			INSERT INTO osm_import_meta (file_name, file_size, parser_version, imported_at)
+			VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+			ON CONFLICT (file_name) DO UPDATE SET
+				file_size = EXCLUDED.file_size,
+				parser_version = EXCLUDED.parser_version,
+				imported_at = CURRENT_TIMESTAMP
+		`, fileName, fileSize, currentParserVersion); err != nil {
 			return fmt.Errorf("błąd zapisu osm_import_meta: %w", err)
 		}
 
 		return nil
 	})
+}
+
+func isNegativeTag(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "", "no", "none", "false", "0":
+		return true
+	default:
+		return false
+	}
+}
+
+func copyTagsWithRelID(tags map[string]string, relID int64) map[string]string {
+	out := make(map[string]string, len(tags)+1)
+	for k, v := range tags {
+		out[k] = v
+	}
+	out["relation_id"] = strconv.FormatInt(relID, 10)
+	return out
 }
 
 func classifyNodeInfrastructure(tags map[string]string) (category, subtype string) {
@@ -758,18 +904,25 @@ func classifyNodeInfrastructure(tags map[string]string) (category, subtype strin
 	enf := tags["enforcement"]
 
 	if enf == "average_speed" {
-		return "average_speed", "camera"
+		return "average_speed_point", "camera"
+	}
+	if enf == "traffic_signals" {
+		return "red_light", "traffic_signals"
 	}
 	if hw == "speed_camera" || enf == "maxspeed" || (tags["man_made"] == "monitoring_station" && tags["monitoring:speed"] == "yes") {
 		return "speed_camera", firstNonEmpty(enf, "maxspeed")
 	}
-	if hw == "traffic_signals" || tags["traffic_signals"] != "" || tags["crossing"] == "traffic_signals" {
+	if tags["contact:webcam"] != "" || tags["url:webcam"] != "" ||
+		(tags["man_made"] == "surveillance" && strings.HasPrefix(strings.ToLower(firstNonEmpty(tags["url"], tags["website"])), "http")) {
+		return "webcam", firstNonEmpty(tags["surveillance:type"], "webcam")
+	}
+	if hw == "traffic_signals" || (!isNegativeTag(tags["traffic_signals"])) || tags["crossing"] == "traffic_signals" {
 		return "traffic_signals", firstNonEmpty(tags["traffic_signals"], "signals")
 	}
-	if tc != "" && tc != "no" {
+	if !isNegativeTag(tc) {
 		return "speed_bump", tc
 	}
-	if hw == "crossing" || tags["footway"] == "crossing" || tags["cycleway"] == "crossing" || tags["crossing"] != "" {
+	if hw == "crossing" || tags["footway"] == "crossing" || tags["cycleway"] == "crossing" || !isNegativeTag(tags["crossing"]) {
 		return "crossing", firstNonEmpty(tags["crossing"], "marked")
 	}
 	return "", ""

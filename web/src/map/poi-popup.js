@@ -12,9 +12,19 @@ const POI_LAYERS_ONLY = [
   'Punkty POI/Sklepy i usługi'
 ];
 
+const ENFORCEMENT_LAYERS = [
+  'Infrastruktura drogowa/Fotoradary',
+  'Infrastruktura drogowa/Odcinkowe pomiary prędkości',
+  'Infrastruktura drogowa/Odcinkowe pomiary prędkości - znaki',
+  'Infrastruktura drogowa/Kamery RedLight'
+];
+
 const INFRA_CATEGORIES = new Set([
   'speed_camera',
   'avg_speed_camera',
+  'average_speed',
+  'average_speed_point',
+  'red_light',
   'speed_bump',
   'crossing',
   'traffic_signals'
@@ -108,6 +118,81 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
     });
   }
 
+  function getActiveEnforcementLayers() {
+    return ENFORCEMENT_LAYERS.filter((id) => {
+      try {
+        return map.getLayer(id) && map.getLayoutProperty(id, 'visibility') !== 'none';
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  function buildEnforcementPopupDom(props, coords) {
+    const cat = String(props.category || '');
+    const catTitle =
+      cat === 'red_light'
+        ? 'Kamera RedLight (czerwone światło)'
+        : cat === 'average_speed' || cat === 'average_speed_point'
+          ? 'Odcinkowy pomiar prędkości (OPP)'
+          : 'Fotoradar stacjonarny';
+    const title = props.name || catTitle;
+
+    const container = document.createElement('div');
+    container.className = 'poi-click-card';
+
+    const headerRow = document.createElement('div');
+    headerRow.style.display = 'flex';
+    headerRow.style.alignItems = 'center';
+    headerRow.style.justifyContent = 'space-between';
+    headerRow.style.gap = '8px';
+
+    const catEl = document.createElement('div');
+    catEl.className = 'poi-click-cat';
+    catEl.textContent = catTitle;
+    headerRow.appendChild(catEl);
+
+    if (props.maxspeed) {
+      const limitNum = String(props.maxspeed).replace(/[^\d]/g, '');
+      if (limitNum) {
+        const badge = document.createElement('span');
+        badge.className = 'speed-limit-badge';
+        badge.textContent = limitNum;
+        badge.title = `Ograniczenie prędkości: ${limitNum} km/h`;
+        headerRow.appendChild(badge);
+      }
+    }
+    container.appendChild(headerRow);
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'poi-click-title';
+    titleEl.textContent = title;
+    container.appendChild(titleEl);
+
+    const rows = [];
+    if (props.road_ref) rows.push(['Droga', props.road_ref]);
+    if (props.locality) rows.push(['Miejscowość', props.locality]);
+    if (props.maxspeed) rows.push(['Limit prędkości', `${String(props.maxspeed).replace(/[^\d]/g, '') || props.maxspeed} km/h`]);
+    if (props.direction) rows.push(['Kierunek', props.direction]);
+    if (props.device_model) rows.push(['Urządzenie', props.device_model]);
+    rows.push(['Źródło', props.source || 'CANARD / OSM']);
+    rows.push(['Współrzędne', formatLatLon(coords[1], coords[0], 5)]);
+
+    const table = document.createElement('table');
+    table.className = 'poi-click-table';
+    for (const [k, v] of rows) {
+      const tr = table.insertRow();
+      const tdKey = tr.insertCell();
+      tdKey.className = 'poi-click-key';
+      tdKey.textContent = `${k}:`;
+      const tdVal = tr.insertCell();
+      tdVal.className = 'poi-click-val';
+      tdVal.textContent = String(v);
+    }
+    container.appendChild(table);
+    return container;
+  }
+
   let rafPending = false;
   let lastMouseEvent = null;
 
@@ -162,6 +247,19 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
     if (routePlanner && routePlanner.classList.contains('active')) return;
     if (document.body.classList.contains('playback-mode')) return;
     if (isStyleStudioOpen?.()) return;
+
+    const activeEnforcement = getActiveEnforcementLayers();
+    if (activeEnforcement.length > 0) {
+      const eBbox = [[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]];
+      const enfFeatures = map.queryRenderedFeatures(eBbox, { layers: activeEnforcement });
+      if (enfFeatures && enfFeatures.length > 0) {
+        const ef = enfFeatures[0];
+        const eCoords = ef.geometry?.type === 'Point' ? ef.geometry.coordinates : [e.lngLat.lng, e.lngLat.lat];
+        hoverPopup.remove();
+        clickPopup.setLngLat(eCoords).setDOMContent(buildEnforcementPopupDom(ef.properties || {}, eCoords)).addTo(map);
+        return;
+      }
+    }
 
     const activeLayers = getActivePoiLayers();
     if (activeLayers.length === 0) return;

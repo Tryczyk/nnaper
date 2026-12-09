@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/cors"
 
 	"nnaper/internal/auth"
+	"nnaper/internal/canard"
 	"nnaper/internal/config"
 	"nnaper/internal/dates"
 	"nnaper/internal/db"
@@ -72,6 +73,7 @@ func main() {
 	osmService := osm.NewService(database.Pool)
 	osmUpdater := osm.NewUpdater(database.Pool, cfg, routingService.InvalidateGraphCache)
 	discoveryService := discovery.NewService(database.Pool, cfg.OSMPBFPath)
+	canardService := canard.NewService(database.Pool, cfg.CanardSyncBbox, nil)
 
 	var bgWG sync.WaitGroup
 
@@ -83,6 +85,9 @@ func main() {
 			log.Printf("[NNAPER OSM WARNING] Indeksowanie PBF: %v\n", err)
 		}
 	}()
+
+	// Inicjalizacja bazy CANARD (fotoradary, OPP, RedLight) oraz opcjonalna synchronizacja Overpass w tle
+	canardService.StartAutoSync(ctx, cfg.CanardAutoSync)
 
 	// Uruchomienie harmonogramu automatycznych aktualizacji przyrostowych PBF (anacron / catch-up / nocne)
 	osmUpdater.StartScheduler(ctx)
@@ -150,8 +155,9 @@ func main() {
 		api.Get("/poi/{z}/{x}/{y}.pbf", osmService.HandleGetPOITile)
 		api.Get("/poi/details", osmService.HandleGetPOIDetails)
 
-		// Status aktualizacji OSM
+		// Status aktualizacji OSM oraz rejestru CANARD (fotoradary, OPP, RedLight)
 		api.Get("/osm/update/status", osmUpdater.HandleGetStatus)
+		api.Get("/canard/status", canardService.HandleStatus)
 
 		// Lokalny serwis geokodowania i wyszukiwania adresów (100% offline, kompatybilny z Photon)
 		api.With(geocodeLimiter.Middleware).Get("/geocode/api", osmService.HandleGeocodeSearch)
@@ -195,8 +201,10 @@ func main() {
 				httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 			})
 
-			// Ręczne wywołanie aktualizacji przyrostowych .osm.pbf — wyłącznie dla administratora (RBAC)
+			// Ręczne wywołanie aktualizacji przyrostowych .osm.pbf oraz synchronizacji CANARD — wyłącznie dla administratora (RBAC)
 			protected.With(auth.RequireAdmin()).Post("/osm/update/trigger", osmUpdater.HandleTriggerUpdate)
+			protected.With(auth.RequireAdmin(), refreshLimiter.Middleware).Post("/canard/sync", canardService.HandleSync)
+			protected.With(auth.RequireAdmin()).Post("/canard/import", canardService.HandleImport)
 
 			// Punkty telemetryczne (epoki) — edycja manualna, batchowa, zaznaczanie ramką i playback
 			protected.Get("/epoch/{epoch_id}", epochsService.HandleGetEpoch)
