@@ -12,6 +12,7 @@
   <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
   <script src="https://unpkg.com/pmtiles@3.0.7/dist/pmtiles.js"></script>
   <link rel="stylesheet" href="styles.css?v=20261115_parser_filter_selectors" />
+  <link rel="stylesheet" href="discovery.css" />
 </head>
 
 <body>
@@ -62,6 +63,10 @@
             <span class="toggle-switch"></span>
           </button>
         </div>
+        <button id="btn-open-discovery-panel" class="discovery-panel-open-btn" type="button"
+          title="Otwórz statystyki odkrycia sieci drogowej (Świat - Ulica)">
+          <span>Statystyki odkrycia</span>
+        </button>
       </div>
       <div id="tree-container"></div>
 
@@ -1222,6 +1227,66 @@
         <button id="btn-view-map-parser" class="export-btn-success" type="button" style="display: none;">
           Pokaż na mapie
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Statystyk Odkrycia (9 poziomow: Swiat -> Ulica) -->
+  <div id="discovery-stats-modal" class="export-modal-backdrop" style="display: none;" aria-hidden="true">
+    <div class="discovery-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="discovery-modal-title">
+      <div class="discovery-header">
+        <div class="discovery-header-left">
+          <div>
+            <h3 id="discovery-modal-title">Statystyki odkrycia (Świat &rarr; Ulica)</h3>
+            <p class="discovery-header-subtitle">Pokrycie sieci drogowej i ulic dla załadowanych danych OSM</p>
+          </div>
+        </div>
+        <div class="discovery-header-actions">
+          <select id="discovery-profile-select" class="discovery-select" title="Wybierz profil aktywności">
+            <option value="">Wszystkie profile</option>
+          </select>
+          <button type="button" id="btn-discovery-refresh" class="discovery-btn" title="Przelicz i odśwież pokrycie">Odśwież</button>
+          <button type="button" id="btn-close-discovery" class="export-close-btn" title="Zamknij">&times;</button>
+        </div>
+      </div>
+
+      <div class="discovery-body">
+        <div id="discovery-indexing-banner" class="discovery-banner discovery-banner-info" style="display: none;"></div>
+        <div id="discovery-error-banner" class="discovery-banner discovery-banner-error" style="display: none;"></div>
+
+        <div id="discovery-levels-bar" class="discovery-levels-bar"></div>
+
+        <div id="discovery-nav-row" class="discovery-nav-row">
+          <button type="button" id="btn-discovery-back" class="discovery-btn">&larr; Wstecz</button>
+          <div id="discovery-breadcrumbs" class="discovery-breadcrumbs"></div>
+        </div>
+
+        <div id="discovery-toolbar" class="discovery-toolbar">
+          <div class="discovery-search-wrap">
+            <input type="search" id="discovery-search-input" class="discovery-input" role="searchbox"
+              placeholder="Szukaj jednostki lub ulicy..." autocomplete="off" autocorrect="off" autocapitalize="off"
+              spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" />
+          </div>
+          <label class="discovery-check-label">
+            <input type="checkbox" id="chk-discovery-global-search" />
+            <span>Szukaj wszędzie</span>
+          </label>
+          <select id="discovery-sort-select" class="discovery-select" title="Sortowanie">
+            <option value="coverage_desc">Pokrycie % (malejąco)</option>
+            <option value="coverage_asc">Pokrycie % (rosnąco)</option>
+            <option value="covered_desc">Odkryte km (malejąco)</option>
+            <option value="length_desc">Długość dróg (malejąco)</option>
+            <option value="name_asc">Nazwa (A-Z)</option>
+          </select>
+          <label class="discovery-check-label">
+            <input type="checkbox" id="chk-discovery-visited-only" />
+            <span>Tylko odwiedzone</span>
+          </label>
+        </div>
+
+        <div id="discovery-summary-card" class="discovery-summary-card"></div>
+        <div id="discovery-results-list" class="discovery-results-list"></div>
+        <div id="discovery-pagination" class="discovery-pagination"></div>
       </div>
     </div>
   </div>

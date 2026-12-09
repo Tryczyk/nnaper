@@ -9,3 +9,5 @@ import './route-manager.js';
 import './export-manager.js';
 import './parser-manager.js';
 import './features-manager.js';
+import './discovery-ui.js';
+import './discovery-manager.js';

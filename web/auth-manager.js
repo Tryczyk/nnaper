@@ -419,6 +419,7 @@
               <button type="button" data-dir="west" class="extreme-pt-btn" style="padding:3px 5px; font-size:10px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); color:#fbbf24; border-radius:4px; cursor:pointer; text-align:left;">W: --</button>
             </div>
           </div>
+          <button type="button" id="btn-open-discovery-stats" class="discovery-account-open-btn" title="Otwórz statystyki odkrycia (Świat - Ulica)">Statystyki odkrycia</button>
         </div>
       `;
       card.appendChild(statsBox);
