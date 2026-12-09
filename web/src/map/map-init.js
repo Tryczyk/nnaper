@@ -4,6 +4,7 @@ import * as pmtiles from 'pmtiles';
 import { getFetchCredentials } from '../core/api.js';
 import { getApiBaseUrl } from '../core/config.js';
 import { events, EVENTS } from '../core/events.js';
+import { formatMapHash, parseMapHash } from '../core/geo.js';
 import { buildMapStyle, registerInfrastructureMapIcons } from './layers.js';
 
 let protocolRegistered = false;
@@ -46,8 +47,9 @@ function registerPmTilesProtocol() {
 }
 
 class MapPaletteControl {
-  constructor({ onToggleStyleStudio }) {
+  constructor({ onToggleStyleStudio, onToggleMeasure }) {
     this._onToggleStyleStudio = onToggleStyleStudio;
+    this._onToggleMeasure = onToggleMeasure;
   }
 
   onAdd(map) {
@@ -74,6 +76,27 @@ class MapPaletteControl {
       }
     });
     this._container.appendChild(btn);
+
+    const measureBtn = document.createElement('button');
+    measureBtn.type = 'button';
+    measureBtn.id = 'btn-map-measure-control';
+    measureBtn.className = 'map-custom-ctrl-btn';
+    measureBtn.title = 'Miarka odległości i powierzchni';
+    measureBtn.setAttribute('aria-label', 'Miarka odległości i powierzchni');
+    measureBtn.setAttribute('aria-pressed', 'false');
+    measureBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/>
+      <path d="m14.5 12.5 2-2"/>
+      <path d="m11.5 9.5 2-2"/>
+      <path d="m8.5 6.5 2-2"/>
+      <path d="m17.5 15.5 2-2"/>
+    </svg>`;
+    measureBtn.addEventListener('click', () => {
+      if (typeof this._onToggleMeasure === 'function') {
+        this._onToggleMeasure();
+      }
+    });
+    this._container.appendChild(measureBtn);
     return this._container;
   }
 
@@ -85,21 +108,22 @@ class MapPaletteControl {
   }
 }
 
-export function createMap({ onToggleStyleStudio } = {}) {
+export function createMap({ onToggleStyleStudio, onToggleMeasure } = {}) {
   registerPmTilesProtocol();
 
   const style = buildMapStyle();
   const apiBase = getApiBaseUrl();
   const credentialsMode = getFetchCredentials();
+  const initialHash = typeof window !== 'undefined' ? parseMapHash(window.location.hash) : null;
 
   const map = new maplibregl.Map({
     container: 'map',
-    center: [18.6466, 54.352],
-    zoom: 13,
+    center: initialHash ? [initialHash.lng, initialHash.lat] : [18.6466, 54.352],
+    zoom: initialHash ? initialHash.zoom : 13,
     minZoom: 1,
     maxZoom: 18,
-    pitch: 0,
-    bearing: 0,
+    pitch: initialHash ? initialHash.pitch : 0,
+    bearing: initialHash ? initialHash.bearing : 0,
     maxPitch: 60,
     fadeDuration: 0,
     attributionControl: false,
@@ -128,9 +152,50 @@ export function createMap({ onToggleStyleStudio } = {}) {
 
   registerInfrastructureMapIcons(map);
 
-  map.addControl(new MapPaletteControl({ onToggleStyleStudio }), 'bottom-right');
+  map.addControl(new MapPaletteControl({ onToggleStyleStudio, onToggleMeasure }), 'bottom-right');
   map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'bottom-right');
   map.addControl(new maplibregl.ScaleControl({ maxWidth: 120, unit: 'metric' }), 'bottom-left');
+
+  if (typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function') {
+    let hashSyncTimer = null;
+    let applyingExternalHash = false;
+    map.on('moveend', () => {
+      if (applyingExternalHash) return;
+      clearTimeout(hashSyncTimer);
+      hashSyncTimer = setTimeout(() => {
+        const c = map.getCenter();
+        const nextHash = formatMapHash({
+          zoom: map.getZoom(),
+          lat: c.lat,
+          lng: c.lng,
+          bearing: map.getBearing(),
+          pitch: map.getPitch()
+        });
+        if (nextHash && window.location.hash !== nextHash) {
+          try {
+            window.history.replaceState(null, '', nextHash);
+          } catch {
+            // ignore history security restrictions
+          }
+        }
+      }, 300);
+    });
+
+    window.addEventListener('hashchange', () => {
+      const parsed = parseMapHash(window.location.hash);
+      if (!parsed) return;
+      applyingExternalHash = true;
+      map.jumpTo({
+        center: [parsed.lng, parsed.lat],
+        zoom: parsed.zoom,
+        bearing: parsed.bearing,
+        pitch: parsed.pitch
+      });
+      setTimeout(() => {
+        applyingExternalHash = false;
+      }, 100);
+    });
+  }
 
   map.on('error', (e) => {
     const err = e?.error || e;

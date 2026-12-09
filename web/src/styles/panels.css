@@ -1741,3 +1741,99 @@ input:-webkit-autofill:active {
   opacity: 0.6;
   cursor: wait;
 }
+
+/* Miarka odległości i powierzchni */
+#btn-map-measure-control.active {
+  background-color: #0284c7 !important;
+  color: #ffffff !important;
+}
+
+.measure-hud {
+  position: fixed;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 42;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  padding: 7px 12px;
+  background: rgba(15, 23, 42, 0.94);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  color: #f8fafc;
+}
+
+.measure-hud.hidden {
+  display: none !important;
+}
+
+.measure-hud-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.measure-hud-badge {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.measure-hud-text {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #f1f5f9;
+}
+
+.measure-hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.measure-hud-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.measure-hud-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.measure-hud-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.measure-hud-close {
+  padding: 2px 7px;
+  font-size: 15px;
+  line-height: 1.1;
+}
+
+.measure-hud-close:hover {
+  background: rgba(239, 68, 68, 0.25) !important;
+  border-color: rgba(239, 68, 68, 0.6) !important;
+  color: #fecaca !important;
+}

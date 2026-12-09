@@ -246,6 +246,7 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
     const routePlanner = document.getElementById('route-planner-panel');
     if (routePlanner && routePlanner.classList.contains('active')) return;
     if (document.body.classList.contains('playback-mode')) return;
+    if (document.body.classList.contains('measure-mode')) return;
     if (isStyleStudioOpen?.()) return;
 
     const activeEnforcement = getActiveEnforcementLayers();

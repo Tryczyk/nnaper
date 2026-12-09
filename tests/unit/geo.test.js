@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computePolygonAreaSqMeters,
+  computePolylineDistanceMeters,
   createBoundedMap,
   escapeXml,
+  formatAreaPL,
   formatCoord,
+  formatDistancePL,
   formatLatLon,
+  formatMapHash,
   haversineKm,
   haversineMeters,
+  parseMapHash,
   sanitizeCsvCell,
   sanitizeDatesTree
 } from '../../web/src/core/geo.js';
@@ -54,5 +60,59 @@ describe('core/geo', () => {
     expect(map.has('a')).toBe(false);
     expect(map.get('b')).toBe(2);
     expect(map.get('c')).toBe(3);
+  });
+
+  it('computes polyline distance and spherical polygon area accurately', () => {
+    const poly = [
+      [18.6466, 54.352],
+      [18.662, 54.352],
+      [18.662, 54.361],
+      [18.6466, 54.361]
+    ];
+    // ~1.0 km E-W x ~1.0 km N-S rectangle at 54.35N => ~1.0 km² = 1_000_000 m²
+    const dist = computePolylineDistanceMeters(poly);
+    expect(dist).toBeGreaterThan(2900);
+    expect(dist).toBeLessThan(3100);
+
+    const area = computePolygonAreaSqMeters(poly);
+    expect(area).toBeGreaterThan(950000);
+    expect(area).toBeLessThan(1050000);
+
+    expect(computePolylineDistanceMeters([[18.6, 54.3]])).toBe(0);
+    expect(computePolygonAreaSqMeters([[18.6, 54.3], [18.7, 54.3]])).toBe(0);
+  });
+
+  it('formats Polish distances and areas across scales', () => {
+    expect(formatDistancePL(450)).toBe('450 m');
+    expect(formatDistancePL(2450)).toBe('2,45 km');
+    expect(formatDistancePL(42300)).toBe('42,3 km');
+    expect(formatAreaPL(4250)).toBe('4250 m²');
+    expect(formatAreaPL(35000)).toBe('3,50 ha');
+    expect(formatAreaPL(2500000)).toBe('2,50 km²');
+  });
+
+  it('parses and formats URL map camera hashes with validation', () => {
+    expect(parseMapHash('#13.50/54.35200/18.64660')).toEqual({
+      zoom: 13.5,
+      lat: 54.352,
+      lng: 18.6466,
+      bearing: 0,
+      pitch: 0
+    });
+    expect(parseMapHash('#11.00/52.23/21.01/-30/45')).toEqual({
+      zoom: 11,
+      lat: 52.23,
+      lng: 21.01,
+      bearing: -30,
+      pitch: 45
+    });
+    expect(parseMapHash('')).toBeNull();
+    expect(parseMapHash('#invalid/54/18')).toBeNull();
+    expect(parseMapHash('#99/54/18')).toBeNull();
+    expect(parseMapHash('#10/95/18')).toBeNull();
+
+    expect(formatMapHash({ zoom: 13, lat: 54.352, lng: 18.6466 })).toBe('#13.00/54.35200/18.64660');
+    expect(formatMapHash({ zoom: 9.5, lat: 52.23, lng: 21.01, bearing: 45, pitch: 30 })).toBe('#9.50/52.2300/21.0100/45/30');
+    expect(formatMapHash({ zoom: Number.NaN, lat: 54, lng: 18 })).toBe('');
   });
 });
