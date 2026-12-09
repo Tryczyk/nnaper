@@ -14,11 +14,13 @@ Wysokowydajna, self-hosted platforma kartograficzna i telemetryczna zbudowana w 
 
 ### 1. Warstwy na żywo (100% darmowe, otwarte API — zero kluczy wymaganych na start)
 Wszystkie źródła zewnętrzne są buforowane i bezpiecznie proxy-owane przez backend Go (`/api/live/*`):
-* **Samoloty na żywo (ADS-B)** (`/api/live/aircraft`): `adsb.lol` z automatycznym fallbackiem na `adsb.fi` i `OpenSky Network` — obracane ikony zgodne z kursem, wysokość (m / ft), prędkość (km/h / kt), prędkość pionowa, squawk, rejestracja i typ maszyny.
-* **Statki na żywo (AIS)** (`/api/live/ships`): `Fintraffic Digitraffic Marine AIS` (CC BY 4.0, pokrywa Bałtyk, Zatokę Gdańską, Gdynię, Gdańsk i Skandynawię) ze złączeniem metadanych statków (nazwa, MMSI, typ po polsku, prędkość SOG, kurs, port docelowy, zanurzenie).
-* **Kamery drogowe na żywo** (`/api/live/cameras` + proxy `/api/live/camera-image`): agregacja `TRISTAR Gdynia (ZDiZ)`, `EismoInfo (LT)`, `Fintraffic Digitraffic WeatherCam` (812 stacji), lokalnych kamer `OpenStreetMap` (`contact:webcam`) oraz opcjonalnie `Windy Webcams API v3` (`WINDY_WEBCAMS_API_KEY`). Proxy klatek JPEG wymusza ścisłą allowlistę domen (ochrona SSRF) oraz weryfikację MIME `image/*`.
+* **Samoloty na żywo (ADS-B)** (`/api/live/aircraft`): pełny zasięg widoku mapy — wielokomórkowe kafelkowanie `adsb.lol` / `adsb.fi` dla widoku regionalnego oraz buforowany globalny snapshot `OpenSky Network` przy dużym oddaleniu (Europa / świat) z obracanymi ikonami kursu, wysokością, prędkością, prędkością pionową, squawk, rejestracją i typem maszyny.
+* **Statki na żywo (AIS)** (`/api/live/ships`, globalne kafelki wektorowe MVT `/api/live/ships/tiles/{z}/{x}/{y}.pbf`, szczegóły `/api/live/ships/vessel/{mmsi}` i historia trasy `/api/live/ships/vessel/{mmsi}/track`): globalna sieć `Open Waters AIS` z fallbackiem `Fintraffic Digitraffic Marine AIS` (CC BY 4.0) oraz przyciskiem **„Pokaż ślad rejsu (AIS)”** rysującym historyczną trajektorię wybranej jednostki na mapie.
+* **Kamery drogowe na żywo** (`/api/live/cameras` + proxy `/api/live/camera-image`): agregacja aktywnych kamer `EismoInfo (LT — dekodowanie LKS-94, 314 kamer)`, `Fintraffic Digitraffic WeatherCam` (aktywne presety z 812 stacji), `Vegagerðin (IS — 166 kamer)`, filtrowanych aktywnych kamer `TRISTAR Gdynia (ZDiZ)`, lokalnych kamer `OpenStreetMap` (`contact:webcam`) oraz opcjonalnie `Windy Webcams API v3` (`WINDY_WEBCAMS_API_KEY`). Proxy klatek JPEG wymusza ścisłą allowlistę domen (ochrona SSRF) oraz weryfikację MIME `image/*`.
+* **Pogoda i ostrzeżenia IMGW-PIB** (`/api/live/weather`): 62 polskie stacje synoptyczne (`danepubliczne.imgw.pl`) z temperaturą, wiatrem, opadem, ciśnieniem, wilgotnością oraz kolorowymi alertami ostrzeżeń meteorologicznych IMGW (stopień 1–3).
+* **Komunikacja miejska na żywo (ZTM Gdańsk)** (`/api/live/transit`): aktualne pozycje GPS autobusów i tramwajów (`Otwarty Gdańsk`, CC0) z linią, kierunkiem, prędkością i punktualnością.
 * **Utrudnienia i zdarzenia drogowe** (`/api/live/incidents`): agregacja otwartych źródeł `Autobahn.de`, `Fintraffic Digitraffic Traffic Messages` oraz komunikatów `Gdańsk ZTM (Otwarte Dane)`.
-* **Radar opadów pogodowych** (`/api/live/radar`): warstwa rastrowa opadów na żywo z `RainViewer`.
+* **Animowany radar opadów pogodowych** (`/api/live/radar`): 2-godzinna pętla opadów na żywo z `RainViewer` z pływającym odtwarzaczem osi czasu (`⏮`, `▶/⏸`, `⏭`, suwak klatek, czas lokalny).
 
 ### 2. Pełna baza Fotoradarów, OPP i RedLight (OSM + CANARD GITD)
 * **Ulepszony indeksator `.osm.pbf` (`internal/osm`)**:
@@ -41,10 +43,12 @@ Wszystkie źródła zewnętrzne są buforowane i bezpiecznie proxy-owane przez b
 * Indeksowanie granic administracyjnych i sieci ulic bezpośrednio z `.osm.pbf` (globalna kompatybilność dla dowolnego regionu świata; domyślnie `pomorskie.osm.pbf`).
 * Izolowane per profil i per użytkownik wyliczanie pokrycia dróg (`/api/discovery/overview`, `/units`, `/search`, `/map-streets`, `/refresh`).
 
-### 5. Zaawansowany Planer Tras + Kalkulator Paliwa
+### 5. Zaawansowany Planer Tras + Raport Trasy (CANARD + IMGW) + Kalkulator Paliwa
 * Grafowy silnik A* w RAM (`internal/routing`) podzielony na moduły (`types`, `graph`, `planner`, `autoroute`, `waypoints`, `handlers`):
   * Strefy unikania z indywidualnym promieniem, wagi przeszkód (progi, przejścia, sygnalizacja, ronda, skrzyżowania, autostrady, już przebyte drogi), generator tras rekreacyjnych (pętle i otwarte), eksport **GPX 1:1** i linki **Google Maps**.
+  * **Raport trasy (CANARD + IMGW)** (`POST /api/route/briefing`): po wyznaczeniu dowolnej trasy PostGIS skanuje korytarz 75 m wzdłuż polilinii pod kątem fotoradarów, odcinków OPP i kamer RedLight (posortowanych kilometrażem od startu, klikalne — natychmiastowy przelot mapy) oraz pobiera aktualną pogodę i aktywne ostrzeżenia IMGW-PIB na starcie, w połowie trasy i u celu.
   * **Kalkulator paliwa i kosztu przejazdu**: konfigurowalne spalanie (`L/100 km`) i cena paliwa (`zł/L`) wyliczane natychmiast pod statystykami każdej trasy.
+  * **Narzędzia kartograficzne**: interaktywna **miarka odległości i powierzchni** (dystans, obwód, pole geodezyjne, etykiety odcinków, `Backspace`/`Esc`, kopiowanie współrzędnych) oraz trwała synchronizacja pozycji kamery z **hashem URL** (`#zoom/lat/lng[/bearing/pitch]`).
 
 ### 6. Bezpieczeństwo i Architektura
 * **Sesje i CSRF**: tokeny sesji przechowywane wyłącznie w ciasteczku **`HttpOnly; SameSite=Lax`** (`nnaper_session`, opcjonalnie `Secure` przez `COOKIE_SECURE=true`) oraz nagłówku `Authorization: Bearer` dla klientów API. Mutujące żądania przeglądarki chronione wzorcem double-submit CSRF (`nnaper_csrf` + `X-CSRF-Token`). Zero tokenów w `localStorage` i zero `?token=` w URL.
@@ -74,7 +78,7 @@ nnaper/
 │   ├── features/               # Kafelkowa heatmapa PNG / MVT
 │   ├── httpx/                  # Wspólne helpery JSON/błędów, walidacja UUID/dat, rate limiter
 │   ├── jobs/                   # Kolejka zadań parsowania w tle z atomic state persistence
-│   ├── live/                   # Proxy na żywo: ADS-B, AIS, kamery (+SSRF proxy), utrudnienia, RainViewer
+│   ├── live/                   # Proxy na żywo: ADS-B, globalny AIS + ślady, kamery, IMGW, ZTM, radar, Route Briefing
 │   ├── osm/                    # Indeksator .osm.pbf, kafelki MVT infra/POI, lokalny geokoder, auto-updater
 │   ├── parser/                 # Strumieniowy parser NMEA/GPX/CSV + OSRM map matching
 │   ├── routing/                # Modułowy silnik grafowy A*, auto-route, waypoints
@@ -84,8 +88,8 @@ nnaper/
 │   ├── index.html              # Główny szablon SPA
 │   └── src/
 │       ├── core/               # api, config, dom, drag-drop, events, geo, storage
-│       ├── map/                # map-init, layers, layer-config, layer-tree, style-studio, heatmap, poi-popup, search-bar, satellites, geolocation
-│       ├── features/           # auth/, discovery/, export/ (+ gif-worker), live/, parser/, playback/, routing/
+│       ├── map/                # map-init (+ hash sync), layers, layer-config, layer-tree, style-studio, heatmap, poi-popup, search-bar, satellites, geolocation
+│       ├── features/           # auth/, discovery/, export/ (+ gif-worker), live/, measure/, parser/, playback/, routing/
 │       ├── styles/             # Modularny CSS (tokens, base, panels, route-planner, playback, style-studio, export, parser, discovery, responsive)
 │       └── main.js             # Czysty punkt wejścia (zero window.*)
 ├── tests/
