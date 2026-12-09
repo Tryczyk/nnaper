@@ -628,8 +628,8 @@
       const layerExists = !!map.getLayer(layerId);
       const outlineId = `${layerId}-outline-line`;
 
-      // Widoczność
-      if (saved.visibility !== undefined) {
+      // Widoczność (widocznością śladu GPS steruje wyłącznie filtr czasu w app.js)
+      if (saved.visibility !== undefined && layerId !== 'GPS / Ślad trasy' && layerId !== 'GPS / Ślad trasy / linie') {
         if (layerExists) {
           map.setLayoutProperty(layerId, 'visibility', saved.visibility);
         }
@@ -979,14 +979,14 @@
       pCheckbox.checked = initialCatChecked;
       pCheckbox.addEventListener('click', (e) => e.stopPropagation());
 
+      const isGpsGroup = groupName.trim() === 'GPS';
       const pTitle = document.createElement('span');
-      pTitle.innerText = groupName;
+      pTitle.innerText = isGpsGroup ? 'Ślady GPS' : groupName;
 
       label.appendChild(dragHandle);
       label.appendChild(pCheckbox);
       label.appendChild(pTitle);
 
-      const isGpsGroup = groupName.trim() === 'GPS';
       const arrow = document.createElement('span');
       arrow.className = isGpsGroup ? 'arrow' : 'arrow collapsed';
       arrow.innerHTML = '&#9660;';
@@ -996,97 +996,6 @@
 
       const childrenBox = document.createElement('div');
       childrenBox.className = isGpsGroup ? 'node-children' : 'node-children collapsed';
-
-      if (isGpsGroup) {
-        const modeHolder = document.createElement('div');
-        modeHolder.className = 'track-mode-holder';
-        modeHolder.style.cssText = 'padding: 4px 0 8px 0; border-bottom: 1px dashed #334155; margin-bottom: 6px; display: flex; flex-direction: column; gap: 4px;';
-
-        const modeLabel = document.createElement('label');
-        modeLabel.htmlFor = 'select-track-mode';
-        modeLabel.style.cssText = 'font-size: 10.5px; color: #94a3b8; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;';
-        modeLabel.innerText = 'Styl wyświetlania tras:';
-
-        const selectMode = document.createElement('select');
-        selectMode.id = 'select-track-mode';
-        selectMode.className = 'sidebar-select track-mode-select';
-        selectMode.style.cssText = 'cursor: pointer; font-size: 11.5px; padding: 5px 8px; background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 4px; outline: none; width: 100%; box-sizing: border-box;';
-
-        const optRaw = document.createElement('option');
-        optRaw.value = 'raw';
-        optRaw.innerText = 'Surowe pozycje GPS';
-
-        const optSnapped = document.createElement('option');
-        optSnapped.value = 'snapped';
-        optSnapped.innerText = 'Zsnapowane pozycje GPS';
-
-        const optOsm = document.createElement('option');
-        optOsm.value = 'osm';
-        optOsm.innerText = 'Zaznaczone ścieżki OSM';
-
-        selectMode.appendChild(optRaw);
-        selectMode.appendChild(optSnapped);
-        selectMode.appendChild(optOsm);
-
-        let initialMode = localStorage.getItem('nnaper_track_mode');
-        if (!initialMode || !['raw', 'snapped', 'osm'].includes(initialMode)) {
-          initialMode = (localStorage.getItem('nnaper_snap_roads') === 'true') ? 'snapped' : 'raw';
-        }
-        selectMode.value = initialMode;
-
-        selectMode.addEventListener('click', (e) => e.stopPropagation());
-        selectMode.addEventListener('change', (e) => {
-          e.stopPropagation();
-          const newMode = e.target.value;
-          if (typeof window.setTrackMode === 'function') {
-            window.setTrackMode(newMode);
-          }
-        });
-
-        const lodHolder = document.createElement('div');
-        lodHolder.style.cssText = 'padding: 6px 0 2px 0; display: flex; flex-direction: column; gap: 4px;';
-
-        const lodLabel = document.createElement('label');
-        lodLabel.htmlFor = 'select-track-lod';
-        lodLabel.style.cssText = 'font-size: 10.5px; color: #94a3b8; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;';
-        lodLabel.innerText = 'Precyzja śladu (LOD):';
-
-        const selectLod = document.createElement('select');
-        selectLod.id = 'select-track-lod';
-        selectLod.className = 'sidebar-select track-lod-select';
-        selectLod.style.cssText = 'cursor: pointer; font-size: 11.5px; padding: 5px 8px; background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 4px; outline: none; width: 100%; box-sizing: border-box;';
-
-        const optAuto = document.createElement('option');
-        optAuto.value = 'auto';
-        optAuto.innerText = 'Inteligentny LOD (Płynny rok, atomy przy zbliżeniu)';
-
-        const optAtomic = document.createElement('option');
-        optAtomic.value = 'atomic';
-        optAtomic.innerText = 'Wymuś zawsze atomowo (Wszystkie punkty w oddaleniu)';
-
-        selectLod.appendChild(optAuto);
-        selectLod.appendChild(optAtomic);
-
-        const isAtomicForced = (localStorage.getItem('nnaper_track_atomic_forced') === 'true');
-        selectLod.value = isAtomicForced ? 'atomic' : 'auto';
-
-        selectLod.addEventListener('click', (e) => e.stopPropagation());
-        selectLod.addEventListener('change', (e) => {
-          e.stopPropagation();
-          const forced = (e.target.value === 'atomic');
-          if (typeof window.setTrackAtomicForced === 'function') {
-            window.setTrackAtomicForced(forced);
-          }
-        });
-
-        lodHolder.appendChild(lodLabel);
-        lodHolder.appendChild(selectLod);
-
-        modeHolder.appendChild(modeLabel);
-        modeHolder.appendChild(selectMode);
-        modeHolder.appendChild(lodHolder);
-        childrenBox.appendChild(modeHolder);
-      }
 
       header.addEventListener('click', (e) => {
         if (header._suppressClickUntil && Date.now() < header._suppressClickUntil) return;
@@ -1140,7 +1049,9 @@
         leftDiv.appendChild(cTitle);
 
         leaf.appendChild(leftDiv);
-        leafBox.appendChild(leaf);
+        if (child.id !== 'GPS / Ślad trasy') {
+          leafBox.appendChild(leaf);
+        }
 
         // Specjalna sekcja filtrowania czasu dla śladu GPS
         if (child.id === 'GPS / Ślad trasy') {
@@ -1148,29 +1059,12 @@
             const timeSection = document.createElement('div');
             timeSection.className = 'time-filter-section';
 
-            const parserBtn = document.createElement('button');
-            parserBtn.type = 'button';
-            parserBtn.id = 'btn-open-parser';
-            parserBtn.className = 'menu-action-btn btn-trigger-parser';
-            parserBtn.title = 'Otwórz panel importu i parsowania plików GPS (GPX, KML, NMEA, FIT, TCX, ZIP)';
-            parserBtn.style.cssText = 'width: 100%; margin: 6px 0 4px 0; padding: 7px 10px; font-size: 12px; font-weight: 700; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; box-shadow: 0 2px 6px rgba(0,0,0,0.3); transition: all 0.2s;';
-            parserBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>Parsowanie plików</span>`;
-            parserBtn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              if (window.ParserManager && typeof window.ParserManager.open === 'function') {
-                window.ParserManager.open();
-              } else if (typeof window.openParserModal === 'function') {
-                window.openParserModal();
-              }
-            });
-            timeSection.appendChild(parserBtn);
-
             const replayBtn = document.createElement('button');
             replayBtn.type = 'button';
             replayBtn.id = 'btn-open-playback';
             replayBtn.className = 'menu-action-btn btn-trigger-playback';
             replayBtn.title = 'Uruchom odtwarzacz telemetryczny (Replay trasy)';
-            replayBtn.style.cssText = 'width: 100%; margin: 4px 0 10px 0; padding: 7px 10px; font-size: 12px; font-weight: 700; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; box-shadow: 0 2px 6px rgba(0,0,0,0.3); transition: all 0.2s;';
+            replayBtn.style.cssText = 'width: 100%; margin: 0 0 10px 0; padding: 7px 10px; font-size: 12px; font-weight: 700; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; box-shadow: 0 2px 6px rgba(0,0,0,0.3); transition: all 0.2s;';
             replayBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Replay trasy</span>`;
             timeSection.appendChild(replayBtn);
 
@@ -2404,7 +2298,10 @@
     btnToggleMenu.onclick = toggleMenu;
   }
 
+  let syncInitialized = false;
   function setupSync(map, containerId = 'tree-container') {
+    if (syncInitialized) return;
+    syncInitialized = true;
     window.addEventListener('storage', (e) => {
       if (e.key === STORAGE_KEY || e.key === 'nnaper_layer_groups_order') {
         applyCustomizationsToMap(map);

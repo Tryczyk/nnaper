@@ -180,9 +180,21 @@
         if (!res.ok) throw new Error('Błąd API');
         const data = await res.json();
         if (data.authenticated && data.user) {
-          session.user = data.user;
-          saveStoredSession(session);
-          this.render();
+          const prevUser = session.user || {};
+          const nextUser = data.user;
+          const userChanged = (
+            prevUser.user_id !== nextUser.user_id ||
+            prevUser.username !== nextUser.username ||
+            prevUser.avatar_url !== nextUser.avatar_url ||
+            prevUser.email !== nextUser.email
+          );
+          session.user = nextUser;
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+          } catch (e) {}
+          if (userChanged) {
+            this.render();
+          }
         } else {
           saveStoredSession(null);
           this.render();
@@ -391,6 +403,8 @@
       const profilesContainer = document.createElement('div');
       profilesContainer.className = 'auth-profiles-box';
       card.appendChild(profilesContainer);
+      this._profilesContainer = profilesContainer;
+      this._profilesToken = token;
       this.populateProfilesUI(profilesContainer, token);
 
       // 2.6. Statystyki konta (Max prędkość, Przejechane km, Unikalne km, Min/Max Lat/Lon + 4 punkty skrajne N/S/E/W)
@@ -419,7 +433,7 @@
               <button type="button" data-dir="west" class="extreme-pt-btn" style="padding:3px 5px; font-size:10px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); color:#fbbf24; border-radius:4px; cursor:pointer; text-align:left;">W: --</button>
             </div>
           </div>
-          <button type="button" id="btn-open-discovery-stats" class="discovery-account-open-btn" title="Otwórz statystyki odkrycia (Świat - Ulica)">Statystyki odkrycia</button>
+          <button type="button" id="btn-open-discovery-stats" class="discovery-account-open-btn" title="Otwórz statystyki odkrycia (Ziemia - Ulica)">Statystyki odkrycia</button>
         </div>
       `;
       card.appendChild(statsBox);
@@ -473,14 +487,22 @@
       };
 
       let lastStatsData = null;
+      let statsAbortCtrl = null;
+      let statsRequestSeq = 0;
 
       const loadStats = async (force = false) => {
+        const reqSeq = ++statsRequestSeq;
+        if (statsAbortCtrl) {
+          try { statsAbortCtrl.abort(); } catch (e) {}
+        }
+        statsAbortCtrl = new AbortController();
         try {
           const profId = (typeof window.getActiveProfileId === 'function') ? window.getActiveProfileId() : '';
           const url = `${getApiBaseUrl()}/api/stats?token=${encodeURIComponent(token)}${profId ? '&profile_id=' + encodeURIComponent(profId) : ''}${force ? '&force=true' : ''}`;
-          const res = await fetch(url);
-          if (!res.ok) return;
+          const res = await fetch(url, { signal: statsAbortCtrl.signal });
+          if (!res.ok || reqSeq !== statsRequestSeq) return;
           const st = await res.json();
+          if (reqSeq !== statsRequestSeq) return;
           lastStatsData = st;
           const elAvgSpd = statsBox.querySelector('#stat-avg-speed');
           const elMaxSpd = statsBox.querySelector('#stat-max-speed');
@@ -858,43 +880,73 @@
         currentActive = '';
       }
 
-      selectWrap.appendChild(select);
-      container.appendChild(selectWrap);
+      selectWrap.style.cssText = 'position: relative; display: flex; align-items: center;';
+      select.style.cssText = 'width: 100%; padding-right: 48px;';
 
-      // Zarządzanie bieżącym profilem (usuwanie aktywnego profilu)
-      const deleteRow = document.createElement('div');
-      deleteRow.className = 'auth-profile-delete-row';
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'auth-btn-del-profile';
-      deleteRow.appendChild(delBtn);
-      container.appendChild(deleteRow);
+      delBtn.style.cssText = 'position: absolute; right: 24px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; padding: 3px; background: transparent; border: none; border-radius: 4px; color: #ef4444; cursor: pointer; z-index: 2;';
+      delBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
+
+      selectWrap.appendChild(select);
+      selectWrap.appendChild(delBtn);
+      container.appendChild(selectWrap);
+
+      const parserBtn = document.createElement('button');
+      parserBtn.type = 'button';
+      parserBtn.id = 'btn-open-parser';
+      parserBtn.className = 'menu-action-btn btn-trigger-parser';
+      parserBtn.title = 'Otwórz panel importu i parsowania plików GPS (GPX, KML, NMEA, FIT, TCX, ZIP)';
+      parserBtn.style.cssText = 'width: 100%; margin: 8px 0 0 0; padding: 7px 10px; font-size: 12px; font-weight: 700; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; box-shadow: 0 2px 6px rgba(0,0,0,0.3); transition: all 0.2s;';
+      parserBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>Parsowanie plików</span>`;
+      parserBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (window.ParserManager && typeof window.ParserManager.open === 'function') {
+          window.ParserManager.open();
+        } else if (typeof window.openParserModal === 'function') {
+          window.openParserModal();
+        }
+      });
+      container.appendChild(parserBtn);
 
       const updateDeleteButton = (activeId) => {
         const activeObj = profiles && profiles.find(p => p.profile_id === activeId);
         if (activeObj) {
-          deleteRow.style.display = 'block';
+          delBtn.style.display = 'inline-flex';
           delBtn.disabled = false;
-          delBtn.innerText = `Usuń profil "${activeObj.name}"`;
+          delBtn.title = `Usuń profil "${activeObj.name}"`;
           delBtn.onclick = async () => {
             if (confirm(`Czy na pewno chcesz usunąć profil "${activeObj.name}" oraz WSZYSTKIE przypisane do niego trasy?`)) {
               try {
                 delBtn.disabled = true;
-                delBtn.innerText = 'Usuwanie profilu i śladów...';
                 await window.deleteUserProfile(activeObj.profile_id);
+                try {
+                  const user = window.getAuthUser?.();
+                  const userKey = user?.user_id || 'guest';
+                  const histKey = `nnaper_parsed_files_registry_${userKey}`;
+                  const rawHist = localStorage.getItem(histKey);
+                  if (rawHist) {
+                    const hist = JSON.parse(rawHist);
+                    Object.keys(hist).forEach(k => {
+                      if (hist[k] && hist[k].profile_id === activeObj.profile_id) {
+                        delete hist[k];
+                      }
+                    });
+                    localStorage.setItem(histKey, JSON.stringify(hist));
+                  }
+                } catch (e) {}
                 setCachedProfiles(null);
                 const updated = await window.fetchUserProfiles(true);
                 const nextId = updated && updated.length > 0 ? updated[0].profile_id : '';
-                window.setActiveProfileId(nextId);
                 this.renderProfilesUI(container, updated || [], token);
+                window.setActiveProfileId(nextId);
                 if (typeof window.loadAvailableDates === 'function') window.loadAvailableDates();
-                if (typeof window.refreshAccountStats === 'function') window.refreshAccountStats();
-                window.dispatchEvent(new CustomEvent('nnaper_profile_changed', { detail: { profile_id: nextId } }));
                 alert(`Profil "${activeObj.name}" został pomyślnie usunięty.`);
               } catch (err) {
                 alert('Błąd usuwania profilu: ' + err.message);
                 delBtn.disabled = false;
-                delBtn.innerText = `Usuń profil "${activeObj.name}"`;
+                delBtn.title = `Usuń profil "${activeObj.name}"`;
                 try {
                   setCachedProfiles(null);
                   const fresh = await window.fetchUserProfiles(true);
@@ -908,7 +960,7 @@
             }
           };
         } else {
-          deleteRow.style.display = 'none';
+          delBtn.style.display = 'none';
         }
       };
 
@@ -1159,6 +1211,20 @@
   });
 
   window.addEventListener('nnaper_epochs_deleted', () => {
+    setCachedProfiles(null);
+    if (window.AuthManager && window.AuthManager._profilesContainer && window.AuthManager._profilesContainer.isConnected) {
+      window.AuthManager.populateProfilesUI(window.AuthManager._profilesContainer, window.AuthManager._profilesToken);
+    }
+    if (typeof window.refreshAccountStats === 'function') {
+      window.refreshAccountStats(true);
+    }
+  });
+
+  window.addEventListener('nnaper_tracks_updated', () => {
+    setCachedProfiles(null);
+    if (window.AuthManager && window.AuthManager._profilesContainer && window.AuthManager._profilesContainer.isConnected) {
+      window.AuthManager.populateProfilesUI(window.AuthManager._profilesContainer, window.AuthManager._profilesToken);
+    }
     if (typeof window.refreshAccountStats === 'function') {
       window.refreshAccountStats(true);
     }

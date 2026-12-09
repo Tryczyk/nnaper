@@ -85,7 +85,8 @@
   let totalEpochsAccumulator = 0;
   let processedFilesCount = 0;
   let serverHistoryCache = {};
-  let estimatedParsingSpeedMBs = 4.0; // Domyślna/zmierzona szybkość parsowania danych GPS w MB/s
+  const savedSpeed = parseFloat(localStorage.getItem('nnaper_measured_parse_speed_mbs'));
+  let estimatedParsingSpeedMBs = (Number.isFinite(savedSpeed) && savedSpeed >= 0.2 && savedSpeed <= 50) ? savedSpeed : 1.0; // Domyślna/zmierzona szybkość parsowania danych GPS w MB/s
 
   function formatBytes(bytes) {
     if (!bytes || bytes <= 0) return '0 B';
@@ -152,28 +153,43 @@
     return {};
   }
 
-  function saveLocalHistory(name, size, epochs) {
+  function saveLocalHistory(name, size, epochs, profileId, profileName) {
     try {
       const user = window.getAuthUser?.();
       const userKey = user?.user_id || 'guest';
+      const pid = profileId || window.getActiveProfileId?.() || '';
+      const pname = profileName || '';
       const hist = getLocalHistory();
-      hist[name] = {
+      const key = `${pid}::${name}`;
+      hist[key] = {
         name,
         size,
         epochs: epochs || 0,
+        profile_id: pid,
+        profile_name: pname,
         parsed_at: new Date().toISOString()
       };
       localStorage.setItem(`${STORAGE_HISTORY_KEY}_${userKey}`, JSON.stringify(hist));
-      serverHistoryCache[name] = hist[name];
+      serverHistoryCache[key] = hist[key];
     } catch (e) {}
   }
 
-  function getFileParseRecord(name) {
-    if (serverHistoryCache && serverHistoryCache[name]) {
-      return serverHistoryCache[name];
-    }
+  function getFileParseRecord(name, targetProfileId) {
+    const pid = targetProfileId !== undefined ? targetProfileId : (document.getElementById('parser-target-profile-select')?.value || window.getActiveProfileId?.() || '');
     const local = getLocalHistory();
-    return local[name] || null;
+    const allRecords = [];
+    if (serverHistoryCache) {
+      Object.values(serverHistoryCache).forEach(r => { if (r && r.name === name) allRecords.push(r); });
+    }
+    Object.values(local).forEach(r => { if (r && r.name === name) allRecords.push(r); });
+
+    const same = allRecords.find(r => r.profile_id && r.profile_id === pid);
+    if (same) return { ...same, sameProfile: true };
+
+    const other = allRecords.find(r => r.profile_id && r.profile_id !== pid);
+    if (other) return { ...other, sameProfile: false, otherProfileName: other.profile_name || 'inny profil' };
+
+    return null;
   }
 
   // ------------------ OSTRZEŻENIE O OPUSZCZENIU STRONY ------------------
@@ -557,24 +573,48 @@
     }
   }
 
+  const NOTIFIED_JOBS_STORAGE_KEY = 'nnaper_parser_notified_jobs';
+  const notifiedFinishedJobIds = new Set();
+  const restoredFinishedJobIds = new Set();
+  let isSyncingServerJobs = false;
+  try {
+    const rawNotified = sessionStorage.getItem(NOTIFIED_JOBS_STORAGE_KEY);
+    if (rawNotified) {
+      const parsedNotified = JSON.parse(rawNotified);
+      if (Array.isArray(parsedNotified)) {
+        parsedNotified.forEach(id => notifiedFinishedJobIds.add(id));
+      }
+    }
+  } catch (e) {}
+
+  function markJobNotified(jobId) {
+    if (!jobId) return;
+    notifiedFinishedJobIds.add(jobId);
+    try {
+      const recent = Array.from(notifiedFinishedJobIds).slice(-50);
+      sessionStorage.setItem(NOTIFIED_JOBS_STORAGE_KEY, JSON.stringify(recent));
+    } catch (e) {}
+  }
+
   async function notifyDataAndProfilesUpdated(targetProfileId) {
     try {
+      let effectiveProfileId = targetProfileId || window.getActiveProfileId?.() || '';
       if (typeof window.fetchUserProfiles === 'function') {
         const freshProfiles = await window.fetchUserProfiles(true);
         const currentActive = window.getActiveProfileId?.();
         const candidateId = targetProfileId || (freshProfiles && freshProfiles.length > 0 ? freshProfiles[0].profile_id : '');
         if (!currentActive && candidateId) {
+          effectiveProfileId = candidateId;
           window.setActiveProfileId?.(candidateId);
         } else if (currentActive) {
-          window.dispatchEvent(new CustomEvent('nnaper_profile_changed', { detail: { profile_id: currentActive } }));
+          effectiveProfileId = currentActive;
         }
       }
-      if (typeof window.forceRefreshTrackTiles === 'function') {
-        window.forceRefreshTrackTiles();
-      } else if (typeof window.updateTrackTilesSource === 'function') {
-        window.updateTrackTilesSource();
-      }
-      window.dispatchEvent(new CustomEvent('nnaper_auth_changed'));
+      // UWAGA: Nie emitujemy tutaj nnaper_auth_changed (tożsamość użytkownika się nie zmieniła,
+      // a ponowne wywołanie nnaper_auth_changed uruchamiałoby syncWithServerJobs w nieskończonej pętli).
+      window.dispatchEvent(new CustomEvent('nnaper_tracks_updated', {
+        detail: { profile_id: effectiveProfileId }
+      }));
       loadProfilesIntoParserSelect();
     } catch (e) {
       console.warn('Blad odswiezania po parsowaniu:', e);
@@ -613,9 +653,11 @@
 
   // Synchronizacja aktywnych zadań z serwera (np. po odświeżeniu strony)
   async function syncWithServerJobs() {
+    if (isSyncingServerJobs) return;
     const token = window.getAuthToken?.() || '';
     if (!token) return;
 
+    isSyncingServerJobs = true;
     try {
       const res = await fetch(`${getApiBaseUrl()}/api/parser/jobs?token=${encodeURIComponent(token)}`);
       if (!res.ok) return;
@@ -639,17 +681,21 @@
           // Jeśli zadanie zakończyło się w tle (np. podczas odświeżania strony)
           const latestJob = data.jobs[0];
           const jobAgeSec = (Date.now() - new Date(latestJob.updated_at || latestJob.created_at).getTime()) / 1000;
-          if (jobAgeSec < 1800) {
+          if (jobAgeSec < 1800 && !restoredFinishedJobIds.has(latestJob.job_id)) {
             restoreFinishedServerJob(latestJob);
           }
         }
       }
     } catch (e) {
       console.warn('Nie udało się pobrać stanu zadań z serwera:', e);
+    } finally {
+      isSyncingServerJobs = false;
     }
   }
 
   function restoreFinishedServerJob(job) {
+    if (!job || !job.job_id) return;
+    restoredFinishedJobIds.add(job.job_id);
     if (dropzoneEl) dropzoneEl.style.display = 'none';
     const profBox = document.getElementById('parser-profile-box');
     if (profBox) profBox.style.display = 'none';
@@ -692,7 +738,10 @@
       const titleEl = successBox.querySelector('.success-title');
 
       if (job.status === 'done') {
-        notifyDataAndProfilesUpdated(job.profile_id);
+        if (!notifiedFinishedJobIds.has(job.job_id)) {
+          markJobNotified(job.job_id);
+          notifyDataAndProfilesUpdated(job.profile_id);
+        }
         if (iconEl) iconEl.innerText = '';
         if (titleEl) {
           titleEl.innerText = 'Parsowanie zakończone sukcesem!';
@@ -887,6 +936,18 @@
   function renderQueueUI() {
     if (!queueSection || !fileListContainer) return;
 
+    const filtersEl = document.getElementById('parser-col-filters');
+    if (filtersEl) {
+      const hasNmea = queue.some(item => /\.(nmea|txt|log)$/i.test(item.name));
+      filtersEl.style.display = hasNmea ? '' : 'none';
+    }
+
+    const csvInfoEl = document.getElementById('parser-col-csv');
+    if (csvInfoEl) {
+      const hasCsv = queue.some(item => /\.csv$/i.test(item.name));
+      csvInfoEl.style.display = hasCsv ? '' : 'none';
+    }
+
     if (queue.length === 0) {
       queueSection.style.display = 'none';
       if (btnStart) btnStart.disabled = true;
@@ -1032,14 +1093,18 @@
     }
 
     dupListEl.innerHTML = '';
+    const targetPid = document.getElementById('parser-target-profile-select')?.value || window.getActiveProfileId?.() || '';
     duplicates.forEach(d => {
-      const rec = getFileParseRecord(d.name);
+      const rec = getFileParseRecord(d.name, targetPid);
       const parsedDate = rec?.parsed_at ? new Date(rec.parsed_at).toLocaleString('pl-PL') : 'wcześniej';
+      const metaText = rec && !rec.sameProfile
+        ? `Już parsowano w profilu "${rec.otherProfileName}" (${parsedDate} • ${rec?.epochs || 0} pkt)`
+        : `Zapisano: ${parsedDate} • ${rec?.epochs || 0} pkt`;
       const itemEl = document.createElement('div');
       itemEl.className = 'dup-item';
       itemEl.innerHTML = `
         <span class="dup-item-name">${d.name} (${formatBytes(d.size)})</span>
-        <span class="dup-item-meta">Zapisano: ${parsedDate} • ${rec?.epochs || 0} pkt</span>
+        <span class="dup-item-meta">${metaText}</span>
       `;
       dupListEl.appendChild(itemEl);
     });
@@ -1463,6 +1528,7 @@
           // Aktualizacja wygładzonej średniej prędkości parsowania serwera (MB/s)
           if (job.speed_mb_s && job.speed_mb_s > 0) {
             estimatedParsingSpeedMBs = job.speed_mb_s;
+            try { localStorage.setItem('nnaper_measured_parse_speed_mbs', String(job.speed_mb_s)); } catch (e) {}
           }
 
           // Rzeczywisty postęp parsowania danych z serwera (na bazie przetworzonych MB)
@@ -1527,6 +1593,8 @@
 
           if (job.status === 'done') {
             clearInterval(pollingInterval);
+            restoredFinishedJobIds.add(job.job_id);
+            markJobNotified(job.job_id);
             notifyDataAndProfilesUpdated(job.profile_id);
             totalEpochsAccumulator += (job.epochs || 0);
             itemList.forEach(it => {
@@ -1534,7 +1602,7 @@
               it.percent = 100;
               it.message = 'Pomyślnie zaimportowano';
               updateFileRow(it);
-              saveLocalHistory(it.name, it.size, job.epochs || 0);
+              saveLocalHistory(it.name, it.size, job.epochs || 0, job.profile_id, job.profile_name);
             });
             resolve();
           } else if (job.status === 'error') {
@@ -1632,8 +1700,6 @@
     }
 
     if (btnViewMap) btnViewMap.style.display = 'inline-flex';
-
-    notifyDataAndProfilesUpdated();
 
     updateCsvInfoCardVisibility();
   }

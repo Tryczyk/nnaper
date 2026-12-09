@@ -351,7 +351,7 @@ function getEffectiveActiveDaysParam() {
     return 'all';
   }
   if (!dayNodesRegistry || dayNodesRegistry.size === 0) {
-    return 'all';
+    return (gpsMasterDesiredState === true) ? 'all' : '__none__';
   }
 
   let hasAnyChecked = false;
@@ -474,17 +474,18 @@ function scheduleTrackTilesUpdate() {
   updateTilesDebounceTimer = setTimeout(() => {
     const newDaysParam = getEffectiveActiveDaysParam();
     if (newDaysParam !== lastActiveDaysParam) {
-      lastActiveDaysParam = newDaysParam;
-      updateTrackTilesSource();
+      updateTrackTilesSource(false);
     }
-  }, 120);
+  }, 80);
 }
 
-function updateTrackFilters() {
+function updateTrackFilters(skipTileSchedule = false) {
   if (typeof ensureBaseTrackLayers === 'function') {
     ensureBaseTrackLayers();
   }
-  scheduleTrackTilesUpdate();
+  if (!skipTileSchedule) {
+    scheduleTrackTilesUpdate();
+  }
 
   const circleLayer = map.getLayer('GPS / Ślad trasy');
   const lineLayer = map.getLayer('GPS / Ślad trasy / linie');
@@ -722,7 +723,7 @@ function ensureBaseTrackLayers() {
       'source-layer': 'gps-track',
       type: 'circle',
       layout: {
-        'visibility': 'visible'
+        'visibility': 'none'
       },
       paint: {
         'circle-color': trackBaseColor,
@@ -746,37 +747,59 @@ function buildTrackTilesUrl(days) {
   return url;
 }
 
+let _trackTilesDebounceTimer = null;
+let _trackTilesPendingForce = false;
+let _lastTrackTilesUrl = '';
+
 function updateTrackTilesSource(force = false) {
-  if (force) {
-    trackTilesVersion = Date.now();
-  }
   ensureBaseTrackLayers();
-
-  const daysParam = getEffectiveActiveDaysParam();
-  lastActiveDaysParam = daysParam;
-  const baseSrc = map.getSource('gps-track');
-  const baseTiles = [buildTrackTilesUrl(daysParam)];
-  if (baseSrc && typeof baseSrc.setTiles === 'function') {
-    baseSrc.setTiles(baseTiles);
-  }
-  window.dispatchEvent(new CustomEvent('nnaper_track_filter_changed', { detail: { days: daysParam } }));
-
-  // Usuwamy ewentualne pozostałości po dawnych wielu źródłach miesięcznych
-  trackMonthLayers.forEach(({ layerId, lineLayerId }, key) => {
-    const suffix = key.replaceAll('-', '_');
-    const sourceId = `gps-track-${suffix}`;
-    if (map.getLayer(layerId)) {
-      try { map.removeLayer(layerId); } catch (e) {}
+  _trackTilesPendingForce = _trackTilesPendingForce || force;
+  clearTimeout(_trackTilesDebounceTimer);
+  _trackTilesDebounceTimer = setTimeout(() => {
+    const doForce = _trackTilesPendingForce;
+    _trackTilesPendingForce = false;
+    if (doForce) {
+      trackTilesVersion = Date.now();
     }
-    if (lineLayerId && map.getLayer(lineLayerId)) {
-      try { map.removeLayer(lineLayerId); } catch (e) {}
-    }
-    if (map.getSource(sourceId)) {
-      try { map.removeSource(sourceId); } catch (e) {}
-    }
-  });
 
-  updateTrackFilters();
+    const daysParam = getEffectiveActiveDaysParam();
+    const prevDaysParam = lastActiveDaysParam;
+    lastActiveDaysParam = daysParam;
+
+    // Usuwamy ewentualne pozostałości po dawnych wielu źródłach miesięcznych
+    trackMonthLayers.forEach(({ layerId, lineLayerId }, key) => {
+      const suffix = key.replaceAll('-', '_');
+      const sourceId = `gps-track-${suffix}`;
+      if (layerId && layerId !== 'GPS / Ślad trasy' && map.getLayer(layerId)) {
+        try { map.removeLayer(layerId); } catch (e) {}
+      }
+      if (lineLayerId && lineLayerId !== 'GPS / Ślad trasy / linie' && map.getLayer(lineLayerId)) {
+        try { map.removeLayer(lineLayerId); } catch (e) {}
+      }
+      if (map.getSource(sourceId)) {
+        try { map.removeSource(sourceId); } catch (e) {}
+      }
+    });
+
+    if (daysParam === '__none__') {
+      if (doForce) {
+        _lastTrackTilesUrl = '';
+      }
+      updateTrackFilters(true);
+    } else {
+      const baseSrc = map.getSource('gps-track');
+      const baseTiles = [buildTrackTilesUrl(daysParam)];
+      if (baseSrc && typeof baseSrc.setTiles === 'function' && (doForce || baseTiles[0] !== _lastTrackTilesUrl)) {
+        _lastTrackTilesUrl = baseTiles[0];
+        baseSrc.setTiles(baseTiles);
+      }
+      updateTrackFilters(true);
+    }
+
+    if (doForce || daysParam !== prevDaysParam) {
+      window.dispatchEvent(new CustomEvent('nnaper_track_filter_changed', { detail: { days: daysParam } }));
+    }
+  }, 100);
 }
 
 function forceRefreshTrackTiles() {
@@ -869,13 +892,13 @@ window.bindGpsMasterCheckbox = (cb) => {
 };
 
 function addTrackMonthLayers(months) {
+  trackMonthLayers.clear();
   months.forEach(({ key, days }) => {
     trackMonthLayers.set(key, { layerId: 'GPS / Ślad trasy', lineLayerId: 'GPS / Ślad trasy / linie', days });
   });
   trackLayerIds.add('GPS / Ślad trasy');
   trackLayerIds.add('GPS / Ślad trasy / linie');
   ensureBaseTrackLayers();
-  updateTrackTilesSource();
 }
 
 function syncMinuteCheckbox(minObj) {
@@ -1064,14 +1087,25 @@ async function expandDayNode(dayItem, monthHeader, yearHeader, monthDayCheckboxe
   }
 }
 
+let _datesTreeRequestSeq = 0;
+let _datesTreeAbortCtrl = null;
+
 async function buildInlineTimeFilter(container) {
+  const reqSeq = ++_datesTreeRequestSeq;
+  if (_datesTreeAbortCtrl) {
+    try { _datesTreeAbortCtrl.abort(); } catch (e) {}
+    _datesTreeAbortCtrl = null;
+  }
+
   const token = (typeof window.getAuthToken === 'function') ? window.getAuthToken() : '';
   if (!token) {
     container.innerHTML = '<span style="color:#94a3b8;font-size:11px;">Zaloguj się w prawym panelu, aby zobaczyć swoje trasy.</span>';
-    trackMonthLayers.forEach(({ layerId, lineLayerId }) => {
-      if (map.getLayer(layerId)) map.setLayoutProperty(layerId, 'visibility', 'none');
-      if (lineLayerId && map.getLayer(lineLayerId)) map.setLayoutProperty(lineLayerId, 'visibility', 'none');
-    });
+    dayNodesRegistry.clear();
+    allGpsDayCheckboxes.length = 0;
+    allGpsYearCheckboxes.length = 0;
+    syncGpsMasterCheckbox();
+    if (map.getLayer('GPS / Ślad trasy')) map.setLayoutProperty('GPS / Ślad trasy', 'visibility', 'none');
+    if (map.getLayer('GPS / Ślad trasy / linie')) map.setLayoutProperty('GPS / Ślad trasy / linie', 'visibility', 'none');
     return;
   }
   try {
@@ -1086,23 +1120,28 @@ async function buildInlineTimeFilter(container) {
       url += '?' + qParams.join('&');
     }
     const fetchCtrl = new AbortController();
-    const fetchTimeout = setTimeout(() => fetchCtrl.abort(), 15000);
+    _datesTreeAbortCtrl = fetchCtrl;
+    const fetchTimeout = setTimeout(() => fetchCtrl.abort(), 30000);
     let res;
     try {
       res = await fetch(url, { signal: fetchCtrl.signal });
     } finally {
       clearTimeout(fetchTimeout);
     }
+    if (reqSeq !== _datesTreeRequestSeq || !container.isConnected) return;
     if (!res.ok) throw new Error('Błąd API');
     const raw = await res.json();
+    if (reqSeq !== _datesTreeRequestSeq || !container.isConnected) return;
     const data = (typeof window.sanitizeDatesTree === 'function') ? window.sanitizeDatesTree(raw) : (raw || {});
 
     if (!data || Object.keys(data).length === 0) {
       container.innerHTML = '<span style="color:#64748b;font-size:11px;">Brak zarejestrowanych tras dla tego profilu w bazie danych.</span>';
-      trackMonthLayers.forEach(({ layerId, lineLayerId }) => {
-        if (map.getLayer(layerId)) map.setLayoutProperty(layerId, 'visibility', 'none');
-        if (lineLayerId && map.getLayer(lineLayerId)) map.setLayoutProperty(lineLayerId, 'visibility', 'none');
-      });
+      dayNodesRegistry.clear();
+      allGpsDayCheckboxes.length = 0;
+      allGpsYearCheckboxes.length = 0;
+      syncGpsMasterCheckbox();
+      if (map.getLayer('GPS / Ślad trasy')) map.setLayoutProperty('GPS / Ślad trasy', 'visibility', 'none');
+      if (map.getLayer('GPS / Ślad trasy / linie')) map.setLayoutProperty('GPS / Ślad trasy / linie', 'visibility', 'none');
       return;
     }
 
@@ -1116,12 +1155,11 @@ async function buildInlineTimeFilter(container) {
           });
         });
       });
-      addTrackMonthLayers(months);
 
       container.innerHTML = '';
       dayNodesRegistry.clear();
-      allGpsDayCheckboxes = [];
-      allGpsYearCheckboxes = [];
+      allGpsDayCheckboxes.length = 0;
+      allGpsYearCheckboxes.length = 0;
 
       const sortedYears = Object.keys(data).sort((a, b) => {
         if (a === 'None') return 1;
@@ -1207,8 +1245,7 @@ async function buildInlineTimeFilter(container) {
 
                 window.dispatchEvent(new CustomEvent('nnaper_epochs_deleted', { detail: { day: dateStr } }));
 
-                forceRefreshTrackTiles();
-                autoBuildTree();
+                resetTrackStateAndRebuild(true);
 
                 alert(`Trwale usunięto ${resData.deleted_count || 0} punktów z dnia ${dateStr}.`);
               } catch (err) {
@@ -1341,6 +1378,8 @@ async function buildInlineTimeFilter(container) {
         container.appendChild(yearNode);
       });
 
+      addTrackMonthLayers(months);
+
       if (gpsMasterDesiredState !== null) {
         dayNodesRegistry.forEach(d => {
           d.dayHeader.checkbox.checked = gpsMasterDesiredState;
@@ -1351,14 +1390,13 @@ async function buildInlineTimeFilter(container) {
           c.checked = gpsMasterDesiredState;
           c.indeterminate = false;
         });
-        syncGpsMasterCheckbox();
-        updateTrackFilters();
-      } else {
-        syncGpsMasterCheckbox();
-        updateTrackFilters();
       }
+      syncGpsMasterCheckbox();
+      updateTrackFilters(true);
+      updateTrackTilesSource(false);
 
     } catch (err) {
+      if (reqSeq !== _datesTreeRequestSeq || !container.isConnected) return;
       const isTimeout = err.name === 'AbortError';
       container.innerHTML = `<span style="color:#ef4444;font-size:11px;">${isTimeout ? 'Przekroczono limit czasu połączenia z serwerem.' : 'Brak połączenia z API dat.'}</span>`;
     }
@@ -1366,6 +1404,7 @@ async function buildInlineTimeFilter(container) {
 
 /* ------------------- GENEROWANIE DRZEWKA WARSTW ------------------- */
 function autoBuildTree() {
+    ensureBaseTrackLayers();
     if (window.LayerManager) {
       window.LayerManager.applyCustomizationsToMap(map);
       window.LayerManager.buildLayerTree(map, 'tree-container', { onRenderGps: buildInlineTimeFilter });
@@ -1376,23 +1415,35 @@ function autoBuildTree() {
   }
   window.autoBuildTree = autoBuildTree;
 
+  function resetTrackStateAndRebuild(forceTileRefresh = false) {
+    trackMonthLayers.forEach(({ layerId, lineLayerId, fillLayerId, sourceId }) => {
+      if (layerId && layerId !== 'GPS / Ślad trasy' && map.getLayer(layerId)) map.removeLayer(layerId);
+      if (lineLayerId && lineLayerId !== 'GPS / Ślad trasy / linie' && map.getLayer(lineLayerId)) map.removeLayer(lineLayerId);
+      if (fillLayerId && map.getLayer(fillLayerId)) map.removeLayer(fillLayerId);
+      if (sourceId && sourceId !== 'gps-track' && map.getSource(sourceId)) map.removeSource(sourceId);
+    });
+    trackMonthLayers.clear();
+    trackLayerIds.clear();
+    trackLayerIds.add('GPS / Ślad trasy');
+    trackLayerIds.add('GPS / Ślad trasy / linie');
+    dayNodesRegistry.clear();
+    allGpsDayCheckboxes.length = 0;
+    allGpsYearCheckboxes.length = 0;
+    _lastTrackTilesUrl = '';
+    lastActiveDaysParam = null;
+    if (forceTileRefresh) {
+      trackTilesVersion = Date.now();
+    }
+    if (gpsMasterDesiredState !== true) {
+      if (map.getLayer('GPS / Ślad trasy')) map.setLayoutProperty('GPS / Ślad trasy', 'visibility', 'none');
+      if (map.getLayer('GPS / Ślad trasy / linie')) map.setLayoutProperty('GPS / Ślad trasy / linie', 'visibility', 'none');
+    }
+    autoBuildTree();
+  }
+
   window.addEventListener('nnaper_auth_changed', () => {
     try {
-      trackMonthLayers.forEach(({ layerId, lineLayerId }, key) => {
-        if (map.getLayer(lineLayerId)) map.removeLayer(lineLayerId);
-        if (map.getLayer(layerId)) map.removeLayer(layerId);
-        const suffix = key.replaceAll('-', '_');
-        const sourceId = `gps-track-${suffix}`;
-        if (map.getSource(sourceId)) map.removeSource(sourceId);
-      });
-      trackMonthLayers.clear();
-      trackLayerIds.clear();
-      dayNodesRegistry.clear();
-      allGpsDayCheckboxes.length = 0;
-      allGpsYearCheckboxes.length = 0;
-
-      autoBuildTree();
-      updateTrackTilesSource();
+      resetTrackStateAndRebuild(false);
     } catch (e) {
       console.error('Błąd podczas odświeżania po zmianie logowania:', e);
     }
@@ -1400,22 +1451,17 @@ function autoBuildTree() {
 
   window.addEventListener('nnaper_profile_changed', () => {
     try {
-      trackMonthLayers.forEach(({ layerId, lineLayerId, fillLayerId, sourceId }) => {
-        if (map.getLayer(layerId)) map.removeLayer(layerId);
-        if (lineLayerId && map.getLayer(lineLayerId)) map.removeLayer(lineLayerId);
-        if (fillLayerId && map.getLayer(fillLayerId)) map.removeLayer(fillLayerId);
-        if (sourceId && map.getSource(sourceId)) map.removeSource(sourceId);
-      });
-      trackMonthLayers.clear();
-      trackLayerIds.clear();
-      dayNodesRegistry.clear();
-      allGpsDayCheckboxes.length = 0;
-      allGpsYearCheckboxes.length = 0;
-
-      autoBuildTree();
-      updateTrackTilesSource();
+      resetTrackStateAndRebuild(false);
     } catch (e) {
       console.error('Błąd podczas odświeżania po zmianie profilu:', e);
+    }
+  });
+
+  window.addEventListener('nnaper_tracks_updated', () => {
+    try {
+      resetTrackStateAndRebuild(true);
+    } catch (e) {
+      console.error('Błąd podczas odświeżania po aktualizacji tras:', e);
     }
   });
 

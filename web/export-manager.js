@@ -3839,6 +3839,10 @@ ${placemarks}
     cachedDatesTree = null;
   });
 
+  window.addEventListener('nnaper_tracks_updated', () => {
+    cachedDatesTree = null;
+  });
+
   // Globalny interfejs pomocniczy
   window.ExportManager = {
     open: openExportModal,

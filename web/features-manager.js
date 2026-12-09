@@ -1368,42 +1368,44 @@
     let startDrawX = 0, startDrawY = 0;
     let initDrawLeft = 0, initDrawTop = 0;
     const drawBrandEl = drawPanel.querySelector('.draw-bar-brand');
-    if (drawBrandEl) {
-      drawBrandEl.style.cursor = 'grab';
-      drawBrandEl.addEventListener('mousedown', (e) => {
-        isDraggingDraw = true;
-        drawBrandEl.style.cursor = 'grabbing';
-        const rect = drawPanel.getBoundingClientRect();
-        drawPanel.style.left = `${rect.left}px`;
-        drawPanel.style.top = `${rect.top}px`;
-        drawPanel.style.transform = 'none';
-        startDrawX = e.clientX;
-        startDrawY = e.clientY;
-        initDrawLeft = rect.left;
-        initDrawTop = rect.top;
-        e.preventDefault();
-      });
-      window.addEventListener('mousemove', (e) => {
-        if (!isDraggingDraw) return;
-        const dx = e.clientX - startDrawX;
-        const dy = e.clientY - startDrawY;
-        const newX = Math.max(10, Math.min(window.innerWidth - drawPanel.offsetWidth - 10, initDrawLeft + dx));
-        const newY = Math.max(10, Math.min(window.innerHeight - drawPanel.offsetHeight - 10, initDrawTop + dy));
-        drawPanel.style.left = `${newX}px`;
-        drawPanel.style.top = `${newY}px`;
-      });
-      window.addEventListener('mouseup', () => {
-        if (isDraggingDraw) {
-          isDraggingDraw = false;
-          drawBrandEl.style.cursor = 'grab';
-        }
-      });
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && drawingModeActive) {
-          window.toggleDrawingStudio(false);
-        }
-      });
-    }
+    drawPanel.style.cursor = 'grab';
+    drawPanel.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('button, input, select, label, a, textarea')) return;
+      isDraggingDraw = true;
+      drawPanel.style.cursor = 'grabbing';
+      if (drawBrandEl) drawBrandEl.style.cursor = 'grabbing';
+      const rect = drawPanel.getBoundingClientRect();
+      drawPanel.style.left = `${rect.left}px`;
+      drawPanel.style.top = `${rect.top}px`;
+      drawPanel.style.transform = 'none';
+      startDrawX = e.clientX;
+      startDrawY = e.clientY;
+      initDrawLeft = rect.left;
+      initDrawTop = rect.top;
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!isDraggingDraw) return;
+      const dx = e.clientX - startDrawX;
+      const dy = e.clientY - startDrawY;
+      const newX = Math.max(10, Math.min(window.innerWidth - drawPanel.offsetWidth - 10, initDrawLeft + dx));
+      const newY = Math.max(10, Math.min(window.innerHeight - drawPanel.offsetHeight - 10, initDrawTop + dy));
+      drawPanel.style.left = `${newX}px`;
+      drawPanel.style.top = `${newY}px`;
+    });
+    window.addEventListener('mouseup', () => {
+      if (isDraggingDraw) {
+        isDraggingDraw = false;
+        drawPanel.style.cursor = 'grab';
+        if (drawBrandEl) drawBrandEl.style.cursor = 'grab';
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && drawingModeActive) {
+        window.toggleDrawingStudio(false);
+      }
+    });
 
     // Bindowanie akcji modala Ustawień
     document.getElementById('btn-close-settings-modal')?.addEventListener('click', () => {
@@ -1528,6 +1530,10 @@
       if (heatmapActive) toggleHeatmap(true);
     });
     window.addEventListener('nnaper_epochs_deleted', () => {
+      if (fogOfWarActive) refreshFogOfWarData();
+      if (heatmapActive) toggleHeatmap(true);
+    });
+    window.addEventListener('nnaper_tracks_updated', () => {
       if (fogOfWarActive) refreshFogOfWarData();
       if (heatmapActive) toggleHeatmap(true);
     });

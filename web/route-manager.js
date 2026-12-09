@@ -408,7 +408,9 @@
       const item = document.createElement('div');
       item.className = 'route-start-suggestion';
       item.innerText = place.display_name;
-      item.addEventListener('click', () => {
+      item.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         selectInlinePlace(point, place, input, suggestions);
       });
       item.addEventListener('mouseenter', () => {
@@ -468,10 +470,10 @@
 
     input.addEventListener('keydown', (e) => {
       const results = input._searchResults || [];
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || (e.key === 'Tab' && results.length > 0)) {
         if (!results.length) return;
         e.preventDefault();
-        const direction = e.key === 'ArrowDown' ? 1 : -1;
+        const direction = (e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey)) ? -1 : 1;
         input._highlightedIndex = (input._highlightedIndex + direction + results.length) % results.length;
         updateInlineSuggestionsHighlight(suggestions, input._highlightedIndex);
         suggestions.children[input._highlightedIndex]?.scrollIntoView({ block: 'nearest' });
@@ -954,7 +956,8 @@
 
     dragElement.addEventListener('pointerdown', onPointerStart);
     row.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('input, button')) return;
+      if (e.target.closest('input, button, .route-point-suggestions, .route-start-suggestion')) return;
+      if (document.activeElement && document.activeElement.tagName === 'INPUT' && row.contains(document.activeElement)) return;
       onPointerStart(e);
     });
   }

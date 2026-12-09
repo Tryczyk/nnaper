@@ -43,15 +43,6 @@ const MAP_STYLE = {
       tileSize: 256,
       maxzoom: 19,
       attribution: 'Satelita: &copy; Esri, Maxar, Earthstar Geographics'
-    },
-    'geoportal-orto-source': {
-      type: 'raster',
-      tiles: [
-        'https://mapy.geoportal.gov.pl/wss/service/PZGIK/ORTO/WMTS/StandardResolution?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTOFOTOMAPA&STYLE=default&TILEMATRIXSET=EPSG:3857&TILEMATRIX=EPSG:3857:{z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg'
-      ],
-      tileSize: 256,
-      maxzoom: 20,
-      attribution: 'Ortofotomapa: &copy; Główny Urząd Geodezji i Kartografii (GUGiK)'
     }
   },
   layers: [
@@ -59,13 +50,6 @@ const MAP_STYLE = {
     {
       id: 'Podkłady/Satelita (Świat - ESRI)',
       source: 'world-satellite-source',
-      type: 'raster',
-      layout: { visibility: 'visible' },
-      paint: { 'raster-opacity': 1.0 }
-    },
-    {
-      id: 'Podkłady/Ortofotomapa (Polska - GUGiK)',
-      source: 'geoportal-orto-source',
       type: 'raster',
       layout: { visibility: 'visible' },
       paint: { 'raster-opacity': 1.0 }

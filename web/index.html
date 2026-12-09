@@ -47,11 +47,6 @@
             <span class="menu-toggle-label">Heatmapa</span>
             <span class="toggle-switch"></span>
           </button>
-          <button id="btn-toggle-fog" class="menu-toggle-btn" type="button" aria-pressed="false"
-            title="Włącz mechanikę odkrywania mapy">
-            <span class="menu-toggle-label">Odkrywanie mapy</span>
-            <span class="toggle-switch"></span>
-          </button>
           <button id="btn-toggle-3d-map" class="menu-toggle-btn" type="button" aria-pressed="false"
             title="Włącz lub wyłącz widok 3D">
             <span class="menu-toggle-label">Mapa 3D</span>
@@ -63,10 +58,6 @@
             <span class="toggle-switch"></span>
           </button>
         </div>
-        <button id="btn-open-discovery-panel" class="discovery-panel-open-btn" type="button"
-          title="Otwórz statystyki odkrycia sieci drogowej (Świat - Ulica)">
-          <span>Statystyki odkrycia</span>
-        </button>
       </div>
       <div id="tree-container"></div>
 
@@ -819,7 +810,7 @@
 
         <div class="parser-modal-columns">
           <!-- Kolumna lewa: Informacja o formacie i kolumnach CSV -->
-          <div class="parser-col-csv">
+          <div id="parser-col-csv" class="parser-col-csv" style="display: none;">
             <div id="parser-csv-info-card" class="parser-csv-info-card">
               <div class="csv-info-header">
                 <div class="csv-info-title">
@@ -1057,7 +1048,7 @@
           </div>
 
           <!-- Kolumna prawa: Filtry telemetryczne NMEA / GPS (po prawo od menu) -->
-          <div class="parser-col-filters">
+          <div id="parser-col-filters" class="parser-col-filters" style="display: none;">
             <div id="parser-filters-details" class="parser-filters-details">
               <div class="parser-filters-header-bar">
                 <div class="parser-filters-title-wrap">
@@ -1237,7 +1228,7 @@
       <div class="discovery-header">
         <div class="discovery-header-left">
           <div>
-            <h3 id="discovery-modal-title">Statystyki odkrycia (Świat &rarr; Ulica)</h3>
+            <h3 id="discovery-modal-title">Statystyki odkrycia (Ziemia &rarr; Ulica)</h3>
             <p class="discovery-header-subtitle">Pokrycie sieci drogowej i ulic dla załadowanych danych OSM</p>
           </div>
         </div>
