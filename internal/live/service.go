@@ -86,6 +86,7 @@ type Service struct {
 	digitrafficRoad string
 	tristarGdynia   string
 	eismoinfoURL    string
+	vegagerdinURL   string
 	autobahnBase    string
 	gdanskBskURL    string
 	rainviewerURL   string
@@ -130,6 +131,7 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		digitrafficRoad: "https://tie.digitraffic.fi/api",
 		tristarGdynia:   "https://api.zdiz.gdynia.pl/ri",
 		eismoinfoURL:    "https://eismoinfo.lt/eismoinfo-backend/camera-info-table",
+		vegagerdinURL:   "https://gagnaveita.vegagerdin.is/api/vefmyndavelar2014_1",
 		autobahnBase:    "https://verkehr.autobahn.de/o/autobahn",
 		gdanskBskURL:    "https://files.cloudgdansk.pl/d/otwarte-dane/ztm/bsk.json",
 		rainviewerURL:   "https://api.rainviewer.com/public/weather-maps.json",
@@ -239,6 +241,7 @@ var allowedCameraImageHosts = map[string]bool{
 	"api.zdiz.gdynia.pl":        true,
 	"weathercam.digitraffic.fi": true,
 	"eismoinfo.lt":              true,
+	"www.vegagerdin.is":         true,
 	"images-webcams.windy.com":  true,
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -54,6 +55,9 @@ type eismoinfoCamRow struct {
 	RoadNr   string  `json:"roadNr"`
 	Lat      float64 `json:"lat"`
 	Lng      float64 `json:"lng"`
+	X        float64 `json:"x"` // LKS-94 (EPSG:3346) easting
+	Y        float64 `json:"y"` // LKS-94 (EPSG:3346) northing
+	DateMs   int64   `json:"date"`
 	Image    string  `json:"image"`
 }
 
@@ -64,9 +68,25 @@ type digitrafficWeathercamResp struct {
 			Coordinates []float64 `json:"coordinates"`
 		} `json:"geometry"`
 		Properties struct {
-			Name string `json:"name"`
+			Name            string `json:"name"`
+			DataUpdatedTime string `json:"dataUpdatedTime"`
+			Presets         []struct {
+				ID           string `json:"id"`
+				InCollection bool   `json:"inCollection"`
+			} `json:"presets"`
 		} `json:"properties"`
 	} `json:"features"`
+}
+
+type vegagerdinCamRow struct {
+	StationID int     `json:"Maelist_nr"`
+	Name      string  `json:"Myndavel"`
+	RoadName  string  `json:"Vegheiti"`
+	RoadNr    string  `json:"NrVegur"`
+	Desc      string  `json:"Skyring"`
+	ImageURL  string  `json:"Slod"`
+	Lat       float64 `json:"Breidd"`
+	Lon       float64 `json:"Lengd"`
 }
 
 type windyWebcamsResp struct {
@@ -87,7 +107,8 @@ type windyWebcamsResp struct {
 }
 
 // HandleCameras aggregates live public road/traffic cameras from open data sources:
-// TRISTAR Gdynia, EismoInfo LT, Digitraffic FI WeatherCams, local OSM webcams, and optional Windy v3.
+// TRISTAR Gdynia (only cameras with live images), EismoInfo LT (LKS-94 -> WGS84),
+// Digitraffic FI WeatherCams, Vegagerdin IS, local OSM webcams, and optional Windy v3.
 func (s *Service) HandleCameras(w http.ResponseWriter, r *http.Request) {
 	bbox := parseBBoxParam(r.URL.Query().Get("bbox"), BBox{
 		MinLon: 14.0, MinLat: 49.0, MaxLon: 26.0, MaxLat: 61.0,
@@ -103,7 +124,7 @@ func (s *Service) HandleCameras(w http.ResponseWriter, r *http.Request) {
 		cam  cameraEntry
 		dist float64
 	}
-	matched := make([]scoredCam, 0, 128)
+	matched := make([]scoredCam, 0, 256)
 	for _, c := range cams {
 		if !bbox.Contains(c.Lon, c.Lat) {
 			continue
@@ -112,7 +133,7 @@ func (s *Service) HandleCameras(w http.ResponseWriter, r *http.Request) {
 		matched = append(matched, scoredCam{cam: c, dist: d})
 	}
 
-	const maxCams = 250
+	const maxCams = 600
 	if len(matched) > maxCams {
 		sort.Slice(matched, func(i, j int) bool { return matched[i].dist < matched[j].dist })
 		matched = matched[:maxCams]
@@ -149,7 +170,7 @@ func (s *Service) HandleCameras(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=120")
 	httpx.WriteJSON(w, http.StatusOK, GeoJSONFeatureCollection{
 		Type:     "FeatureCollection",
-		Source:   "Open Data Road Cameras (TRISTAR / EismoInfo / Digitraffic / OSM)",
+		Source:   "Open Data Road Cameras (EismoInfo / Digitraffic / Vegagerdin / TRISTAR / OSM)",
 		Updated:  time.Now().UTC().Format(time.RFC3339),
 		Count:    len(features),
 		Features: features,
@@ -177,13 +198,10 @@ func (s *Service) HandleCameraImage(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	imgURL := cam.ImageURL
-	if cam.TristarID > 0 && imgURL == "" {
-		resolved, err := s.resolveTristarImageURL(ctx, cam.TristarID)
-		if err != nil || resolved == "" {
-			httpx.WriteError(w, http.StatusNotFound, "Kamera TRISTAR nie udostępnia obecnie aktualnej klatki obrazu.")
-			return
+	if cam.TristarID > 0 {
+		if resolved, err := s.resolveTristarImageURL(ctx, cam.TristarID); err == nil && resolved != "" {
+			imgURL = resolved
 		}
-		imgURL = resolved
 	}
 
 	if imgURL == "" || !isAllowedCameraImageURL(imgURL, s.extraAllowedCameraHosts()) {
@@ -237,7 +255,7 @@ func (s *Service) HandleCameraImage(w http.ResponseWriter, r *http.Request) {
 func (s *Service) extraAllowedCameraHosts() map[string]bool {
 	// Allow test server hostnames derived from configured upstream base URLs.
 	hosts := map[string]bool{}
-	for _, raw := range []string{s.tristarGdynia, s.eismoinfoURL, s.digitrafficRoad, s.windyBase} {
+	for _, raw := range []string{s.tristarGdynia, s.eismoinfoURL, s.vegagerdinURL, s.digitrafficRoad, s.windyBase} {
 		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
 			hosts[strings.ToLower(u.Hostname())] = true
 		}
@@ -294,10 +312,11 @@ func (s *Service) getCameras(ctx context.Context, bbox BBox) []cameraEntry {
 			mu.Unlock()
 		}
 
-		wg.Add(4)
+		wg.Add(5)
 		go func() { defer wg.Done(); appendCams(s.fetchTristarGdyniaCameras(ctx)) }()
 		go func() { defer wg.Done(); appendCams(s.fetchEismoInfoCameras(ctx)) }()
 		go func() { defer wg.Done(); appendCams(s.fetchDigitrafficWeathercams(ctx)) }()
+		go func() { defer wg.Done(); appendCams(s.fetchVegagerdinCameras(ctx)) }()
 		go func() { defer wg.Done(); appendCams(s.fetchOSMWebcams(ctx)) }()
 		wg.Wait()
 
@@ -333,19 +352,45 @@ func (s *Service) getCameras(ctx context.Context, bbox BBox) []cameraEntry {
 	return existing
 }
 
+// fetchTristarGdyniaCameras cross-references ZDiZ Gdynia's camera catalog against
+// /rest/camera_images so only cameras currently publishing live snapshots are shown.
 func (s *Service) fetchTristarGdyniaCameras(ctx context.Context) []cameraEntry {
+	if s.tristarGdynia == "" {
+		return nil
+	}
+	var liveImgs []tristarImageData
+	if err := s.fetchJSON(ctx, s.tristarGdynia+"/rest/camera_images", nil, &liveImgs); err != nil || len(liveImgs) == 0 {
+		// ZDiZ Gdynia currently serves [] on /rest/camera_images & /rest/camera_image_data;
+		// avoid polluting the map with broken pins until live snapshots resume.
+		return nil
+	}
+	imgByCamID := make(map[int]tristarImageData, len(liveImgs))
+	for _, img := range liveImgs {
+		if img.CameraID > 0 && strings.TrimSpace(img.ImageURL) != "" {
+			imgByCamID[img.CameraID] = img
+		}
+	}
+	if len(imgByCamID) == 0 {
+		return nil
+	}
+
 	var resp tristarCamerasResp
 	if err := s.fetchJSON(ctx, s.tristarGdynia+"/rest/cameras", nil, &resp); err != nil {
 		return nil
 	}
-	out := make([]cameraEntry, 0, len(resp.Cameras))
+	out := make([]cameraEntry, 0, len(imgByCamID))
 	for _, c := range resp.Cameras {
-		if len(c.Location.Coordinates) < 2 {
+		img, hasLive := imgByCamID[c.ID]
+		if !hasLive || len(c.Location.Coordinates) < 2 {
 			continue
 		}
 		lon, lat := c.Location.Coordinates[0], c.Location.Coordinates[1]
 		if !validLonLat(lon, lat) {
 			continue
+		}
+		updatedAt := strings.TrimSpace(img.InsertTime)
+		if updatedAt == "" {
+			updatedAt = c.LastUpdate
 		}
 		out = append(out, cameraEntry{
 			ID:        fmt.Sprintf("tristar-gdynia:%d", c.ID),
@@ -354,37 +399,112 @@ func (s *Service) fetchTristarGdyniaCameras(ctx context.Context) []cameraEntry {
 			Lon:       lon,
 			Lat:       lat,
 			Source:    "TRISTAR Gdynia (ZDiZ)",
+			ImageURL:  joinBase(s.tristarGdynia, img.ImageURL),
 			TristarID: c.ID,
-			UpdatedAt: c.LastUpdate,
+			UpdatedAt: updatedAt,
 		})
 	}
 	return out
 }
 
 func (s *Service) fetchEismoInfoCameras(ctx context.Context) []cameraEntry {
+	if s.eismoinfoURL == "" {
+		return nil
+	}
 	var rows []eismoinfoCamRow
 	if err := s.fetchJSON(ctx, s.eismoinfoURL, nil, &rows); err != nil {
 		return nil
 	}
 	out := make([]cameraEntry, 0, len(rows))
 	for _, r := range rows {
-		if !validLonLat(r.Lng, r.Lat) {
+		lon, lat := r.Lng, r.Lat
+		if !validLonLat(lon, lat) && r.X > 100000 && r.Y > 5000000 {
+			lon, lat = lks94ToWGS84(r.X, r.Y)
+		}
+		if !validLonLat(lon, lat) {
 			continue
 		}
+		imgURL := strings.TrimSpace(r.Image)
+		if imgURL == "" {
+			continue
+		}
+		updatedAt := ""
+		if r.DateMs > 0 {
+			updatedAt = time.UnixMilli(r.DateMs).UTC().Format("2006-01-02 15:04 UTC")
+		}
 		out = append(out, cameraEntry{
-			ID:       fmt.Sprintf("eismoinfo:%d", r.ID),
-			Name:     strings.TrimSpace(r.Name),
-			Road:     strings.TrimSpace(r.RoadNr + " " + r.RoadName),
-			Lon:      r.Lng,
-			Lat:      r.Lat,
-			Source:   "EismoInfo (LT)",
-			ImageURL: strings.TrimSpace(r.Image),
+			ID:        fmt.Sprintf("eismoinfo:%d", r.ID),
+			Name:      strings.TrimSpace(r.Name),
+			Road:      strings.TrimSpace(r.RoadNr + " " + r.RoadName),
+			Lon:       lon,
+			Lat:       lat,
+			Source:    "EismoInfo (LT)",
+			ImageURL:  imgURL,
+			UpdatedAt: updatedAt,
 		})
 	}
 	return out
 }
 
+// lks94ToWGS84 converts Lithuanian LKS-94 / TM (EPSG:3346) easting/northing coordinates
+// (GRS80 ellipsoid, lon0=24°E, k0=0.9998, FE=500000, FN=0) to WGS-84 (lon, lat) degrees.
+func lks94ToWGS84(easting, northing float64) (lon, lat float64) {
+	const (
+		a    = 6378137.0
+		f    = 1.0 / 298.257222101
+		k0   = 0.9998
+		lon0 = 24.0 * math.Pi / 180.0
+	)
+	e2 := 2*f - f*f
+	ep2 := e2 / (1 - e2)
+	x := easting - 500000.0
+	y := northing
+
+	M := y / k0
+	sqrt1MinusE2 := math.Sqrt(1 - e2)
+	e1 := (1 - sqrt1MinusE2) / (1 + sqrt1MinusE2)
+	mu := M / (a * (1 - e2/4 - 3*e2*e2/64 - 5*e2*e2*e2/256))
+
+	e1Sq := e1 * e1
+	e1Cu := e1Sq * e1
+	e1Qu := e1Sq * e1Sq
+	phi1 := mu +
+		(3*e1/2-27*e1Cu/32)*math.Sin(2*mu) +
+		(21*e1Sq/16-55*e1Qu/32)*math.Sin(4*mu) +
+		(151*e1Cu/96)*math.Sin(6*mu) +
+		(1097*e1Qu/512)*math.Sin(8*mu)
+
+	sinP := math.Sin(phi1)
+	cosP := math.Cos(phi1)
+	tanP := math.Tan(phi1)
+	denom := 1 - e2*sinP*sinP
+	N1 := a / math.Sqrt(denom)
+	T1 := tanP * tanP
+	C1 := ep2 * cosP * cosP
+	R1 := a * (1 - e2) / math.Pow(denom, 1.5)
+	D := x / (N1 * k0)
+
+	D2 := D * D
+	D3 := D2 * D
+	D4 := D2 * D2
+	D5 := D4 * D
+	D6 := D4 * D2
+
+	latRad := phi1 - (N1*tanP/R1)*(D2/2-
+		(5+3*T1+10*C1-4*C1*C1-9*ep2)*D4/24+
+		(61+90*T1+298*C1+45*T1*T1-252*ep2-3*C1*C1)*D6/720)
+
+	lonRad := lon0 + (D-
+		(1+2*T1+C1)*D3/6+
+		(5-2*C1+28*T1-3*C1*C1+8*ep2+24*T1*T1)*D5/120)/cosP
+
+	return lonRad * 180.0 / math.Pi, latRad * 180.0 / math.Pi
+}
+
 func (s *Service) fetchDigitrafficWeathercams(ctx context.Context) []cameraEntry {
+	if s.digitrafficRoad == "" {
+		return nil
+	}
 	var resp digitrafficWeathercamResp
 	headers := map[string]string{"Digitraffic-User": digitrafficUserHeader}
 	if err := s.fetchJSON(ctx, s.digitrafficRoad+"/weathercam/v1/stations", headers, &resp); err != nil {
@@ -399,18 +519,75 @@ func (s *Service) fetchDigitrafficWeathercams(ctx context.Context) []cameraEntry
 		if !validLonLat(lon, lat) {
 			continue
 		}
+		presetID := ""
+		for _, p := range f.Properties.Presets {
+			if p.InCollection && strings.TrimSpace(p.ID) != "" {
+				presetID = strings.TrimSpace(p.ID)
+				break
+			}
+		}
+		if presetID == "" {
+			// Fallback if station lacks presets array (e.g. minimal payloads)
+			if len(f.Properties.Presets) == 0 {
+				presetID = f.ID + "01"
+			} else {
+				continue
+			}
+		}
 		name := strings.ReplaceAll(strings.TrimSpace(f.Properties.Name), "_", " ")
 		if name == "" {
 			name = "Kamera drogowa " + f.ID
 		}
 		out = append(out, cameraEntry{
-			ID:       "digitraffic:" + f.ID,
+			ID:        "digitraffic:" + f.ID,
+			Name:      name,
+			Road:      "Fintraffic Road",
+			Lon:       lon,
+			Lat:       lat,
+			Source:    "Fintraffic Digitraffic WeatherCam",
+			ImageURL:  fmt.Sprintf("https://weathercam.digitraffic.fi/%s.jpg", presetID),
+			UpdatedAt: strings.TrimSpace(f.Properties.DataUpdatedTime),
+		})
+	}
+	return out
+}
+
+func (s *Service) fetchVegagerdinCameras(ctx context.Context) []cameraEntry {
+	if s.vegagerdinURL == "" {
+		return nil
+	}
+	var rows []vegagerdinCamRow
+	if err := s.fetchJSON(ctx, s.vegagerdinURL, nil, &rows); err != nil {
+		return nil
+	}
+	seenStation := make(map[int]bool, len(rows))
+	out := make([]cameraEntry, 0, len(rows))
+	for i, r := range rows {
+		if !validLonLat(r.Lon, r.Lat) || strings.TrimSpace(r.ImageURL) == "" {
+			continue
+		}
+		// Keep one primary viewpoint per station to avoid overlapping pins at identical coordinates
+		if r.StationID > 0 {
+			if seenStation[r.StationID] {
+				continue
+			}
+			seenStation[r.StationID] = true
+		}
+		name := strings.TrimSpace(r.Name)
+		if r.Desc != "" && !strings.EqualFold(r.Desc, name) {
+			name = strings.TrimSpace(name + " — " + r.Desc)
+		}
+		if name == "" {
+			name = fmt.Sprintf("Vegagerðin %d", r.StationID)
+		}
+		out = append(out, cameraEntry{
+			ID:       fmt.Sprintf("vegagerdin:%d:%d", r.StationID, i),
 			Name:     name,
-			Road:     "Fintraffic Road",
-			Lon:      lon,
-			Lat:      lat,
-			Source:   "Fintraffic Digitraffic WeatherCam",
-			ImageURL: fmt.Sprintf("https://weathercam.digitraffic.fi/%s01.jpg", f.ID),
+			Road:     strings.TrimSpace(r.RoadNr + " " + r.RoadName),
+			Lon:      r.Lon,
+			Lat:      r.Lat,
+			Source:   "Vegagerðin (IS)",
+			ImageURL: strings.TrimSpace(r.ImageURL),
 		})
 	}
 	return out
@@ -443,11 +620,20 @@ func (s *Service) fetchOSMWebcams(ctx context.Context) []cameraEntry {
 		if !validLonLat(lon, lat) {
 			continue
 		}
+		lowerName := strings.ToLower(name)
+		if strings.Contains(lowerName, "nie jest transmitowany") ||
+			strings.Contains(lowerName, "nie działa") ||
+			strings.Contains(lowerName, "offline") {
+			continue
+		}
 		if strings.TrimSpace(name) == "" {
 			name = "Kamera publiczna (OSM)"
 		}
 		if !strings.HasPrefix(strings.ToLower(extURL), "http://") && !strings.HasPrefix(strings.ToLower(extURL), "https://") {
 			extURL = ""
+		}
+		if extURL == "" {
+			continue
 		}
 		out = append(out, cameraEntry{
 			ID:          "osm-webcam:" + strconv.FormatInt(id, 10),

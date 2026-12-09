@@ -284,6 +284,62 @@ func TestCameraImageProxyRejectsUnknownIDAndDisallowedHost(t *testing.T) {
 	}
 }
 
+func TestHandleCamerasFiltersDeadTristarAndDecodesEismoInfoLKS94(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/cameras":
+			_, _ = w.Write([]byte(`{"cameras":[{"id":11003,"name":"Dead Cam","location":{"coordinates":[18.45,54.54]},"lastUpdate":"2018-09-01 01:20:00"}]}`))
+		case "/rest/camera_images":
+			_, _ = w.Write([]byte(`[]`))
+		case "/camera-info-table":
+			// Vilnius A1 10,04 in LKS-94 (EPSG:3346) -> ~54.64 N, ~25.18 E
+			_, _ = w.Write([]byte(`[{"id":72,"name":"Vilnius A1 10,04","roadName":"Vilnius-Kaunas","roadNr":"A1","date":1796850042000,"image":"https://eismoinfo.lt/eismoinfo-backend/image-provider/camera/last?id=72","x":576154,"y":6056867}]`))
+		case "/weathercam/v1/stations":
+			_, _ = w.Write([]byte(`{"features":[{"id":"C01503","geometry":{"coordinates":[23.99,60.05]},"properties":{"name":"kt51_Inkoo","dataUpdatedTime":"2026-12-09T15:25:35Z","presets":[{"id":"C0150302","inCollection":true}]}}]}`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer srv.Close()
+
+	svc := NewService(nil, Options{})
+	svc.tristarGdynia = srv.URL
+	svc.eismoinfoURL = srv.URL + "/camera-info-table"
+	svc.digitrafficRoad = srv.URL
+	svc.vegagerdinURL = ""
+
+	rec := httptest.NewRecorder()
+	svc.HandleCameras(rec, httptest.NewRequest(http.MethodGet, "/api/live/cameras?bbox=17.0,53.0,27.0,62.0", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	var fc GeoJSONFeatureCollection
+	if err := json.Unmarshal(rec.Body.Bytes(), &fc); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	// Dead TRISTAR camera must be excluded; EismoInfo (projected from LKS-94) and Digitraffic must be included
+	if fc.Count != 2 {
+		t.Fatalf("expected 2 working cameras (EismoInfo + Digitraffic, excluding dead TRISTAR), got %d: %+v", fc.Count, fc.Features)
+	}
+	var sawLT, sawFI bool
+	for _, f := range fc.Features {
+		if f.ID == "eismoinfo:72" {
+			sawLT = true
+			lon, lat := f.Geometry.Coordinates[0], f.Geometry.Coordinates[1]
+			if lon < 25.1 || lon > 25.3 || lat < 54.5 || lat > 54.75 {
+				t.Fatalf("LKS-94 projection out of expected Vilnius range: lon=%f lat=%f", lon, lat)
+			}
+		}
+		if f.ID == "digitraffic:C01503" {
+			sawFI = true
+		}
+	}
+	if !sawLT || !sawFI {
+		t.Fatalf("missing expected camera sources: sawLT=%v sawFI=%v", sawLT, sawFI)
+	}
+}
+
 func TestHandleRadarAndIncidents(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
