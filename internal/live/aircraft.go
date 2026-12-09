@@ -1,16 +1,26 @@
 package live
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"nnaper/internal/httpx"
+)
+
+const (
+	maxAircraftResponse = 2500
+	adsbMaxRadiusNM     = 250.0
+	adsbGridLatStepDeg  = 5.0
+	maxAdsbGridCells    = 9
 )
 
 type adsbExchangeResp struct {
@@ -39,9 +49,108 @@ type openSkyResp struct {
 	States [][]any `json:"states"`
 }
 
-// HandleAircraft proxies live ADS-B aircraft positions around (lat, lon, dist_nm).
-// Primary: api.adsb.lol, fallbacks: opendata.adsb.fi -> opensky-network.org.
+type adsbCell struct {
+	Lat    float64
+	Lon    float64
+	DistNM int
+}
+
+// HandleAircraft serves live ADS-B aircraft positions covering the entire viewport bbox
+// (or legacy lat/lon/dist_nm circle). Uses deterministic multi-cell tiling across adsb.lol /
+// adsb.fi for regional & country views, and a globally cached OpenSky snapshot for continental
+// and worldwide views so the entire screen is covered corner-to-corner.
 func (s *Service) HandleAircraft(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	rawBBox := strings.TrimSpace(q.Get("bbox"))
+
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+
+	// Legacy point+radius mode when bbox is omitted
+	if rawBBox == "" {
+		s.handleAircraftPoint(w, r, ctx)
+		return
+	}
+
+	bbox := parseBBoxParam(rawBBox, BBox{
+		MinLon: 13.5, MinLat: 49.0, MaxLon: 24.5, MaxLat: 55.5,
+	})
+
+	// Determine whether bbox fits in a single 250 NM circle, a small deterministic ADS-B grid (<= 6 cells),
+	// or a continental/global view best served from the cached OpenSky global snapshot.
+	halfDiagNM := bboxHalfDiagonalNM(bbox)
+	var (
+		features []GeoJSONFeature
+		source   string
+		err      error
+	)
+
+	if halfDiagNM <= 240.0 {
+		cLon, cLat := bbox.Center()
+		radius := int(math.Ceil(halfDiagNM*1.08/25.0) * 25)
+		if radius < 25 {
+			radius = 25
+		}
+		if radius > int(adsbMaxRadiusNM) {
+			radius = int(adsbMaxRadiusNM)
+		}
+		var fc GeoJSONFeatureCollection
+		fc, err = s.fetchADSBCellCached(ctx, adsbCell{
+			Lat:    math.Round(cLat*2) / 2,
+			Lon:    math.Round(cLon*2) / 2,
+			DistNM: radius,
+		}, 0)
+		if err == nil {
+			features = filterFeaturesToBBox(fc.Features, bbox)
+			source = fc.Source
+		}
+	} else {
+		cells := buildADSBCoverageCells(bbox)
+		if len(cells) <= maxAdsbGridCells {
+			features, source, err = s.fetchADSBCellsMerged(ctx, cells, bbox)
+			if err != nil {
+				// Fallback to global OpenSky snapshot if regional ADS-B providers fail
+				var gFeats []GeoJSONFeature
+				if gFeats, err = s.getGlobalOpenSkyAircraft(ctx); err == nil {
+					features = filterFeaturesToBBox(gFeats, bbox)
+					source = "OpenSky Network"
+				}
+			}
+		} else {
+			// Continental / worldwide view: use globally cached OpenSky snapshot (12k+ aircraft worldwide)
+			var gFeats []GeoJSONFeature
+			gFeats, err = s.getGlobalOpenSkyAircraft(ctx)
+			if err == nil {
+				features = filterFeaturesToBBox(gFeats, bbox)
+				source = "OpenSky Network"
+			} else {
+				// Fallback if OpenSky is rate-limited: tile up to 6 center-most 250 NM ADS-B cells
+				if len(cells) > maxAdsbGridCells {
+					cells = selectCenterCells(cells, bbox, maxAdsbGridCells)
+				}
+				features, source, err = s.fetchADSBCellsMerged(ctx, cells, bbox)
+			}
+		}
+	}
+
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadGateway, "Źródła ADS-B (samoloty na żywo) są chwilowo niedostępne.")
+		return
+	}
+
+	features = sampleAircraftUniformly(features, maxAircraftResponse)
+
+	w.Header().Set("Cache-Control", "public, max-age=10")
+	httpx.WriteJSON(w, http.StatusOK, GeoJSONFeatureCollection{
+		Type:     "FeatureCollection",
+		Source:   source,
+		Updated:  time.Now().UTC().Format(time.RFC3339),
+		Count:    len(features),
+		Features: features,
+	})
+}
+
+func (s *Service) handleAircraftPoint(w http.ResponseWriter, r *http.Request, ctx context.Context) {
 	q := r.URL.Query()
 	lat, errLat := strconv.ParseFloat(q.Get("lat"), 64)
 	lon, errLon := strconv.ParseFloat(q.Get("lon"), 64)
@@ -57,51 +166,368 @@ func (s *Service) HandleAircraft(w http.ResponseWriter, r *http.Request) {
 	}
 	if distNM < 15 {
 		distNM = 15
-	} else if distNM > 250 {
-		distNM = 250
+	} else if distNM > adsbMaxRadiusNM {
+		distNM = adsbMaxRadiusNM
 	}
-
-	gridLat := math.Round(lat*2) / 2
-	gridLon := math.Round(lon*2) / 2
 	distBucket := int(math.Round(distNM/25) * 25)
 	if distBucket < 25 {
 		distBucket = 25
 	}
-	cacheKey := fmt.Sprintf("ac:%.1f:%.1f:%d", gridLat, gridLon, distBucket)
-	if cached, ok := s.aircraftCache.Get(cacheKey); ok {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(cached)
-		return
-	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-
-	fc, err := s.fetchAircraftFromADSB(ctx, fmt.Sprintf("%s/lat/%.4f/lon/%.4f/dist/%d", s.adsbLolBase, lat, lon, distBucket), "adsb.lol")
-	if err != nil {
-		fc, err = s.fetchAircraftFromADSB(ctx, fmt.Sprintf("%s/lat/%.4f/lon/%.4f/dist/%d", s.adsbFiBase, lat, lon, distBucket), "adsb.fi")
-	}
-	if err != nil {
-		fc, err = s.fetchAircraftFromOpenSky(ctx, lat, lon, float64(distBucket))
-	}
+	fc, err := s.fetchADSBCellCached(ctx, adsbCell{
+		Lat:    math.Round(lat*2) / 2,
+		Lon:    math.Round(lon*2) / 2,
+		DistNM: distBucket,
+	}, 0)
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadGateway, "Źródła ADS-B (samoloty na żywo) są chwilowo niedostępne.")
 		return
 	}
 
-	payload, err := json.Marshal(fc)
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "Błąd serializacji danych ADS-B")
-		return
-	}
-	s.aircraftCache.Set(cacheKey, payload)
-
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(payload)
+	httpx.WriteJSON(w, http.StatusOK, fc)
+}
+
+func bboxHalfDiagonalNM(b BBox) float64 {
+	latSpan := math.Abs(b.MaxLat - b.MinLat)
+	lonSpan := math.Abs(b.MaxLon - b.MinLon)
+	// Use the latitude closest to the equator in bbox for conservative (worst-case) lon distance in NM
+	minAbsLat := math.Min(math.Abs(b.MinLat), math.Abs(b.MaxLat))
+	if b.MinLat <= 0 && b.MaxLat >= 0 {
+		minAbsLat = 0
+	}
+	cosLat := math.Max(0.2, math.Cos(minAbsLat*math.Pi/180.0))
+	dLatNM := latSpan * 60.0
+	dLonNM := lonSpan * 60.0 * cosLat
+	return math.Hypot(dLatNM, dLonNM) / 2.0
+}
+
+// buildADSBCoverageCells divides bbox into deterministic overlapping 250 NM cells
+// snapped to a fixed global grid so small pans hit the in-memory cell cache.
+func buildADSBCoverageCells(b BBox) []adsbCell {
+	latStep := adsbGridLatStepDeg
+	rowStart := int(math.Floor(b.MinLat / latStep))
+	rowEnd := int(math.Floor((b.MaxLat - 1e-6) / latStep))
+	if rowEnd < rowStart {
+		rowEnd = rowStart
+	}
+
+	// Quick bound check before allocating a huge slice on world zoom
+	if rowEnd-rowStart+1 > 8 {
+		return make([]adsbCell, maxAdsbGridCells+1)
+	}
+
+	cells := make([]adsbCell, 0, maxAdsbGridCells)
+	for rIdx := rowStart; rIdx <= rowEnd; rIdx++ {
+		cellLat := (float64(rIdx) + 0.5) * latStep
+		if cellLat < -85 || cellLat > 85 {
+			continue
+		}
+		// Conservative cos at the equator-facing edge of this row
+		edgeAbsLat := math.Max(0, math.Abs(cellLat)-latStep/2.0)
+		cosLat := math.Max(0.25, math.Cos(edgeAbsLat*math.Pi/180.0))
+		lonStep := math.Min(20.0, latStep/cosLat)
+
+		colStart := int(math.Floor(b.MinLon / lonStep))
+		colEnd := int(math.Floor((b.MaxLon - 1e-6) / lonStep))
+		if colEnd < colStart {
+			colEnd = colStart
+		}
+		if colEnd-colStart+1 > 8 {
+			return make([]adsbCell, maxAdsbGridCells+1)
+		}
+		for cIdx := colStart; cIdx <= colEnd; cIdx++ {
+			cellLon := (float64(cIdx) + 0.5) * lonStep
+			if cellLon < -180 || cellLon > 180 {
+				continue
+			}
+			cells = append(cells, adsbCell{
+				Lat:    math.Round(cellLat*10) / 10,
+				Lon:    math.Round(cellLon*10) / 10,
+				DistNM: int(adsbMaxRadiusNM),
+			})
+			if len(cells) > maxAdsbGridCells*2 {
+				return cells
+			}
+		}
+	}
+	return cells
+}
+
+func selectCenterCells(cells []adsbCell, b BBox, limit int) []adsbCell {
+	cLon, cLat := b.Center()
+	type scored struct {
+		c    adsbCell
+		dist float64
+	}
+	list := make([]scored, 0, len(cells))
+	for _, c := range cells {
+		if c.DistNM == 0 {
+			continue
+		}
+		d := (c.Lon-cLon)*(c.Lon-cLon) + (c.Lat-cLat)*(c.Lat-cLat)
+		list = append(list, scored{c: c, dist: d})
+	}
+	if len(list) == 0 {
+		return []adsbCell{{Lat: math.Round(cLat*2) / 2, Lon: math.Round(cLon*2) / 2, DistNM: int(adsbMaxRadiusNM)}}
+	}
+	// Partial selection sort for tiny slice
+	for i := 0; i < len(list) && i < limit; i++ {
+		best := i
+		for j := i + 1; j < len(list); j++ {
+			if list[j].dist < list[best].dist {
+				best = j
+			}
+		}
+		list[i], list[best] = list[best], list[i]
+	}
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	out := make([]adsbCell, len(list))
+	for i, s := range list {
+		out[i] = s.c
+	}
+	return out
+}
+
+func (s *Service) fetchADSBCellsMerged(ctx context.Context, cells []adsbCell, bbox BBox) ([]GeoJSONFeature, string, error) {
+	type cellRes struct {
+		fc  GeoJSONFeatureCollection
+		err error
+	}
+	results := make([]cellRes, len(cells))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+
+	for i, c := range cells {
+		wg.Add(1)
+		go func(idx int, cell adsbCell) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			fc, err := s.fetchADSBCellCached(ctx, cell, idx)
+			results[idx] = cellRes{fc: fc, err: err}
+		}(i, c)
+	}
+	wg.Wait()
+
+	byICAO := make(map[string]GeoJSONFeature, 512)
+	sourceSet := make(map[string]struct{})
+	succeeded := 0
+	var lastErr error
+
+	for _, res := range results {
+		if res.err != nil {
+			lastErr = res.err
+			continue
+		}
+		succeeded++
+		if res.fc.Source != "" {
+			sourceSet[res.fc.Source] = struct{}{}
+		}
+		for _, f := range res.fc.Features {
+			if len(f.Geometry.Coordinates) < 2 {
+				continue
+			}
+			if !bbox.Contains(f.Geometry.Coordinates[0], f.Geometry.Coordinates[1]) {
+				continue
+			}
+			key := f.ID
+			if key == "" {
+				key = fmt.Sprintf("%.4f,%.4f", f.Geometry.Coordinates[0], f.Geometry.Coordinates[1])
+			}
+			if _, exists := byICAO[key]; !exists {
+				byICAO[key] = f
+			}
+		}
+	}
+
+	if succeeded == 0 {
+		if lastErr == nil {
+			lastErr = fmt.Errorf("no ADS-B cell succeeded")
+		}
+		return nil, "", lastErr
+	}
+
+	out := make([]GeoJSONFeature, 0, len(byICAO))
+	for _, f := range byICAO {
+		out = append(out, f)
+	}
+
+	srcs := make([]string, 0, len(sourceSet))
+	for k := range sourceSet {
+		srcs = append(srcs, k)
+	}
+	sourceLabel := strings.Join(srcs, " + ")
+	if sourceLabel == "" {
+		sourceLabel = "adsb.lol / adsb.fi"
+	}
+	return out, sourceLabel, nil
+}
+
+func (s *Service) fetchADSBCellCached(ctx context.Context, cell adsbCell, slotIdx int) (GeoJSONFeatureCollection, error) {
+	cacheKey := fmt.Sprintf("ac:%.1f:%.1f:%d", cell.Lat, cell.Lon, cell.DistNM)
+	if cached, ok := s.aircraftCache.Get(cacheKey); ok {
+		var fc GeoJSONFeatureCollection
+		if err := json.Unmarshal(cached, &fc); err == nil {
+			return fc, nil
+		}
+	}
+
+	// Load-balance evenly across adsb.lol and adsb.fi when querying multiple cells,
+	// with automatic failover to the other provider and OpenSky.
+	type provider struct {
+		base string
+		name string
+	}
+	providers := []provider{
+		{base: s.adsbLolBase, name: "adsb.lol"},
+		{base: s.adsbFiBase, name: "adsb.fi"},
+	}
+	if slotIdx%2 == 1 {
+		providers[0], providers[1] = providers[1], providers[0]
+	}
+
+	var (
+		fc  GeoJSONFeatureCollection
+		err error
+	)
+	for _, p := range providers {
+		if p.base == "" {
+			continue
+		}
+		fc, err = s.fetchAircraftFromADSB(ctx, fmt.Sprintf("%s/lat/%.4f/lon/%.4f/dist/%d", p.base, cell.Lat, cell.Lon, cell.DistNM), p.name)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil && s.openSkyBase != "" {
+		fc, err = s.fetchAircraftFromOpenSky(ctx, cell.Lat, cell.Lon, float64(cell.DistNM))
+	}
+	if err != nil {
+		return GeoJSONFeatureCollection{}, err
+	}
+
+	if payload, mErr := json.Marshal(fc); mErr == nil {
+		s.aircraftCache.Set(cacheKey, payload)
+	}
+	return fc, nil
+}
+
+func (s *Service) getGlobalOpenSkyAircraft(ctx context.Context) ([]GeoJSONFeature, error) {
+	if s.openSkyBase == "" {
+		return nil, fmt.Errorf("opensky disabled")
+	}
+
+	now := time.Now()
+	s.globalAcMu.RLock()
+	ttl := s.globalAcTTL
+	if ttl <= 0 {
+		ttl = 45 * time.Second
+	}
+	if len(s.globalAcFeatures) > 0 && now.Sub(s.globalAcCachedAt) < ttl {
+		feats := s.globalAcFeatures
+		s.globalAcMu.RUnlock()
+		return feats, nil
+	}
+	stale := s.globalAcFeatures
+	staleAge := now.Sub(s.globalAcCachedAt)
+	s.globalAcMu.RUnlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.openSkyBase, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Encoding", "gzip")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		if len(stale) > 0 && staleAge < 10*time.Minute {
+			return stale, nil
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	// Adapt cache TTL conservatively if OpenSky anonymous daily credit budget runs low
+	nextTTL := 45 * time.Second
+	if remStr := resp.Header.Get("X-Rate-Limit-Remaining"); remStr != "" {
+		if rem, err := strconv.Atoi(strings.TrimSpace(remStr)); err == nil {
+			if rem < 30 {
+				nextTTL = 5 * time.Minute
+			} else if rem < 100 {
+				nextTTL = 2 * time.Minute
+			}
+		}
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		if len(stale) > 0 && staleAge < 10*time.Minute {
+			return stale, nil
+		}
+		return nil, fmt.Errorf("opensky global HTTP %d", resp.StatusCode)
+	}
+
+	var reader io.Reader = resp.Body
+	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+		gz, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+		defer gz.Close()
+		reader = gz
+	}
+
+	data, err := io.ReadAll(io.LimitReader(reader, maxUpstreamJSONBytes))
+	if err != nil {
+		return nil, err
+	}
+	var parsed openSkyResp
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return nil, err
+	}
+
+	feats := decodeOpenSkyStates(parsed.States)
+	s.globalAcMu.Lock()
+	s.globalAcFeatures = feats
+	s.globalAcCachedAt = time.Now()
+	s.globalAcTTL = nextTTL
+	s.globalAcMu.Unlock()
+	return feats, nil
+}
+
+func filterFeaturesToBBox(features []GeoJSONFeature, b BBox) []GeoJSONFeature {
+	out := make([]GeoJSONFeature, 0, len(features))
+	for _, f := range features {
+		if len(f.Geometry.Coordinates) < 2 {
+			continue
+		}
+		if b.Contains(f.Geometry.Coordinates[0], f.Geometry.Coordinates[1]) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// sampleAircraftUniformly preserves even spatial distribution across the entire viewport
+// (never collapsing to a circle around the center) when count exceeds maxCount.
+func sampleAircraftUniformly(features []GeoJSONFeature, maxCount int) []GeoJSONFeature {
+	if len(features) <= maxCount || maxCount <= 0 {
+		return features
+	}
+	out := make([]GeoJSONFeature, 0, maxCount)
+	step := float64(len(features)) / float64(maxCount)
+	for i := 0; i < maxCount; i++ {
+		idx := int(float64(i) * step)
+		if idx >= len(features) {
+			idx = len(features) - 1
+		}
+		out = append(out, features[idx])
+	}
+	return out
 }
 
 func (s *Service) fetchAircraftFromADSB(ctx context.Context, rawURL, source string) (GeoJSONFeatureCollection, error) {
@@ -128,7 +554,7 @@ func (s *Service) fetchAircraftFromADSB(ctx context.Context, rawURL, source stri
 
 		features = append(features, GeoJSONFeature{
 			Type: "Feature",
-			ID:   ac.Hex,
+			ID:   strings.ToUpper(strings.TrimSpace(ac.Hex)),
 			Geometry: GeoJSONGeometry{
 				Type:        "Point",
 				Coordinates: []float64{ac.Lon, ac.Lat},
@@ -177,8 +603,19 @@ func (s *Service) fetchAircraftFromOpenSky(ctx context.Context, lat, lon, distNM
 		return GeoJSONFeatureCollection{}, err
 	}
 
-	features := make([]GeoJSONFeature, 0, len(parsed.States))
-	for _, st := range parsed.States {
+	features := decodeOpenSkyStates(parsed.States)
+	return GeoJSONFeatureCollection{
+		Type:     "FeatureCollection",
+		Source:   "OpenSky Network",
+		Updated:  time.Now().UTC().Format(time.RFC3339),
+		Count:    len(features),
+		Features: features,
+	}, nil
+}
+
+func decodeOpenSkyStates(states [][]any) []GeoJSONFeature {
+	features := make([]GeoJSONFeature, 0, len(states))
+	for _, st := range states {
 		if len(st) < 12 {
 			continue
 		}
@@ -223,14 +660,7 @@ func (s *Service) fetchAircraftFromOpenSky(ctx context.Context, lat, lon, distNM
 			},
 		})
 	}
-
-	return GeoJSONFeatureCollection{
-		Type:     "FeatureCollection",
-		Source:   "OpenSky Network",
-		Updated:  time.Now().UTC().Format(time.RFC3339),
-		Count:    len(features),
-		Features: features,
-	}, nil
+	return features
 }
 
 func parseAltBaro(raw any, fallbackGeom float64) (altFt float64, onGround bool) {

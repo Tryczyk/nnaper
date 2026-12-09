@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -41,6 +42,74 @@ func TestHandleAircraftWithFallback(t *testing.T) {
 	}
 	if fc.Count != 1 || fc.Features[0].Properties["callsign"] != "LOT123" {
 		t.Fatalf("unexpected aircraft response: %+v", fc)
+	}
+}
+
+func TestHandleAircraftBBoxMultiCellTilingAndGlobalOpenSky(t *testing.T) {
+	var adsbHits atomic.Int32
+	adsbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		adsbHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		// Return two distinct aircraft on opposite corners of Poland + one outside bbox
+		_, _ = w.Write([]byte(`{"ac":[
+			{"hex":"48ae01","flight":"LOT100 ","lat":54.38,"lon":18.46,"alt_baro":12000,"gs":320,"track":270},
+			{"hex":"48ae02","flight":"RYR200 ","lat":50.08,"lon":19.78,"alt_baro":28000,"gs":410,"track":90},
+			{"hex":"48ae99","flight":"OUTSIDE","lat":42.00,"lon":5.00,"alt_baro":35000,"gs":450,"track":180}
+		]}`))
+	}))
+	defer adsbSrv.Close()
+
+	var openSkyHits atomic.Int32
+	openSkySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		openSkyHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Rate-Limit-Remaining", "350")
+		_, _ = w.Write([]byte(`{"time":1700000000,"states":[
+			["48ae01","LOT100  ","Poland",1700000000,1700000000,18.46,54.38,10000,false,230,270,0],
+			["3c6444","DLH500  ","Germany",1700000000,1700000000,8.57,50.03,9500,false,210,120,0],
+			["a00001","UAL900  ","USA",1700000000,1700000000,-73.78,40.64,11000,false,240,60,0]
+		]}`))
+	}))
+	defer openSkySrv.Close()
+
+	svc := NewService(nil, Options{})
+	svc.adsbLolBase = adsbSrv.URL
+	svc.adsbFiBase = adsbSrv.URL
+	svc.openSkyBase = openSkySrv.URL
+
+	// 1. Country-level bbox (all of Poland: > 240 NM half-diag, <= 6 cells) -> multi-cell ADS-B tiling, deduplicated & filtered to bbox
+	recPL := httptest.NewRecorder()
+	svc.HandleAircraft(recPL, httptest.NewRequest(http.MethodGet, "/api/live/aircraft?bbox=14.0,49.0,24.0,55.0", nil))
+	if recPL.Code != http.StatusOK {
+		t.Fatalf("Poland bbox expected 200, got %d: %s", recPL.Code, recPL.Body.String())
+	}
+	var fcPL GeoJSONFeatureCollection
+	if err := json.Unmarshal(recPL.Body.Bytes(), &fcPL); err != nil {
+		t.Fatalf("decode PL: %v", err)
+	}
+	if fcPL.Count != 2 || adsbHits.Load() < 2 {
+		t.Fatalf("expected 2 deduplicated aircraft across multi-cell Poland grid (hits=%d), got %+v", adsbHits.Load(), fcPL)
+	}
+
+	// 2. Continental Europe bbox (> 6 cells) -> uses global cached OpenSky snapshot & filters out USA plane
+	recEU := httptest.NewRecorder()
+	svc.HandleAircraft(recEU, httptest.NewRequest(http.MethodGet, "/api/live/aircraft?bbox=-10.0,35.0,35.0,68.0", nil))
+	if recEU.Code != http.StatusOK {
+		t.Fatalf("Europe bbox expected 200, got %d: %s", recEU.Code, recEU.Body.String())
+	}
+	var fcEU GeoJSONFeatureCollection
+	if err := json.Unmarshal(recEU.Body.Bytes(), &fcEU); err != nil {
+		t.Fatalf("decode EU: %v", err)
+	}
+	if fcEU.Count != 2 || fcEU.Source != "OpenSky Network" {
+		t.Fatalf("expected 2 European aircraft from OpenSky, got %+v", fcEU)
+	}
+
+	// 3. Second continental call must hit the in-memory global OpenSky cache (openSkyHits stays 1)
+	recEU2 := httptest.NewRecorder()
+	svc.HandleAircraft(recEU2, httptest.NewRequest(http.MethodGet, "/api/live/aircraft?bbox=-90.0,20.0,40.0,70.0", nil))
+	if recEU2.Code != http.StatusOK || openSkyHits.Load() != 1 {
+		t.Fatalf("expected global OpenSky cache hit (hits=1), got status=%d hits=%d", recEU2.Code, openSkyHits.Load())
 	}
 }
 

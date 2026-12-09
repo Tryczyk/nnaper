@@ -3,7 +3,6 @@ import { absoluteApiUrl, apiFetch, apiUrl } from '../../core/api.js';
 import { sanitizeHttpUrl, showToast } from '../../core/dom.js';
 import { formatLatLon } from '../../core/geo.js';
 import {
-  computeAircraftRadiusNmFromBounds,
   formatAgePL,
   formatAltitude,
   formatHeading,
@@ -18,7 +17,7 @@ import { registerLiveMapIcons } from './live-icons.js';
 const EMPTY_FC = { type: 'FeatureCollection', features: [] };
 
 const LIVE_LAYERS = {
-  aircraft: { sourceId: 'live-aircraft-src', layerId: 'live-aircraft-layer', pollMs: 10000 },
+  aircraft: { sourceId: 'live-aircraft-src', layerId: 'live-aircraft-layer', pollMs: 15000 },
   ships: { sourceId: 'live-ships-src', layerId: 'live-ships-layer', pollMs: 25000 },
   cameras: { sourceId: 'live-cameras-src', layerId: 'live-cameras-layer', pollMs: 180000 },
   incidents: { sourceId: 'live-incidents-src', layerId: 'live-incidents-layer', pollMs: 180000 },
@@ -178,7 +177,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         source: cfg.sourceId,
         layout: {
           'icon-image': 'icon-live-aircraft',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 4, 0.55, 8, 0.78, 12, 1.0],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 2, 0.34, 5, 0.52, 8, 0.78, 12, 1.0],
           'icon-rotate': ['coalesce', ['get', 'heading'], 0],
           'icon-rotation-alignment': 'map',
           'icon-allow-overlap': true,
@@ -307,9 +306,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
       ensureVectorLayer(key);
       let path = '';
       if (key === 'aircraft') {
-        const center = map.getCenter();
-        const distNm = computeAircraftRadiusNmFromBounds(map.getBounds());
-        path = `/api/live/aircraft?lat=${center.lat.toFixed(4)}&lon=${center.lng.toFixed(4)}&dist_nm=${distNm}`;
+        path = `/api/live/aircraft?bbox=${encodeURIComponent(currentBBoxParam())}`;
       } else if (key === 'cameras') {
         path = `/api/live/cameras?bbox=${encodeURIComponent(currentBBoxParam())}`;
       } else if (key === 'incidents') {

@@ -98,6 +98,11 @@ type Service struct {
 	shipBBoxCache   *cache.LRU[[]byte]
 	shipDetailCache *cache.LRU[[]byte]
 
+	globalAcMu       sync.RWMutex
+	globalAcCachedAt time.Time
+	globalAcTTL      time.Duration
+	globalAcFeatures []GeoJSONFeature
+
 	shipsMu          sync.RWMutex
 	shipsCachedAt    time.Time
 	shipsLocations   []aisPosition
@@ -129,9 +134,10 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		gdanskBskURL:    "https://files.cloudgdansk.pl/d/otwarte-dane/ztm/bsk.json",
 		rainviewerURL:   "https://api.rainviewer.com/public/weather-maps.json",
 		windyBase:       "https://api.windy.com/webcams/api/v3",
-		aircraftCache: cache.NewLRU[[]byte](128, 8<<20, 8*time.Second, func(b []byte) int64 {
+		aircraftCache: cache.NewLRU[[]byte](256, 16<<20, 12*time.Second, func(b []byte) int64 {
 			return int64(len(b))
 		}),
+		globalAcTTL: 45 * time.Second,
 		radarCache: cache.NewLRU[[]byte](4, 1<<20, 3*time.Minute, func(b []byte) int64 {
 			return int64(len(b))
 		}),
