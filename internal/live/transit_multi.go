@@ -722,7 +722,16 @@ func (s *Service) HandleTransitStops(w http.ResponseWriter, r *http.Request) {
 	if kind != "urban" {
 		for _, fid := range []string{"polish_trains", "wkd", "koleje_slaskie"} {
 			if loaded := s.gtfs.getLoaded(fid); loaded != nil {
-				for _, st := range loaded.Stops {
+				for idx, st := range loaded.Stops {
+					// Skip child platform duplicates when parent station exists, and skip inactive stations with 0 departures today
+					if st.ParentStation != "" {
+						if _, hasParent := loaded.StopByID[st.ParentStation]; hasParent {
+							continue
+						}
+					}
+					if len(loaded.StopDepartures[int32(idx)]) == 0 {
+						continue
+					}
 					if addStop(fid, st.ID, st.Code, st.Name, loaded.Spec.City, st.Lon, st.Lat, true) {
 						goto doneStops
 					}
@@ -768,7 +777,15 @@ func (s *Service) HandleTransitStops(w http.ResponseWriter, r *http.Request) {
 		s.gtfs.mu.RUnlock()
 
 		for _, lf := range loadedCopy {
-			for _, st := range lf.Stops {
+			for idx, st := range lf.Stops {
+				if st.ParentStation != "" {
+					if _, hasParent := lf.StopByID[st.ParentStation]; hasParent {
+						continue
+					}
+				}
+				if len(lf.StopDepartures[int32(idx)]) == 0 {
+					continue
+				}
 				if addStop(lf.Spec.ID, st.ID, st.Code, st.Name, lf.Spec.City, st.Lon, st.Lat, st.IsRail) {
 					goto doneStops
 				}

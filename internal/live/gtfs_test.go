@@ -110,7 +110,7 @@ func makeSyntheticGTFSZip(t *testing.T, now time.Time) []byte {
 
 	add("agency.txt", "agency_id,agency_name\nPKP,PKP Intercity\n")
 	add("calendar.txt", "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nALL,1,1,1,1,1,1,1,20200101,20301231\n")
-	add("stops.txt", "stop_id,stop_code,stop_name,stop_lat,stop_lon\nS1,GDG,Gdańsk Główny,54.3563,18.6442\nS2,TCZ,Tczew,54.0924,18.7779\nS3,MLB,Malbork,54.0359,19.0266\n")
+	add("stops.txt", "stop_id,stop_code,stop_name,stop_lat,stop_lon,parent_station\nP1,GDG,Gdańsk Główny,54.3563,18.6442,\nS1,GDG1,Gdańsk Główny,54.3563,18.6442,P1\nS2,TCZ,Tczew,54.0924,18.7779,\nS3,MLB,Malbork,54.0359,19.0266,\n")
 	add("routes.txt", "route_id,agency_id,route_short_name,route_long_name,route_type\nR1,PKP,IC 5310,Bursztyn,2\n")
 	add("trips.txt", "route_id,service_id,trip_id,trip_headsign\nR1,ALL,T_IC5310,Warszawa Centralna\n")
 	add("stop_times.txt", "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"+
@@ -139,8 +139,11 @@ func TestGTFSEngineInterpolationStopsDeparturesAndTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseGTFSZip failed: %v", err)
 	}
-	if len(loaded.Stops) != 3 || len(loaded.Trips) != 1 {
+	if len(loaded.Stops) != 4 || len(loaded.Trips) != 1 {
 		t.Fatalf("unexpected parsed counts: stops=%d trips=%d", len(loaded.Stops), len(loaded.Trips))
+	}
+	if len(loaded.StopDepartures[loaded.StopByID["P1"]]) != 1 {
+		t.Fatalf("expected parent station P1 to aggregate child platform S1 departure")
 	}
 
 	nowSec := int32(now.Hour()*3600 + now.Minute()*60 + now.Second())
@@ -191,14 +194,14 @@ func TestGTFSEngineInterpolationStopsDeparturesAndTrip(t *testing.T) {
 		t.Fatalf("expected 1 interpolated rail train, got %+v", trResp)
 	}
 
-	// 2. /api/live/transit/stops
+	// 2. /api/live/transit/stops (unique parent station P1 + Tczew S2; hides child S1 and terminus S3)
 	reqS := httptest.NewRequest(http.MethodGet, "/api/live/transit/stops?bbox=18.0,53.9,19.2,54.6&kind=rail", nil)
 	recS := httptest.NewRecorder()
 	svc.HandleTransitStops(recS, reqS)
 	var stResp GeoJSONFeatureCollection
 	_ = json.Unmarshal(recS.Body.Bytes(), &stResp)
-	if stResp.Count != 3 {
-		t.Fatalf("expected 3 rail stations, got %d", stResp.Count)
+	if stResp.Count != 2 {
+		t.Fatalf("expected 2 unique active rail stations (P1, S2), got %d", stResp.Count)
 	}
 
 	// 3. /api/live/transit/departures (Tczew S2 has upcoming departure in +12 min)

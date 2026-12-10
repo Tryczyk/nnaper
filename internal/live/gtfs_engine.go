@@ -151,12 +151,14 @@ func bboxIntersects(a, b BBox) bool {
 }
 
 type gtfsStop struct {
-	ID     string
-	Code   string
-	Name   string
-	Lat    float64
-	Lon    float64
-	IsRail bool
+	ID            string
+	Code          string
+	Name          string
+	ParentStation string
+	PlatformCode  string
+	Lat           float64
+	Lon           float64
+	IsRail        bool
 }
 
 type gtfsRoute struct {
@@ -442,12 +444,14 @@ func parseGTFSZip(zipData []byte, spec gtfsFeedSpec, now time.Time) (*gtfsLoaded
 				}
 				stopByID[id] = int32(len(stops))
 				stops = append(stops, gtfsStop{
-					ID:     id,
-					Code:   csvCol(row, idx, "stop_code"),
-					Name:   name,
-					Lat:    lat,
-					Lon:    lon,
-					IsRail: spec.Kind == "rail",
+					ID:            id,
+					Code:          csvCol(row, idx, "stop_code"),
+					Name:          name,
+					ParentStation: csvCol(row, idx, "parent_station"),
+					PlatformCode:  csvCol(row, idx, "platform_code"),
+					Lat:           lat,
+					Lon:           lon,
+					IsRail:        spec.Kind == "rail",
 				})
 			}
 		}
@@ -617,16 +621,33 @@ func parseGTFSZip(zipData []byte, spec gtfsFeedSpec, now time.Time) (*gtfsLoaded
 		rType := routes[trips[tIdx].RouteIdx].RouteType
 		isRailRoute := spec.Kind == "rail" || rType == 2 || (rType >= 100 && rType <= 109)
 		for i := 0; i < len(st)-1; i++ {
+			sIdx := st[i].StopIdx
 			if isRailRoute {
-				stops[st[i].StopIdx].IsRail = true
+				stops[sIdx].IsRail = true
 			}
-			stopDeps[st[i].StopIdx] = append(stopDeps[st[i].StopIdx], gtfsDepRef{
+			dep := gtfsDepRef{
 				TripIdx: int32(tIdx),
 				DepSec:  st[i].DepSec,
-			})
+			}
+			stopDeps[sIdx] = append(stopDeps[sIdx], dep)
+			// Aggregate child platform departures into parent_station (critical for PKP / Polish rail GTFS!)
+			if ps := stops[sIdx].ParentStation; ps != "" {
+				if pIdx, okP := stopByID[ps]; okP && pIdx != sIdx {
+					if isRailRoute {
+						stops[pIdx].IsRail = true
+					}
+					stopDeps[pIdx] = append(stopDeps[pIdx], dep)
+				}
+			}
 		}
+		lastSIdx := st[len(st)-1].StopIdx
 		if isRailRoute {
-			stops[st[len(st)-1].StopIdx].IsRail = true
+			stops[lastSIdx].IsRail = true
+			if ps := stops[lastSIdx].ParentStation; ps != "" {
+				if pIdx, okP := stopByID[ps]; okP {
+					stops[pIdx].IsRail = true
+				}
+			}
 		}
 	}
 

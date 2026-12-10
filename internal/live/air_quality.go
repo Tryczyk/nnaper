@@ -87,11 +87,12 @@ func giosInt(m map[string]any, key string) int {
 }
 
 func (s *Service) fetchGiosStations(ctx context.Context) ([]giosStationRaw, error) {
+	headers := map[string]string{"Accept": "application/ld+json, */*"}
 	var all []giosStationRaw
 	for page := 0; page < 10; page++ {
 		var resp giosStationsPageResp
 		u := fmt.Sprintf("%s/station/findAll?size=200&page=%d", s.giosBaseURL, page)
-		if err := s.fetchJSON(ctx, u, nil, &resp); err != nil {
+		if err := s.fetchJSON(ctx, u, headers, &resp); err != nil {
 			if len(all) > 0 {
 				break
 			}
@@ -156,7 +157,7 @@ func (s *Service) fetchAllAirQuality(ctx context.Context) ([]GeoJSONFeature, err
 				}
 				var idxResp giosIndexResp
 				u := fmt.Sprintf("%s/aqindex/getIndex/%d", s.giosBaseURL, it.st.ID)
-				err := s.fetchJSON(ctx, u, nil, &idxResp)
+				err := s.fetchJSON(ctx, u, map[string]string{"Accept": "application/ld+json, */*"}, &idxResp)
 
 				level := -1
 				label := "Brak danych"
