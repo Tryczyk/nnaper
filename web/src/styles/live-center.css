@@ -7,6 +7,19 @@
   display: none !important;
 }
 
+/* Gdy Centrum Live (360px) jest otwarte na szerokim ekranie, centruj pasek wyszukiwania i pigułkę statusu nad widoczną mapą */
+@media (min-width: 900px) {
+  body.live-center-open #search-container {
+    left: calc(50% + 180px);
+    max-width: calc(100vw - 410px);
+  }
+  body.live-center-open #live-status-pill,
+  body.live-center-open #live-radar-player {
+    left: calc(50% + 180px);
+    max-width: calc(100vw - 400px);
+  }
+}
+
 /* Przycisk otwierania Centrum Live w lewym menu warstw */
 .live-launcher-btn {
   width: 100%;

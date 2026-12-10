@@ -155,7 +155,7 @@ export function initMeasureManager(map) {
         source: SRC_LABELS,
         layout: {
           'text-field': ['get', 'label'],
-          'text-font': ['Noto Sans Bold'],
+          'text-font': ['Open Sans Bold'],
           'text-size': 11,
           'text-offset': [0, -0.9],
           'text-allow-overlap': true

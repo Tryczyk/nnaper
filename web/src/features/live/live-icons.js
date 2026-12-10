@@ -71,6 +71,12 @@ const LIVE_SVG_ICONS = {
 export function ensureLiveIcons(map) {
   if (!map || !map.style) return;
   if (!map._liveIconsLoading) map._liveIconsLoading = new Set();
+  if (!map._liveIconsMissingHooked) {
+    map._liveIconsMissingHooked = true;
+    map.on('styleimagemissing', (e) => {
+      if (e && LIVE_SVG_ICONS[e.id]) ensureLiveIcons(map);
+    });
+  }
 
   Object.entries(LIVE_SVG_ICONS).forEach(([id, svg]) => {
     if (map.hasImage && map.hasImage(id)) return;

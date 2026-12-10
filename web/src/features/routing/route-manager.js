@@ -1274,6 +1274,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     document.getElementById('live-center-panel')?.classList.remove('active');
     document.getElementById('btn-search-open-live')?.classList.remove('active');
     document.getElementById('menu')?.classList.remove('live-center-open');
+    document.body.classList.remove('live-center-open');
     document.getElementById('menu')?.classList.add('route-planner-open');
     events.emit(EVENTS.MENU_COLLAPSE_RIGHT);
     routePlannerPanel?.classList.remove('collapsed');

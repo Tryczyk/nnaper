@@ -159,6 +159,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     }
     panelEl.classList.add('active');
     menuEl?.classList.add('live-center-open');
+    document.body.classList.add('live-center-open');
     events.emit(EVENTS.MENU_COLLAPSE_LEFT);
     btnOpenFromSearch?.classList.add('active');
   }
@@ -167,6 +168,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     if (!panelEl) return;
     panelEl.classList.remove('active');
     menuEl?.classList.remove('live-center-open');
+    document.body.classList.remove('live-center-open');
     btnOpenFromSearch?.classList.remove('active');
     searchResultsEl?.classList.remove('open');
   }
@@ -293,7 +295,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         source: OVERLAY_IDS.flightPtsSrc,
         layout: {
           'text-field': ['get', 'code'],
-          'text-font': ['Noto Sans Bold'],
+          'text-font': ['Open Sans Bold'],
           'text-size': 11,
           'text-offset': [0, -1.2],
           'text-allow-overlap': true
@@ -551,7 +553,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
           'icon-size': ['interpolate', ['linear'], ['zoom'], 4, 0.55, 9, 0.82, 13, 1.0],
           'icon-allow-overlap': true,
           'text-field': ['get', 'label'],
-          'text-font': ['Noto Sans Bold'],
+          'text-font': ['Open Sans Bold'],
           'text-size': 10,
           'text-offset': [0, 1.35],
           'text-optional': true
@@ -566,9 +568,9 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         layout: {
           'icon-image': 'icon-live-port',
           'icon-size': ['interpolate', ['linear'], ['zoom'], 4, 0.55, 9, 0.8, 13, 0.98],
-          'icon-allow-overlap': false,
+          'icon-allow-overlap': true,
           'text-field': ['get', 'name'],
-          'text-font': ['Noto Sans Bold'],
+          'text-font': ['Open Sans Bold'],
           'text-size': 10,
           'text-offset': [0, 1.35],
           'text-optional': true
@@ -586,7 +588,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
           'icon-allow-overlap': true,
           'icon-ignore-placement': true,
           'text-field': ['get', 'route'],
-          'text-font': ['Noto Sans Bold'],
+          'text-font': ['Open Sans Bold'],
           'text-size': 9.5,
           'text-offset': [0, 1.4],
           'text-optional': true
@@ -606,7 +608,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
           'icon-allow-overlap': true,
           'icon-ignore-placement': true,
           'text-field': ['get', 'route'],
-          'text-font': ['Noto Sans Bold'],
+          'text-font': ['Open Sans Bold'],
           'text-size': 10,
           'text-offset': [0, 1.3],
           'text-optional': true
@@ -619,11 +621,16 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         type: 'circle',
         source: cfg.sourceId,
         paint: {
-          'circle-radius': ['case', ['==', ['get', 'is_rail'], true], 6.5, ['interpolate', ['linear'], ['zoom'], 11, 3.5, 14, 5.2, 17, 7]],
+          'circle-radius': [
+            'interpolate', ['linear'], ['zoom'],
+            7, ['case', ['==', ['get', 'is_rail'], true], 5.5, 2.5],
+            12, ['case', ['==', ['get', 'is_rail'], true], 7.0, 4.2],
+            16, ['case', ['==', ['get', 'is_rail'], true], 8.5, 6.2]
+          ],
           'circle-color': ['case', ['==', ['get', 'is_rail'], true], '#2563eb', '#f59e0b'],
           'circle-stroke-color': '#ffffff',
           'circle-stroke-width': ['case', ['==', ['get', 'is_rail'], true], 2, 1.4],
-          'circle-opacity': 0.95
+          'circle-opacity': 0.96
         }
       });
     } else if (key === 'cameras') {
@@ -659,7 +666,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
           'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.72, 9, 0.92, 12, 1.05],
           'icon-allow-overlap': true,
           'text-field': ['get', 'temp_label'],
-          'text-font': ['Noto Sans Bold'],
+          'text-font': ['Open Sans Bold'],
           'text-size': 11,
           'text-offset': [0, 1.45],
           'text-allow-overlap': false
@@ -1024,6 +1031,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
           kind: 'Lotnisko',
           title: `${f.properties.name} (${f.properties.icao || f.properties.iata || ''})`,
           coords: f.geometry.coordinates,
+          props: f.properties,
           zoom: 12,
           layer: 'airports'
         }));
@@ -1031,6 +1039,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
           kind: 'Port',
           title: `${f.properties.name} (${f.properties.country || ''})`,
           coords: f.geometry.coordinates,
+          props: f.properties,
           zoom: 12,
           layer: 'ports'
         }));
@@ -1038,6 +1047,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
           kind: f.properties.is_rail ? 'PKP' : 'Przystanek',
           title: `${f.properties.name} · ${f.properties.city || ''}`,
           coords: f.geometry.coordinates,
+          props: f.properties,
           zoom: f.properties.is_rail ? 13 : 15,
           layer: 'stops'
         }));
@@ -1059,8 +1069,13 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
             btn.append(lbl, badge);
             btn.addEventListener('click', () => {
               if (!state[it.layer]) toggleLayer(it.layer, true);
-              map.flyTo({ center: it.coords, zoom: it.zoom, duration: 900 });
+              map.flyTo({ center: it.coords, zoom: it.zoom, duration: 750 });
               searchResultsEl.classList.remove('open');
+              let dom = null;
+              if (it.layer === 'stops') dom = buildStopDeparturePopup(it.props, it.coords, popupHooks);
+              else if (it.layer === 'airports') dom = buildAirportPopup(it.props, it.coords);
+              else if (it.layer === 'ports') dom = buildPortPopup(it.props, it.coords);
+              if (dom) popup.setLngLat(it.coords).setDOMContent(dom).addTo(map);
             });
             searchResultsEl.appendChild(btn);
           });
