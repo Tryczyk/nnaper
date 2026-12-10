@@ -1,457 +1,191 @@
 import maplibregl from 'maplibre-gl';
-import { absoluteApiUrl, apiFetch, apiUrl } from '../../core/api.js';
-import { sanitizeHttpUrl, showToast } from '../../core/dom.js';
-import { formatLatLon } from '../../core/geo.js';
+import { absoluteApiUrl, apiUrl } from '../../core/api.js';
+import { events, EVENTS } from '../../core/events.js';
+import { formatRadarTime } from './live-helpers.js';
+import { ensureLiveIcons } from './live-icons.js';
 import {
-  formatAgePL,
-  formatAltitude,
-  formatHeading,
-  formatRadarTime,
-  formatSpeedWithKnots,
-  formatVerticalRate,
-  translateAISNavStatusPL,
-  translateAISShipTypePL
-} from './live-helpers.js';
-import { registerLiveMapIcons } from './live-icons.js';
-
-const EMPTY_FC = { type: 'FeatureCollection', features: [] };
+  buildAircraftPopup,
+  buildAirQualityPopup,
+  buildAirportPopup,
+  buildCameraPopup,
+  buildIncidentPopup,
+  buildPortPopup,
+  buildShipPopup,
+  buildStopDeparturePopup,
+  buildTransitPopup,
+  buildWeatherPopup
+} from './live-popups.js';
 
 const LIVE_LAYERS = {
-  aircraft: { sourceId: 'live-aircraft-src', layerId: 'live-aircraft-layer', pollMs: 15000 },
-  ships: { sourceId: 'live-ships-src', layerId: 'live-ships-layer', pollMs: 25000 },
-  cameras: { sourceId: 'live-cameras-src', layerId: 'live-cameras-layer', pollMs: 180000 },
-  incidents: { sourceId: 'live-incidents-src', layerId: 'live-incidents-layer', pollMs: 180000 },
-  radar: { sourceId: 'live-radar-src', layerId: 'live-radar-layer', pollMs: 300000 },
-  weather: { sourceId: 'live-weather-src', layerId: 'live-weather-layer', pollMs: 300000 },
-  transit: { sourceId: 'live-transit-src', layerId: 'live-transit-layer', pollMs: 15000 }
+  aircraft:  { sourceId: 'live-aircraft-src',  layerId: 'live-aircraft-layer',  label: 'Samoloty',     refreshMs: 15000 },
+  airports:  { sourceId: 'live-airports-src',  layerId: 'live-airports-layer',  label: 'Lotniska',     refreshMs: 0 },
+  ships:     { sourceId: 'live-ships-src',     layerId: 'live-ships-layer',     label: 'Statki',       refreshMs: 30000 },
+  ports:     { sourceId: 'live-ports-src',     layerId: 'live-ports-layer',     label: 'Porty',        refreshMs: 0 },
+  rail:      { sourceId: 'live-rail-src',      layerId: 'live-rail-layer',      label: 'Kolej PKP',    refreshMs: 15000 },
+  transit:   { sourceId: 'live-transit-src',   layerId: 'live-transit-layer',   label: 'Komunikacja',  refreshMs: 15000 },
+  stops:     { sourceId: 'live-stops-src',     layerId: 'live-stops-layer',     label: 'Przystanki',   refreshMs: 0 },
+  cameras:   { sourceId: 'live-cameras-src',   layerId: 'live-cameras-layer',   label: 'Kamery',       refreshMs: 180000 },
+  incidents: { sourceId: 'live-incidents-src', layerId: 'live-incidents-layer', label: 'Utrudnienia',  refreshMs: 180000 },
+  weather:   { sourceId: 'live-weather-src',   layerId: 'live-weather-layer',   label: 'Pogoda IMGW',  refreshMs: 300000 },
+  aqi:       { sourceId: 'live-aqi-src',       layerId: 'live-aqi-layer',       label: 'GIOŚ AQI',     refreshMs: 600000 },
+  radar:     { sourceId: 'live-radar-src',     layerId: 'live-radar-layer',     label: 'Radar opadów', refreshMs: 300000 }
 };
 
+const OVERLAY_IDS = {
+  flightFlownSrc:   'live-flight-flown-src',
+  flightPlannedSrc: 'live-flight-planned-src',
+  flightPtsSrc:     'live-flight-pts-src',
+  shipTrailSrc:     'live-ship-track-src',
+  shipDestSrc:      'live-ship-dest-src',
+  transitTripSrc:   'live-transit-trip-src',
+  transitStopsSrc:  'live-transit-trip-stops-src'
+};
+
+function emptyFC() {
+  return { type: 'FeatureCollection', features: [] };
+}
+
+function getShipTypeFilterExpr(kind) {
+  switch (kind) {
+    case 'cargo':
+      return ['all', ['>=', ['coalesce', ['to-number', ['get', 'type']], 0], 70], ['<=', ['coalesce', ['to-number', ['get', 'type']], 0], 79]];
+    case 'tanker':
+      return ['all', ['>=', ['coalesce', ['to-number', ['get', 'type']], 0], 80], ['<=', ['coalesce', ['to-number', ['get', 'type']], 0], 89]];
+    case 'passenger':
+      return ['all', ['>=', ['coalesce', ['to-number', ['get', 'type']], 0], 60], ['<=', ['coalesce', ['to-number', ['get', 'type']], 0], 69]];
+    case 'fishing':
+      return ['==', ['coalesce', ['to-number', ['get', 'type']], 0], 30];
+    default:
+      return null;
+  }
+}
+
 export function initLiveManager(map, { isStyleStudioOpen } = {}) {
-  if (!map) return null;
+  if (!map) return;
 
   const state = {
     aircraft: false,
+    airports: false,
     ships: false,
+    ports: false,
+    rail: false,
+    transit: false,
+    stops: false,
     cameras: false,
     incidents: false,
-    radar: false,
     weather: false,
-    transit: false
+    aqi: false,
+    radar: false
   };
 
-  const counts = {
-    aircraft: 0,
-    ships: 0,
-    cameras: 0,
-    incidents: 0,
-    radarTime: 0,
-    weather: 0,
-    transit: 0
+  const counts = {};
+  Object.keys(state).forEach((k) => { counts[k] = 0; });
+
+  const filters = {
+    airportTypes: new Set(['large', 'medium', 'small']),
+    shipType: 'all',
+    transitMode: 'all',
+    transitOperator: 'all',
+    transitLine: ''
   };
 
   const timers = {};
   const aborters = {};
   let moveEndDebounce = null;
-  let shipDetailAborter = null;
-  let shipTrackAborter = null;
-  let activeShipTrackMmsi = null;
   let shipCountDebounce = null;
-
-  // Animated RainViewer radar timeline state
+  let searchDebounce = null;
+  let radarTimeLabel = '';
   let radarFrames = [];
   let radarFrameIdx = 0;
-  let radarMeta = { maxZoom: 7, tileSize: 512 };
+  let radarMaxZoom = 7;
   let radarAnimTimer = null;
 
-  const radarPlayerEl = document.getElementById('live-radar-player');
-  const radarPrevBtn = document.getElementById('btn-radar-prev');
-  const radarPlayBtn = document.getElementById('btn-radar-play');
-  const radarNextBtn = document.getElementById('btn-radar-next');
-  const radarSliderEl = document.getElementById('radar-frame-slider');
-  const radarTimeEl = document.getElementById('radar-frame-time');
+  let activeShipTrackMmsi = null;
+  let activeFlightTrackKey = null;
+  let activeTransitTripKey = null;
+  let shipDetailAborter = null;
 
   const popup = new maplibregl.Popup({
     closeButton: true,
     closeOnClick: true,
-    maxWidth: '340px',
+    maxWidth: '355px',
     offset: 12,
-    className: 'nnaper-poi-click-popup live-telemetry-popup'
+    className: 'nnaper-poi-click-popup'
   });
 
-  const statusPill = document.getElementById('live-status-pill');
+  // Floating status pill
+  const statusPill = document.createElement('div');
+  statusPill.id = 'live-status-pill';
+  statusPill.className = 'live-status-pill hidden';
+  statusPill.setAttribute('aria-live', 'polite');
+  document.body.appendChild(statusPill);
 
-  function updateStatusPill() {
-    if (!statusPill) return;
-    const parts = [];
-    if (state.aircraft) parts.push(`Samoloty: ${counts.aircraft}`);
-    if (state.ships) parts.push(`Statki: ${counts.ships}`);
-    if (state.cameras) parts.push(`Kamery: ${counts.cameras}`);
-    if (state.incidents) parts.push(`Utrudnienia: ${counts.incidents}`);
-    if (state.weather) parts.push(`Pogoda IMGW: ${counts.weather}`);
-    if (state.transit) parts.push(`ZTM: ${counts.transit}`);
-    if (state.radar) parts.push(`Radar: ${formatRadarTime(counts.radarTime)}`);
-    if (parts.length === 0) {
-      statusPill.style.display = 'none';
-      statusPill.textContent = '';
-    } else {
-      statusPill.style.display = 'flex';
-      statusPill.textContent = `LIVE · ${parts.join('  |  ')}`;
+  // Floating 2h RainViewer Radar Timeline Player
+  const radarPlayer = document.createElement('div');
+  radarPlayer.id = 'live-radar-player';
+  radarPlayer.className = 'live-radar-player hidden';
+  radarPlayer.innerHTML = `
+    <button type="button" id="btn-radar-prev" class="live-radar-btn" title="Poprzednia klatka (10 min wcześniej)" aria-label="Poprzednia klatka">&#9664;</button>
+    <button type="button" id="btn-radar-play" class="live-radar-btn live-radar-play-btn" title="Odtwarzaj / Wstrzymaj animację opadów (2h)" aria-label="Odtwarzaj animację">&#9658;</button>
+    <button type="button" id="btn-radar-next" class="live-radar-btn" title="Następna klatka (10 min później)" aria-label="Następna klatka">&#9654;</button>
+    <input type="range" id="radar-frame-slider" class="live-radar-slider" min="0" max="0" value="0" aria-label="Oś czasu radaru opadów" />
+    <span id="radar-frame-time" class="live-radar-time">--:--</span>
+  `;
+  document.body.appendChild(radarPlayer);
+
+  const btnRadarPrev = radarPlayer.querySelector('#btn-radar-prev');
+  const btnRadarPlay = radarPlayer.querySelector('#btn-radar-play');
+  const btnRadarNext = radarPlayer.querySelector('#btn-radar-next');
+  const radarSlider = radarPlayer.querySelector('#radar-frame-slider');
+  const radarTimeEl = radarPlayer.querySelector('#radar-frame-time');
+
+  // Centrum Live Drawer UI refs
+  const panelEl = document.getElementById('live-center-panel');
+  const menuEl = document.getElementById('menu');
+  const btnOpenFromMenu = document.getElementById('btn-open-live-center');
+  const btnOpenFromSearch = document.getElementById('btn-search-open-live');
+  const btnClosePanel = document.getElementById('btn-live-center-close');
+  const btnDisableAll = document.getElementById('btn-live-disable-all');
+  const launcherBadge = document.getElementById('live-center-launcher-badge');
+  const panelBadge = document.getElementById('live-center-active-badge');
+  const searchInput = document.getElementById('live-center-search');
+  const searchResultsEl = document.getElementById('live-center-search-results');
+
+  function openLiveCenter() {
+    if (!panelEl) return;
+    const rp = document.getElementById('route-planner-panel');
+    if (rp && rp.classList.contains('active')) {
+      document.getElementById('btn-close-route-planner')?.click();
     }
+    panelEl.classList.add('active');
+    menuEl?.classList.add('live-center-open');
+    events.emit(EVENTS.MENU_COLLAPSE_LEFT);
+    btnOpenFromSearch?.classList.add('active');
   }
 
-  function setButtonUI(key, active) {
-    const btn = document.getElementById(`btn-live-${key}`);
-    if (!btn) return;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  function closeLiveCenter() {
+    if (!panelEl) return;
+    panelEl.classList.remove('active');
+    menuEl?.classList.remove('live-center-open');
+    btnOpenFromSearch?.classList.remove('active');
+    searchResultsEl?.classList.remove('open');
   }
 
-  function ensureShipTilesLayer() {
-    registerLiveMapIcons(map);
-    const cfg = LIVE_LAYERS.ships;
-    if (!map.getSource(cfg.sourceId)) {
-      map.addSource(cfg.sourceId, {
-        type: 'vector',
-        tiles: [absoluteApiUrl('/api/live/ships/tiles/{z}/{x}/{y}.pbf')],
-        minzoom: 0,
-        maxzoom: 14,
-        attribution: 'Statki AIS: Open Waters AIS / AISHub / Digitraffic'
-      });
-    }
-    if (!map.getLayer(cfg.layerId)) {
-      map.addLayer({
-        id: cfg.layerId,
-        type: 'symbol',
-        source: cfg.sourceId,
-        'source-layer': 'vessels',
-        layout: {
-          'icon-image': 'icon-live-ship',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 3, 0.36, 6, 0.52, 9, 0.75, 13, 1.0],
-          'icon-rotate': ['coalesce', ['get', 'hdg'], ['get', 'heading'], ['get', 'cog'], 0],
-          'icon-rotation-alignment': 'map',
-          'icon-allow-overlap': true,
-          'text-field': ['step', ['zoom'], '', 10, ['coalesce', ['get', 'name'], '']],
-          'text-size': 10,
-          'text-offset': [0, 1.35],
-          'text-anchor': 'top',
-          'text-font': ['Open Sans Regular'],
-          'text-optional': true
-        },
-        paint: {
-          'icon-opacity': ['interpolate', ['linear'], ['coalesce', ['get', 'age_s'], 0], 0, 1.0, 1800, 0.92, 7200, 0.72],
-          'text-color': '#bbf7d0',
-          'text-halo-color': '#090d16',
-          'text-halo-width': 1.5
-        }
-      });
-    }
+  function toggleLiveCenter() {
+    if (panelEl?.classList.contains('active')) closeLiveCenter();
+    else openLiveCenter();
   }
 
-  function removeShipTrackLayer() {
-    activeShipTrackMmsi = null;
-    if (shipTrackAborter) {
-      try { shipTrackAborter.abort(); } catch {}
-      shipTrackAborter = null;
+  btnOpenFromMenu?.addEventListener('click', openLiveCenter);
+  btnOpenFromSearch?.addEventListener('click', toggleLiveCenter);
+  btnClosePanel?.addEventListener('click', closeLiveCenter);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && panelEl?.classList.contains('active')) {
+      closeLiveCenter();
     }
-    try {
-      if (map.getLayer('live-ship-track-line')) map.removeLayer('live-ship-track-line');
-      if (map.getLayer('live-ship-track-casing')) map.removeLayer('live-ship-track-casing');
-      if (map.getSource('live-ship-track-src')) map.removeSource('live-ship-track-src');
-    } catch {
-      // ignore if style is not ready
-    }
-  }
-
-  function showShipTrackGeoJSON(mmsi, feature) {
-    removeShipTrackLayer();
-    if (!feature || !feature.geometry) return;
-    activeShipTrackMmsi = mmsi;
-    map.addSource('live-ship-track-src', {
-      type: 'geojson',
-      data: feature
-    });
-    const beforeId = map.getLayer(LIVE_LAYERS.ships.layerId) ? LIVE_LAYERS.ships.layerId : undefined;
-    map.addLayer(
-      {
-        id: 'live-ship-track-casing',
-        type: 'line',
-        source: 'live-ship-track-src',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#022c22', 'line-width': 5.5, 'line-opacity': 0.8 }
-      },
-      beforeId
-    );
-    map.addLayer(
-      {
-        id: 'live-ship-track-line',
-        type: 'line',
-        source: 'live-ship-track-src',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#34d399', 'line-width': 2.8, 'line-dasharray': [2.5, 1.5], 'line-opacity': 0.95 }
-      },
-      beforeId
-    );
-  }
-
-  function removeShipTilesLayer() {
-    removeShipTrackLayer();
-    const cfg = LIVE_LAYERS.ships;
-    try {
-      if (map.getLayer(cfg.layerId)) map.removeLayer(cfg.layerId);
-      if (map.getSource(cfg.sourceId)) map.removeSource(cfg.sourceId);
-    } catch {
-      // ignore if style is not ready
-    }
-  }
-
-  function updateRenderedShipCount() {
-    if (!state.ships || !map.getLayer(LIVE_LAYERS.ships.layerId)) return;
-    try {
-      const feats = map.queryRenderedFeatures({ layers: [LIVE_LAYERS.ships.layerId] });
-      const seen = new Set();
-      for (const f of feats) {
-        const key = f.properties?.mmsi ?? f.id;
-        if (key !== undefined && key !== null) seen.add(String(key));
-      }
-      if (seen.size !== counts.ships) {
-        counts.ships = seen.size;
-        updateStatusPill();
-      }
-    } catch {
-      // ignore transient style reload states
-    }
-  }
-
-  function scheduleShipCountUpdate() {
-    if (!state.ships) return;
-    clearTimeout(shipCountDebounce);
-    shipCountDebounce = setTimeout(updateRenderedShipCount, 180);
-  }
-
-  function ensureVectorLayer(key) {
-    if (key === 'ships') {
-      ensureShipTilesLayer();
-      return;
-    }
-    registerLiveMapIcons(map);
-    const cfg = LIVE_LAYERS[key];
-    if (!map.getSource(cfg.sourceId)) {
-      map.addSource(cfg.sourceId, { type: 'geojson', data: EMPTY_FC });
-    }
-    if (map.getLayer(cfg.layerId)) return;
-
-    if (key === 'aircraft') {
-      map.addLayer({
-        id: cfg.layerId,
-        type: 'symbol',
-        source: cfg.sourceId,
-        layout: {
-          'icon-image': 'icon-live-aircraft',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 2, 0.34, 5, 0.52, 8, 0.78, 12, 1.0],
-          'icon-rotate': ['coalesce', ['get', 'heading'], 0],
-          'icon-rotation-alignment': 'map',
-          'icon-allow-overlap': true,
-          'text-field': ['step', ['zoom'], '', 8, ['get', 'callsign']],
-          'text-size': 10,
-          'text-offset': [0, 1.4],
-          'text-anchor': 'top',
-          'text-font': ['Open Sans Regular'],
-          'text-optional': true
-        },
-        paint: {
-          'text-color': '#e0f2fe',
-          'text-halo-color': '#090d16',
-          'text-halo-width': 1.5
-        }
-      });
-    } else if (key === 'cameras') {
-      map.addLayer({
-        id: cfg.layerId,
-        type: 'symbol',
-        source: cfg.sourceId,
-        layout: {
-          'icon-image': 'icon-live-camera',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.55, 10, 0.85, 14, 1.05],
-          'icon-allow-overlap': true,
-          'icon-pitch-alignment': 'viewport'
-        }
-      });
-    } else if (key === 'incidents') {
-      map.addLayer({
-        id: cfg.layerId,
-        type: 'symbol',
-        source: cfg.sourceId,
-        layout: {
-          'icon-image': 'icon-live-incident',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.58, 10, 0.85, 14, 1.05],
-          'icon-allow-overlap': true,
-          'icon-pitch-alignment': 'viewport'
-        }
-      });
-    } else if (key === 'weather') {
-      map.addLayer({
-        id: cfg.layerId,
-        type: 'symbol',
-        source: cfg.sourceId,
-        layout: {
-          'icon-image': ['case', ['>', ['coalesce', ['get', 'warning_level'], 0], 0], 'icon-live-weather-warn', 'icon-live-weather'],
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 4, 0.62, 8, 0.85, 12, 1.0],
-          'icon-allow-overlap': true,
-          'text-field': ['get', 'temp_label'],
-          'text-size': 11,
-          'text-offset': [0, 1.45],
-          'text-anchor': 'top',
-          'text-font': ['Open Sans Bold'],
-          'text-optional': false
-        },
-        paint: {
-          'text-color': ['case', ['>', ['coalesce', ['get', 'warning_level'], 0], 0], '#fdba74', '#e0f2fe'],
-          'text-halo-color': '#090d16',
-          'text-halo-width': 1.8
-        }
-      });
-    } else if (key === 'transit') {
-      map.addLayer({
-        id: cfg.layerId,
-        type: 'symbol',
-        source: cfg.sourceId,
-        layout: {
-          'icon-image': 'icon-live-transit',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 9, 0.52, 12, 0.78, 15, 1.0],
-          'icon-rotate': ['coalesce', ['get', 'heading'], 0],
-          'icon-rotation-alignment': 'map',
-          'icon-allow-overlap': true,
-          'text-field': ['step', ['zoom'], '', 11, ['get', 'route']],
-          'text-size': 10.5,
-          'text-offset': [0, 1.35],
-          'text-anchor': 'top',
-          'text-font': ['Open Sans Bold'],
-          'text-optional': true
-        },
-        paint: {
-          'text-color': '#f5d0fe',
-          'text-halo-color': '#090d16',
-          'text-halo-width': 1.6
-        }
-      });
-    }
-  }
-
-  function stopRadarAnimation() {
-    if (radarAnimTimer) {
-      clearInterval(radarAnimTimer);
-      radarAnimTimer = null;
-    }
-    if (radarPlayBtn) {
-      radarPlayBtn.classList.remove('playing');
-      radarPlayBtn.innerHTML = '&#9654;';
-    }
-  }
-
-  function removeRadarLayer() {
-    stopRadarAnimation();
-    radarFrames = [];
-    radarFrameIdx = 0;
-    if (radarPlayerEl) radarPlayerEl.style.display = 'none';
-    const cfg = LIVE_LAYERS.radar;
-    try {
-      if (map.getLayer(cfg.layerId)) map.removeLayer(cfg.layerId);
-      if (map.getSource(cfg.sourceId)) map.removeSource(cfg.sourceId);
-    } catch {
-      // ignore if style is not ready
-    }
-  }
-
-  function setRadarLayer(tileUrl, maxZoom = 7, tileSize = 512) {
-    if (!tileUrl) return;
-    const cfg = LIVE_LAYERS.radar;
-    const existingSrc = map.getSource(cfg.sourceId);
-    if (existingSrc && typeof existingSrc.setTiles === 'function') {
-      existingSrc.setTiles([tileUrl]);
-      return;
-    }
-    try {
-      if (map.getLayer(cfg.layerId)) map.removeLayer(cfg.layerId);
-      if (map.getSource(cfg.sourceId)) map.removeSource(cfg.sourceId);
-    } catch {}
-    const beforeId = map.getLayer('Drogi/Autostrady i ekspresówki')
-      ? 'Drogi/Autostrady i ekspresówki'
-      : undefined;
-    map.addSource(cfg.sourceId, {
-      type: 'raster',
-      tiles: [tileUrl],
-      tileSize: Number(tileSize) || 512,
-      minzoom: 0,
-      maxzoom: Math.min(7, Number(maxZoom) || 7),
-      attribution: 'Radar opadów: RainViewer'
-    });
-    map.addLayer(
-      {
-        id: cfg.layerId,
-        type: 'raster',
-        source: cfg.sourceId,
-        paint: {
-          'raster-opacity': 0.62,
-          'raster-fade-duration': 150,
-          'raster-resampling': 'linear'
-        }
-      },
-      beforeId
-    );
-  }
-
-  function applyRadarFrame(index) {
-    if (!radarFrames.length) return;
-    const safeIdx = ((index % radarFrames.length) + radarFrames.length) % radarFrames.length;
-    radarFrameIdx = safeIdx;
-    const frame = radarFrames[safeIdx];
-    counts.radarTime = frame.time || 0;
-    setRadarLayer(frame.tile_url, radarMeta.maxZoom, radarMeta.tileSize);
-    if (radarSliderEl) {
-      radarSliderEl.max = String(Math.max(0, radarFrames.length - 1));
-      radarSliderEl.value = String(safeIdx);
-    }
-    if (radarTimeEl) {
-      const isLatest = safeIdx === radarFrames.length - 1;
-      radarTimeEl.textContent = isLatest ? `${formatRadarTime(frame.time)} ●` : formatRadarTime(frame.time);
-    }
-    updateStatusPill();
-  }
-
-  function toggleRadarAnimation() {
-    if (radarAnimTimer) {
-      stopRadarAnimation();
-      return;
-    }
-    if (radarFrames.length < 2) return;
-    if (radarPlayBtn) {
-      radarPlayBtn.classList.add('playing');
-      radarPlayBtn.innerHTML = '&#10074;&#10074;';
-    }
-    radarAnimTimer = setInterval(() => {
-      if (!state.radar || document.visibilityState === 'hidden') {
-        stopRadarAnimation();
-        return;
-      }
-      applyRadarFrame(radarFrameIdx + 1);
-    }, 750);
-  }
-
-  radarPrevBtn?.addEventListener('click', () => {
-    stopRadarAnimation();
-    applyRadarFrame(radarFrameIdx - 1);
-  });
-  radarNextBtn?.addEventListener('click', () => {
-    stopRadarAnimation();
-    applyRadarFrame(radarFrameIdx + 1);
-  });
-  radarPlayBtn?.addEventListener('click', toggleRadarAnimation);
-  radarSliderEl?.addEventListener('input', () => {
-    stopRadarAnimation();
-    applyRadarFrame(Number(radarSliderEl.value) || 0);
   });
 
-  function currentBBoxParam() {
+  function getBBoxParam() {
     const b = map.getBounds();
     return [
       b.getWest().toFixed(4),
@@ -461,479 +195,941 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     ].join(',');
   }
 
-  async function refreshFeed(key, { silent = true } = {}) {
-    if (!state[key]) return;
-    if (document.visibilityState === 'hidden') return;
+  function updateCountUI(key) {
+    const el = document.getElementById(`live-count-${key}`);
+    if (el) el.textContent = String(counts[key] || 0);
+  }
 
+  function updateStatusPill() {
+    const activeKeys = Object.keys(state).filter((k) => state[k]);
+    const n = activeKeys.length;
+
+    if (launcherBadge) {
+      launcherBadge.textContent = n > 0 ? `LIVE · ${n}` : '0 aktywnych';
+      launcherBadge.classList.toggle('has-active', n > 0);
+    }
+    if (panelBadge) {
+      panelBadge.textContent = String(n);
+      panelBadge.classList.toggle('has-active', n > 0);
+    }
+
+    if (n === 0) {
+      statusPill.classList.add('hidden');
+      return;
+    }
+
+    const parts = [];
+    for (const k of activeKeys) {
+      if (k === 'radar') {
+        parts.push(`Radar: ${radarTimeLabel || 'aktywny'}`);
+      } else {
+        parts.push(`${LIVE_LAYERS[k].label}: ${counts[k] || 0}`);
+      }
+    }
+    statusPill.textContent = `LIVE · ${parts.join('  |  ')}`;
+    statusPill.classList.remove('hidden');
+  }
+
+  function setGeoJSON(sourceId, data) {
+    const src = map.getSource(sourceId);
+    if (src && typeof src.setData === 'function') {
+      src.setData(data || emptyFC());
+    }
+  }
+
+  function removeLayerAndSource(layerId, sourceId) {
+    try { if (map.getLayer(layerId)) map.removeLayer(layerId); } catch {}
+    try { if (map.getSource(sourceId)) map.removeSource(sourceId); } catch {}
+  }
+
+  // ---- Dynamic Route / Trail Overlays (Flight, Ship, Transit Trip) ----
+  function ensureTrailOverlays() {
+    if (!map.isStyleLoaded()) return;
+
+    // 1. Flight flown path (solid amber) + planned route (dashed sky-blue) + airport endpoints
+    if (!map.getSource(OVERLAY_IDS.flightFlownSrc)) {
+      map.addSource(OVERLAY_IDS.flightFlownSrc, { type: 'geojson', data: emptyFC() });
+      map.addLayer({
+        id: 'live-flight-flown-casing',
+        type: 'line',
+        source: OVERLAY_IDS.flightFlownSrc,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#090d16', 'line-width': 5.5, 'line-opacity': 0.75 }
+      });
+      map.addLayer({
+        id: 'live-flight-flown-line',
+        type: 'line',
+        source: OVERLAY_IDS.flightFlownSrc,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#f59e0b', 'line-width': 3.2, 'line-opacity': 0.96 }
+      });
+    }
+    if (!map.getSource(OVERLAY_IDS.flightPlannedSrc)) {
+      map.addSource(OVERLAY_IDS.flightPlannedSrc, { type: 'geojson', data: emptyFC() });
+      map.addLayer({
+        id: 'live-flight-planned-line',
+        type: 'line',
+        source: OVERLAY_IDS.flightPlannedSrc,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#38bdf8', 'line-width': 2.5, 'line-dasharray': [3, 2], 'line-opacity': 0.9 }
+      });
+    }
+    if (!map.getSource(OVERLAY_IDS.flightPtsSrc)) {
+      map.addSource(OVERLAY_IDS.flightPtsSrc, { type: 'geojson', data: emptyFC() });
+      map.addLayer({
+        id: 'live-flight-pts-layer',
+        type: 'circle',
+        source: OVERLAY_IDS.flightPtsSrc,
+        paint: {
+          'circle-radius': 6,
+          'circle-color': ['case', ['==', ['get', 'role'], 'origin'], '#10b981', '#38bdf8'],
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 2
+        }
+      });
+      map.addLayer({
+        id: 'live-flight-pts-label',
+        type: 'symbol',
+        source: OVERLAY_IDS.flightPtsSrc,
+        layout: {
+          'text-field': ['get', 'code'],
+          'text-font': ['Noto Sans Bold'],
+          'text-size': 11,
+          'text-offset': [0, -1.2],
+          'text-allow-overlap': true
+        },
+        paint: { 'text-color': '#ffffff', 'text-halo-color': '#090d16', 'text-halo-width': 2 }
+      });
+    }
+
+    // 2. Ship 24h AIS trail (emerald) + projected destination port line (dashed teal)
+    if (!map.getSource(OVERLAY_IDS.shipTrailSrc)) {
+      map.addSource(OVERLAY_IDS.shipTrailSrc, { type: 'geojson', data: emptyFC() });
+      map.addLayer({
+        id: 'live-ship-track-casing',
+        type: 'line',
+        source: OVERLAY_IDS.shipTrailSrc,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#022c22', 'line-width': 5.5, 'line-opacity': 0.8 }
+      });
+      map.addLayer({
+        id: 'live-ship-track-line',
+        type: 'line',
+        source: OVERLAY_IDS.shipTrailSrc,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#34d399', 'line-width': 3, 'line-opacity': 0.96 }
+      });
+    }
+    if (!map.getSource(OVERLAY_IDS.shipDestSrc)) {
+      map.addSource(OVERLAY_IDS.shipDestSrc, { type: 'geojson', data: emptyFC() });
+      map.addLayer({
+        id: 'live-ship-dest-line',
+        type: 'line',
+        source: OVERLAY_IDS.shipDestSrc,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#2dd4bf', 'line-width': 2.2, 'line-dasharray': [2.5, 2], 'line-opacity': 0.85 }
+      });
+    }
+
+    // 3. Transit / PKP trip route + stops
+    if (!map.getSource(OVERLAY_IDS.transitTripSrc)) {
+      map.addSource(OVERLAY_IDS.transitTripSrc, { type: 'geojson', data: emptyFC() });
+      map.addLayer({
+        id: 'live-transit-trip-casing',
+        type: 'line',
+        source: OVERLAY_IDS.transitTripSrc,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#090d16', 'line-width': 6, 'line-opacity': 0.8 }
+      });
+      map.addLayer({
+        id: 'live-transit-trip-line',
+        type: 'line',
+        source: OVERLAY_IDS.transitTripSrc,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#f59e0b', 'line-width': 3.5, 'line-opacity': 0.96 }
+      });
+    }
+    if (!map.getSource(OVERLAY_IDS.transitStopsSrc)) {
+      map.addSource(OVERLAY_IDS.transitStopsSrc, { type: 'geojson', data: emptyFC() });
+      map.addLayer({
+        id: 'live-transit-trip-stops',
+        type: 'circle',
+        source: OVERLAY_IDS.transitStopsSrc,
+        paint: {
+          'circle-radius': 4.5,
+          'circle-color': '#fef3c7',
+          'circle-stroke-color': '#d97706',
+          'circle-stroke-width': 2
+        }
+      });
+    }
+  }
+
+  function clearFlightTrack() {
+    activeFlightTrackKey = null;
+    setGeoJSON(OVERLAY_IDS.flightFlownSrc, emptyFC());
+    setGeoJSON(OVERLAY_IDS.flightPlannedSrc, emptyFC());
+    setGeoJSON(OVERLAY_IDS.flightPtsSrc, emptyFC());
+  }
+
+  function showFlightTrack(key, detail) {
+    ensureTrailOverlays();
+    const flown = Array.isArray(detail?.flown_track) && detail.flown_track.length >= 2
+      ? detail.flown_track
+      : (Array.isArray(detail?.origin_arc) && detail.origin_arc.length >= 2 ? detail.origin_arc : null);
+    const planned = Array.isArray(detail?.planned_arc) && detail.planned_arc.length >= 2
+      ? detail.planned_arc
+      : null;
+
+    if (!flown && !planned) return false;
+    activeFlightTrackKey = key;
+
+    setGeoJSON(OVERLAY_IDS.flightFlownSrc, flown ? {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: flown }, properties: {} }]
+    } : emptyFC());
+
+    setGeoJSON(OVERLAY_IDS.flightPlannedSrc, planned ? {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: planned }, properties: {} }]
+    } : emptyFC());
+
+    const ptFeatures = [];
+    if (detail?.route?.origin) {
+      const o = detail.route.origin;
+      ptFeatures.push({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [o.lon, o.lat] },
+        properties: { role: 'origin', code: o.iata || o.icao || 'START' }
+      });
+    }
+    if (detail?.route?.destination) {
+      const d = detail.route.destination;
+      ptFeatures.push({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [d.lon, d.lat] },
+        properties: { role: 'destination', code: d.iata || d.icao || 'CEL' }
+      });
+    }
+    setGeoJSON(OVERLAY_IDS.flightPtsSrc, { type: 'FeatureCollection', features: ptFeatures });
+    return true;
+  }
+
+  function clearShipTrack() {
+    activeShipTrackMmsi = null;
+    setGeoJSON(OVERLAY_IDS.shipTrailSrc, emptyFC());
+    setGeoJSON(OVERLAY_IDS.shipDestSrc, emptyFC());
+  }
+
+  function updateShipDestinationArc(shipData) {
+    if (!shipData?.destination_arc || shipData.destination_arc.length < 2) return;
+    ensureTrailOverlays();
+    setGeoJSON(OVERLAY_IDS.shipDestSrc, {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: shipData.destination_arc }, properties: {} }]
+    });
+  }
+
+  function showShipTrack(mmsi, trackGeoJSON, shipData) {
+    ensureTrailOverlays();
+    let hasAny = false;
+    if (trackGeoJSON && (trackGeoJSON.geometry || trackGeoJSON.features)) {
+      const fc = trackGeoJSON.type === 'FeatureCollection'
+        ? trackGeoJSON
+        : { type: 'FeatureCollection', features: [trackGeoJSON] };
+      setGeoJSON(OVERLAY_IDS.shipTrailSrc, fc);
+      hasAny = true;
+    } else {
+      setGeoJSON(OVERLAY_IDS.shipTrailSrc, emptyFC());
+    }
+    if (shipData?.destination_arc && shipData.destination_arc.length >= 2) {
+      updateShipDestinationArc(shipData);
+      hasAny = true;
+    } else {
+      setGeoJSON(OVERLAY_IDS.shipDestSrc, emptyFC());
+    }
+    if (hasAny) activeShipTrackMmsi = mmsi;
+    return hasAny;
+  }
+
+  function clearTransitTrip() {
+    activeTransitTripKey = null;
+    setGeoJSON(OVERLAY_IDS.transitTripSrc, emptyFC());
+    setGeoJSON(OVERLAY_IDS.transitStopsSrc, emptyFC());
+  }
+
+  async function showTransitTrip(feedId, tripId) {
+    ensureTrailOverlays();
+    const qs = new URLSearchParams({ feed: feedId, trip_id: tripId });
+    const res = await fetch(apiUrl(`/api/live/transit/trip?${qs.toString()}`), { credentials: 'same-origin' });
+    if (!res.ok) return false;
+    const data = await res.json();
+    if (!Array.isArray(data.coordinates) || data.coordinates.length < 2) return false;
+
+    activeTransitTripKey = `${feedId}:${tripId}`;
+    setGeoJSON(OVERLAY_IDS.transitTripSrc, {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: data.coordinates }, properties: {} }]
+    });
+    const stopFeats = (data.stops || []).map((st) => ({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [st.lon, st.lat] },
+      properties: { name: st.name, time: st.time }
+    }));
+    setGeoJSON(OVERLAY_IDS.transitStopsSrc, { type: 'FeatureCollection', features: stopFeats });
+    return true;
+  }
+
+  // ---- Ensure Core MapLibre Layers ----
+  function ensurePointLayer(key) {
+    const cfg = LIVE_LAYERS[key];
+    if (!cfg || !map.isStyleLoaded()) return false;
+    ensureLiveIcons(map);
+
+    if (key === 'ships') {
+      if (!map.getSource(cfg.sourceId)) {
+        map.addSource(cfg.sourceId, {
+          type: 'vector',
+          tiles: [absoluteApiUrl('/api/live/ships/tiles/{z}/{x}/{y}.pbf')],
+          minzoom: 0,
+          maxzoom: 14
+        });
+      }
+      if (!map.getLayer(cfg.layerId)) {
+        const layerDef = {
+          id: cfg.layerId,
+          type: 'symbol',
+          source: cfg.sourceId,
+          'source-layer': 'vessels',
+          layout: {
+            'icon-image': 'icon-live-ship',
+            'icon-size': ['interpolate', ['linear'], ['zoom'], 2, 0.34, 6, 0.55, 10, 0.78, 14, 0.95],
+            'icon-rotate': [
+              'case',
+              ['all', ['has', 'heading'], ['<=', ['coalesce', ['to-number', ['get', 'heading']], 511], 360]],
+              ['to-number', ['get', 'heading']],
+              ['coalesce', ['to-number', ['get', 'cog']], 0]
+            ],
+            'icon-rotation-alignment': 'map',
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true
+          }
+        };
+        const filterExpr = getShipTypeFilterExpr(filters.shipType);
+        if (filterExpr) layerDef.filter = filterExpr;
+        map.addLayer(layerDef);
+      }
+      return true;
+    }
+
+    if (!map.getSource(cfg.sourceId)) {
+      map.addSource(cfg.sourceId, { type: 'geojson', data: emptyFC() });
+    }
+    if (map.getLayer(cfg.layerId)) return true;
+
+    if (key === 'aircraft') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': 'icon-live-aircraft',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 3, 0.5, 8, 0.85, 13, 1.05],
+          'icon-rotate': ['coalesce', ['get', 'heading'], 0],
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true
+        }
+      });
+    } else if (key === 'airports') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': ['case', ['<=', ['coalesce', ['get', 'priority'], 2], 1], 'icon-live-airport-large', 'icon-live-airport-small'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 4, 0.55, 9, 0.82, 13, 1.0],
+          'icon-allow-overlap': true,
+          'text-field': ['get', 'label'],
+          'text-font': ['Noto Sans Bold'],
+          'text-size': 10,
+          'text-offset': [0, 1.35],
+          'text-optional': true
+        },
+        paint: { 'text-color': '#bae6fd', 'text-halo-color': '#090d16', 'text-halo-width': 1.8 }
+      });
+    } else if (key === 'ports') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': 'icon-live-port',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 4, 0.55, 9, 0.8, 13, 0.98],
+          'icon-allow-overlap': false,
+          'text-field': ['get', 'name'],
+          'text-font': ['Noto Sans Bold'],
+          'text-size': 10,
+          'text-offset': [0, 1.35],
+          'text-optional': true
+        },
+        paint: { 'text-color': '#a7f3d0', 'text-halo-color': '#090d16', 'text-halo-width': 1.8 }
+      });
+    } else if (key === 'rail') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': 'icon-live-train',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.55, 9, 0.8, 13, 0.98],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+          'text-field': ['get', 'route'],
+          'text-font': ['Noto Sans Bold'],
+          'text-size': 9.5,
+          'text-offset': [0, 1.4],
+          'text-optional': true
+        },
+        paint: { 'text-color': '#7dd3fc', 'text-halo-color': '#090d16', 'text-halo-width': 1.8 }
+      });
+    } else if (key === 'transit') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': ['case', ['==', ['get', 'data_source'], 'gps'], 'icon-live-transit-gps', 'icon-live-transit-sched'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 9, 0.52, 13, 0.8, 16, 1.0],
+          'icon-rotate': ['coalesce', ['get', 'heading'], 0],
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+          'text-field': ['get', 'route'],
+          'text-font': ['Noto Sans Bold'],
+          'text-size': 10,
+          'text-offset': [0, 1.3],
+          'text-optional': true
+        },
+        paint: { 'text-color': '#fde68a', 'text-halo-color': '#090d16', 'text-halo-width': 1.8 }
+      });
+    } else if (key === 'stops') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'circle',
+        source: cfg.sourceId,
+        paint: {
+          'circle-radius': ['case', ['==', ['get', 'is_rail'], true], 6.5, ['interpolate', ['linear'], ['zoom'], 11, 3.5, 14, 5.2, 17, 7]],
+          'circle-color': ['case', ['==', ['get', 'is_rail'], true], '#2563eb', '#f59e0b'],
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': ['case', ['==', ['get', 'is_rail'], true], 2, 1.4],
+          'circle-opacity': 0.95
+        }
+      });
+    } else if (key === 'cameras') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': 'icon-live-camera',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.65, 10, 0.85, 14, 1.0],
+          'icon-allow-overlap': false,
+          'icon-padding': 2
+        }
+      });
+    } else if (key === 'incidents') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': 'icon-live-incident',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.65, 10, 0.85, 14, 1.0],
+          'icon-allow-overlap': true
+        }
+      });
+    } else if (key === 'weather') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': ['case', ['>', ['coalesce', ['get', 'warning_level'], 0], 0], 'icon-live-weather-warn', 'icon-live-weather'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.72, 9, 0.92, 12, 1.05],
+          'icon-allow-overlap': true,
+          'text-field': ['get', 'temp_label'],
+          'text-font': ['Noto Sans Bold'],
+          'text-size': 11,
+          'text-offset': [0, 1.45],
+          'text-allow-overlap': false
+        },
+        paint: { 'text-color': '#f8fafc', 'text-halo-color': '#090d16', 'text-halo-width': 2 }
+      });
+    } else if (key === 'aqi') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'circle',
+        source: cfg.sourceId,
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 5, 9, 7.5, 13, 10],
+          'circle-color': ['coalesce', ['get', 'index_color'], '#64748b'],
+          'circle-stroke-color': '#090d16',
+          'circle-stroke-width': 2,
+          'circle-opacity': 0.94
+        }
+      });
+    }
+    return true;
+  }
+
+  function updateRenderedShipCount() {
+    if (!state.ships || !map.getLayer(LIVE_LAYERS.ships.layerId)) return;
+    try {
+      const rendered = map.queryRenderedFeatures({ layers: [LIVE_LAYERS.ships.layerId] });
+      const seen = new Set();
+      for (const f of rendered) {
+        const id = f.properties?.mmsi ?? f.id;
+        if (id != null) seen.add(String(id));
+      }
+      counts.ships = seen.size;
+      updateCountUI('ships');
+      updateStatusPill();
+    } catch {
+      // ignore while style mutates
+    }
+  }
+
+  // ---- RainViewer 2h Radar Player ----
+  function stopRadarAnimation() {
+    if (radarAnimTimer) {
+      clearInterval(radarAnimTimer);
+      radarAnimTimer = null;
+    }
+    if (btnRadarPlay) {
+      btnRadarPlay.classList.remove('playing');
+      btnRadarPlay.innerHTML = '&#9658;';
+    }
+  }
+
+  function applyRadarFrame(index) {
+    if (!state.radar || radarFrames.length === 0) return;
+    const clamped = ((index % radarFrames.length) + radarFrames.length) % radarFrames.length;
+    radarFrameIdx = clamped;
+    const frame = radarFrames[clamped];
+    const tileUrl = frame.tile_url;
+    if (!tileUrl) return;
+
+    radarTimeLabel = formatRadarTime(frame.time);
+    if (radarSlider) {
+      radarSlider.max = String(Math.max(0, radarFrames.length - 1));
+      radarSlider.value = String(clamped);
+    }
+    if (radarTimeEl) radarTimeEl.textContent = radarTimeLabel;
+
+    const cfg = LIVE_LAYERS.radar;
+    const existingSrc = map.getSource(cfg.sourceId);
+    if (existingSrc && typeof existingSrc.setTiles === 'function') {
+      existingSrc.setTiles([tileUrl]);
+    } else {
+      removeLayerAndSource(cfg.layerId, cfg.sourceId);
+      map.addSource(cfg.sourceId, {
+        type: 'raster',
+        tiles: [tileUrl],
+        tileSize: 256,
+        minzoom: 0,
+        maxzoom: radarMaxZoom
+      });
+      const beforeLayer = map.getLayer('Drogi/Autostrady i ekspresówki') ? 'Drogi/Autostrady i ekspresówki' : undefined;
+      map.addLayer(
+        { id: cfg.layerId, type: 'raster', source: cfg.sourceId, paint: { 'raster-opacity': 0.58, 'raster-fade-duration': 0 } },
+        beforeLayer
+      );
+    }
+    updateStatusPill();
+  }
+
+  function toggleRadarPlay() {
+    if (radarAnimTimer) {
+      stopRadarAnimation();
+      return;
+    }
+    if (radarFrames.length < 2) return;
+    btnRadarPlay?.classList.add('playing');
+    if (btnRadarPlay) btnRadarPlay.innerHTML = '&#10074;&#10074;';
+    radarAnimTimer = setInterval(() => {
+      if (!state.radar || radarFrames.length < 2) {
+        stopRadarAnimation();
+        return;
+      }
+      applyRadarFrame(radarFrameIdx + 1);
+    }, 850);
+  }
+
+  btnRadarPrev?.addEventListener('click', () => { stopRadarAnimation(); applyRadarFrame(radarFrameIdx - 1); });
+  btnRadarNext?.addEventListener('click', () => { stopRadarAnimation(); applyRadarFrame(radarFrameIdx + 1); });
+  btnRadarPlay?.addEventListener('click', toggleRadarPlay);
+  radarSlider?.addEventListener('input', () => { stopRadarAnimation(); applyRadarFrame(Number(radarSlider.value)); });
+
+  // ---- Fetch Layer Data ----
+  async function fetchLayer(key) {
+    if (!state[key]) return;
     if (aborters[key]) {
       try { aborters[key].abort(); } catch {}
     }
-    const ctrl = new AbortController();
-    aborters[key] = ctrl;
+    const controller = new AbortController();
+    aborters[key] = controller;
 
     try {
+      if (key === 'ships') {
+        ensurePointLayer('ships');
+        clearTimeout(shipCountDebounce);
+        shipCountDebounce = setTimeout(updateRenderedShipCount, 350);
+        return;
+      }
+
       if (key === 'radar') {
-        const res = await apiFetch('/api/live/radar', { signal: ctrl.signal, skipAuthEvent: true });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const res = await fetch(apiUrl('/api/live/radar'), { credentials: 'same-origin', signal: controller.signal });
+        if (!res.ok) return;
         const data = await res.json();
         if (!state.radar) return;
-        radarMeta = { maxZoom: data.maxzoom || 7, tileSize: data.tile_size || 512 };
-        const incomingFrames = Array.isArray(data.frames) && data.frames.length > 0
+        radarFrames = Array.isArray(data.frames) && data.frames.length > 0
           ? data.frames
-          : (data.latest_tile_url ? [{ time: data.latest_time || 0, tile_url: data.latest_tile_url }] : []);
-        const wasOnLatest = radarFrames.length === 0 || radarFrameIdx >= radarFrames.length - 1;
-        radarFrames = incomingFrames;
-        if (radarPlayerEl) {
-          radarPlayerEl.style.display = radarFrames.length >= 2 ? 'flex' : 'none';
-        }
-        if (radarFrames.length > 0) {
-          applyRadarFrame(wasOnLatest ? radarFrames.length - 1 : Math.min(radarFrameIdx, radarFrames.length - 1));
-        }
+          : (data.tile_url ? [{ time: data.latest_time, tile_url: data.tile_url }] : []);
+        radarMaxZoom = Number(data.maxzoom) > 0 ? Number(data.maxzoom) : 7;
+        if (radarFrames.length === 0) return;
+        radarPlayer.classList.remove('hidden');
+        applyRadarFrame(radarFrames.length - 1);
         return;
       }
 
-      if (key === 'ships') {
-        ensureShipTilesLayer();
-        const src = map.getSource(LIVE_LAYERS.ships.sourceId);
-        if (src && typeof src.setTiles === 'function') {
-          src.setTiles([absoluteApiUrl(`/api/live/ships/tiles/{z}/{x}/{y}.pbf?_t=${Date.now()}`)]);
-        }
-        scheduleShipCountUpdate();
-        return;
-      }
-
-      ensureVectorLayer(key);
-      let path = '';
+      const bbox = getBBoxParam();
+      let endpoint = '';
       if (key === 'aircraft') {
-        path = `/api/live/aircraft?bbox=${encodeURIComponent(currentBBoxParam())}`;
-      } else if (key === 'cameras') {
-        path = `/api/live/cameras?bbox=${encodeURIComponent(currentBBoxParam())}`;
-      } else if (key === 'incidents') {
-        path = `/api/live/incidents?bbox=${encodeURIComponent(currentBBoxParam())}`;
-      } else if (key === 'weather') {
-        path = '/api/live/weather';
+        endpoint = `/api/live/aircraft?bbox=${bbox}`;
+      } else if (key === 'airports') {
+        const types = Array.from(filters.airportTypes).join(',');
+        endpoint = `/api/live/airports?bbox=${bbox}&types=${encodeURIComponent(types)}`;
+      } else if (key === 'ports') {
+        endpoint = `/api/live/ports?bbox=${bbox}`;
+      } else if (key === 'rail') {
+        const qs = new URLSearchParams({ bbox, kind: 'rail', mode: 'all', line: filters.transitLine });
+        endpoint = `/api/live/transit?${qs.toString()}`;
       } else if (key === 'transit') {
-        path = `/api/live/transit?bbox=${encodeURIComponent(currentBBoxParam())}`;
+        const qs = new URLSearchParams({
+          bbox,
+          kind: 'urban',
+          mode: filters.transitMode,
+          operator: filters.transitOperator,
+          line: filters.transitLine
+        });
+        endpoint = `/api/live/transit?${qs.toString()}`;
+      } else if (key === 'stops') {
+        const stopKind = state.rail && !state.transit ? 'rail' : 'all';
+        endpoint = `/api/live/transit/stops?bbox=${bbox}&kind=${stopKind}`;
+      } else if (key === 'cameras') {
+        endpoint = `/api/live/cameras?bbox=${bbox}`;
+      } else if (key === 'incidents') {
+        endpoint = `/api/live/incidents?bbox=${bbox}`;
+      } else if (key === 'weather') {
+        endpoint = '/api/live/weather';
+      } else if (key === 'aqi') {
+        endpoint = '/api/live/air-quality';
       }
 
-      const res = await apiFetch(path, { signal: ctrl.signal, skipAuthEvent: true });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const fc = await res.json();
+      const res = await fetch(apiUrl(endpoint), { credentials: 'same-origin', signal: controller.signal });
+      if (!res.ok) return;
+      const geojson = await res.json();
       if (!state[key]) return;
 
-      const src = map.getSource(LIVE_LAYERS[key].sourceId);
-      if (src) src.setData(fc && Array.isArray(fc.features) ? fc : EMPTY_FC);
-      counts[key] = Array.isArray(fc?.features) ? fc.features.length : 0;
+      ensurePointLayer(key);
+      setGeoJSON(LIVE_LAYERS[key].sourceId, geojson);
+      counts[key] = Number(geojson.count ?? geojson.features?.length ?? 0);
+      updateCountUI(key);
       updateStatusPill();
+
+      // Update transit GPS vs GTFS telemetry counters & background-loading status
+      if (key === 'transit' || key === 'rail') {
+        const gpsEl = document.getElementById('live-telemetry-gps');
+        const schedEl = document.getElementById('live-telemetry-sched');
+        const hintEl = document.getElementById('live-transit-loading-hint');
+        if (key === 'transit' && gpsEl) gpsEl.textContent = String(geojson.gps_count || 0);
+        if (schedEl) {
+          const totalSched = (key === 'rail' ? Number(geojson.schedule_count || 0) : 0) +
+            (key === 'transit' ? Number(geojson.schedule_count || 0) : 0);
+          schedEl.textContent = String(totalSched);
+        }
+        const loading = Array.isArray(geojson.loading_feeds) ? geojson.loading_feeds : [];
+        if (hintEl) {
+          if (loading.length > 0) {
+            hintEl.style.display = 'block';
+            hintEl.textContent = `Pobieranie rozkładu GTFS w tle (${loading.join(', ')}) — odświeży się automatycznie za kilka sekund...`;
+            // Auto-retry quickly once GTFS finishes downloading
+            setTimeout(() => { if (state[key]) fetchLayer(key); }, 5500);
+          } else {
+            hintEl.style.display = 'none';
+          }
+        }
+      }
     } catch (err) {
-      if (err?.name === 'AbortError') return;
-      if (!silent) {
-        showToast(`Nie udało się odświeżyć warstwy na żywo (${key}).`);
+      if (err?.name !== 'AbortError') {
+        console.warn(`Live layer (${key}) fetch warning:`, err?.message || err);
       }
     }
   }
 
-  function stopFeed(key) {
+  function syncButton(key) {
+    const btn = document.getElementById(`btn-live-${key}`);
+    if (!btn) return;
+    btn.classList.toggle('active', state[key]);
+    btn.setAttribute('aria-pressed', state[key] ? 'true' : 'false');
+  }
+
+  function disableLayer(key) {
     state[key] = false;
-    setButtonUI(key, false);
-    if (timers[key]) {
-      clearInterval(timers[key]);
-      timers[key] = null;
-    }
+    syncButton(key);
+    clearInterval(timers[key]);
+    timers[key] = null;
     if (aborters[key]) {
       try { aborters[key].abort(); } catch {}
       aborters[key] = null;
     }
+    counts[key] = 0;
+    updateCountUI(key);
+    removeLayerAndSource(LIVE_LAYERS[key].layerId, LIVE_LAYERS[key].sourceId);
     if (key === 'radar') {
-      removeRadarLayer();
-      counts.radarTime = 0;
-    } else if (key === 'ships') {
-      removeShipTilesLayer();
-      counts.ships = 0;
-    } else {
-      counts[key] = 0;
-      const src = map.getSource(LIVE_LAYERS[key].sourceId);
-      if (src) src.setData(EMPTY_FC);
-      if (map.getLayer(LIVE_LAYERS[key].layerId)) {
-        map.setLayoutProperty(LIVE_LAYERS[key].layerId, 'visibility', 'none');
-      }
+      stopRadarAnimation();
+      radarFrames = [];
+      radarPlayer.classList.add('hidden');
+      radarTimeLabel = '';
     }
+    if (key === 'ships') clearShipTrack();
+    if (key === 'aircraft') clearFlightTrack();
+    if (key === 'transit' || key === 'rail') clearTransitTrip();
     updateStatusPill();
   }
 
-  function startFeed(key) {
+  function toggleLayer(key, forceState) {
+    const next = typeof forceState === 'boolean' ? forceState : !state[key];
+    if (!next) {
+      disableLayer(key);
+      return;
+    }
     state[key] = true;
-    setButtonUI(key, true);
-    if (key === 'ships') {
-      ensureShipTilesLayer();
-      scheduleShipCountUpdate();
-    } else if (key !== 'radar') {
-      ensureVectorLayer(key);
-      if (map.getLayer(LIVE_LAYERS[key].layerId)) {
-        map.setLayoutProperty(LIVE_LAYERS[key].layerId, 'visibility', 'visible');
-      }
-    }
-    if (key !== 'ships') {
-      refreshFeed(key, { silent: false });
-    }
-    if (timers[key]) clearInterval(timers[key]);
-    timers[key] = setInterval(() => refreshFeed(key, { silent: true }), LIVE_LAYERS[key].pollMs);
+    syncButton(key);
     updateStatusPill();
+    fetchLayer(key);
+    clearInterval(timers[key]);
+    const ms = LIVE_LAYERS[key].refreshMs;
+    if (ms > 0) {
+      timers[key] = setInterval(() => {
+        if (state[key] && !document.hidden) fetchLayer(key);
+      }, ms);
+    }
   }
 
-  function toggleFeed(key) {
-    if (!LIVE_LAYERS[key]) return;
-    if (state[key]) stopFeed(key);
-    else startFeed(key);
-  }
-
-  // Bind UI buttons inside #group-live-layers
   Object.keys(LIVE_LAYERS).forEach((key) => {
     const btn = document.getElementById(`btn-live-${key}`);
-    btn?.addEventListener('click', () => toggleFeed(key));
+    btn?.addEventListener('click', () => toggleLayer(key));
   });
 
-  // Refresh viewport-scoped live layers when user pans/zooms map
+  btnDisableAll?.addEventListener('click', () => {
+    Object.keys(LIVE_LAYERS).forEach((key) => {
+      if (state[key]) disableLayer(key);
+    });
+    popup.remove();
+  });
+
+  // ---- Centrum Live Filter Controls ----
+  document.getElementById('live-airport-type-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-airport-type]');
+    if (!btn) return;
+    const t = btn.getAttribute('data-airport-type');
+    if (filters.airportTypes.has(t)) {
+      if (filters.airportTypes.size === 1) return; // keep at least 1 active
+      filters.airportTypes.delete(t);
+      btn.classList.remove('active');
+    } else {
+      filters.airportTypes.add(t);
+      btn.classList.add('active');
+    }
+    if (state.airports) fetchLayer('airports');
+  });
+
+  document.getElementById('live-ship-type-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-ship-filter]');
+    if (!btn) return;
+    filters.shipType = btn.getAttribute('data-ship-filter') || 'all';
+    document.querySelectorAll('#live-ship-type-chips .live-chip').forEach((c) => c.classList.remove('active'));
+    btn.classList.add('active');
+    if (state.ships && map.getLayer(LIVE_LAYERS.ships.layerId)) {
+      map.setFilter(LIVE_LAYERS.ships.layerId, getShipTypeFilterExpr(filters.shipType));
+      clearTimeout(shipCountDebounce);
+      shipCountDebounce = setTimeout(updateRenderedShipCount, 250);
+    }
+  });
+
+  document.getElementById('live-transit-mode-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-transit-mode]');
+    if (!btn) return;
+    filters.transitMode = btn.getAttribute('data-transit-mode') || 'all';
+    document.querySelectorAll('#live-transit-mode-chips .live-chip').forEach((c) => c.classList.remove('active'));
+    btn.classList.add('active');
+    if (state.transit) fetchLayer('transit');
+  });
+
+  const operatorSelect = document.getElementById('live-transit-operator');
+  operatorSelect?.addEventListener('change', () => {
+    filters.transitOperator = operatorSelect.value || 'all';
+    const opt = operatorSelect.selectedOptions?.[0];
+    const fly = opt?.getAttribute('data-fly');
+    if (fly) {
+      const [lon, lat, zoom] = fly.split(',').map(Number);
+      if (Number.isFinite(lon) && Number.isFinite(lat)) {
+        map.flyTo({ center: [lon, lat], zoom: zoom || 12, duration: 900 });
+      }
+    }
+    if (!state.transit) toggleLayer('transit', true);
+    else fetchLayer('transit');
+  });
+
+  const lineFilterInput = document.getElementById('live-transit-line-filter');
+  let lineFilterDebounce = null;
+  lineFilterInput?.addEventListener('input', () => {
+    clearTimeout(lineFilterDebounce);
+    lineFilterDebounce = setTimeout(() => {
+      filters.transitLine = (lineFilterInput.value || '').trim();
+      if (state.transit) fetchLayer('transit');
+      if (state.rail) fetchLayer('rail');
+    }, 350);
+  });
+
+  // ---- Instant Live Search (Airports, Seaports, PKP Stations & Stops) ----
+  searchInput?.addEventListener('input', () => {
+    clearTimeout(searchDebounce);
+    const q = (searchInput.value || '').trim();
+    if (q.length < 2) {
+      searchResultsEl?.classList.remove('open');
+      return;
+    }
+    searchDebounce = setTimeout(async () => {
+      try {
+        const [aRes, pRes, sRes] = await Promise.all([
+          fetch(apiUrl(`/api/live/airports?q=${encodeURIComponent(q)}`), { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(apiUrl(`/api/live/ports?q=${encodeURIComponent(q)}`), { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(apiUrl(`/api/live/transit/stops?q=${encodeURIComponent(q)}`), { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+        ]);
+        const items = [];
+        (aRes?.features || []).slice(0, 5).forEach((f) => items.push({
+          kind: 'Lotnisko',
+          title: `${f.properties.name} (${f.properties.icao || f.properties.iata || ''})`,
+          coords: f.geometry.coordinates,
+          zoom: 12,
+          layer: 'airports'
+        }));
+        (pRes?.features || []).slice(0, 4).forEach((f) => items.push({
+          kind: 'Port',
+          title: `${f.properties.name} (${f.properties.country || ''})`,
+          coords: f.geometry.coordinates,
+          zoom: 12,
+          layer: 'ports'
+        }));
+        (sRes?.features || []).slice(0, 6).forEach((f) => items.push({
+          kind: f.properties.is_rail ? 'PKP' : 'Przystanek',
+          title: `${f.properties.name} · ${f.properties.city || ''}`,
+          coords: f.geometry.coordinates,
+          zoom: f.properties.is_rail ? 13 : 15,
+          layer: 'stops'
+        }));
+
+        if (!searchResultsEl) return;
+        searchResultsEl.innerHTML = '';
+        if (items.length === 0) {
+          searchResultsEl.innerHTML = '<div class="led-empty">Brak wyników (włącz warstwę Kolej/Komunikacja, aby załadować lokalne przystanki).</div>';
+        } else {
+          items.forEach((it) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'live-search-item';
+            const lbl = document.createElement('span');
+            lbl.textContent = it.title;
+            const badge = document.createElement('span');
+            badge.className = 'live-search-kind';
+            badge.textContent = it.kind;
+            btn.append(lbl, badge);
+            btn.addEventListener('click', () => {
+              if (!state[it.layer]) toggleLayer(it.layer, true);
+              map.flyTo({ center: it.coords, zoom: it.zoom, duration: 900 });
+              searchResultsEl.classList.remove('open');
+            });
+            searchResultsEl.appendChild(btn);
+          });
+        }
+        searchResultsEl.classList.add('open');
+      } catch {
+        // ignore search abort
+      }
+    }, 320);
+  });
+
+  // ---- Map Movement Refresh ----
   map.on('moveend', () => {
-    if (state.ships) scheduleShipCountUpdate();
-    const activeViewportFeeds = ['aircraft', 'cameras', 'incidents', 'transit'].filter((k) => state[k]);
-    if (activeViewportFeeds.length === 0) return;
     clearTimeout(moveEndDebounce);
     moveEndDebounce = setTimeout(() => {
-      activeViewportFeeds.forEach((k) => refreshFeed(k, { silent: true }));
+      for (const k of ['aircraft', 'airports', 'ports', 'rail', 'transit', 'stops', 'cameras', 'incidents']) {
+        if (state[k]) fetchLayer(k);
+      }
+      if (state.ships) updateRenderedShipCount();
     }, 650);
   });
 
   map.on('sourcedata', (e) => {
     if (state.ships && e.sourceId === LIVE_LAYERS.ships.sourceId && e.isSourceLoaded) {
-      scheduleShipCountUpdate();
+      clearTimeout(shipCountDebounce);
+      shipCountDebounce = setTimeout(updateRenderedShipCount, 250);
     }
   });
 
-  map.on('idle', () => {
-    if (state.ships) updateRenderedShipCount();
-  });
-
-  // Refresh immediately when browser tab returns to foreground
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      Object.keys(LIVE_LAYERS).forEach((k) => {
-        if (state[k]) refreshFeed(k, { silent: true });
+  // ---- Popup Hooks & Click Dispatch ----
+  const popupHooks = {
+    getActiveFlightTrackKey: () => activeFlightTrackKey,
+    clearFlightTrack,
+    showFlightTrack,
+    async fetchAircraftDetail(icao24, callsign, coords) {
+      const qs = new URLSearchParams({
+        icao24: icao24 || '',
+        callsign: callsign || '',
+        lon: String(coords[0]),
+        lat: String(coords[1])
       });
-    }
-  });
-
-  // Build safe DOM popup for clicked Live entities
-  function buildLiveTable(rows) {
-    const table = document.createElement('table');
-    table.className = 'poi-click-table';
-    for (const [k, v] of rows) {
-      if (v === undefined || v === null || v === '') continue;
-      const tr = table.insertRow();
-      const tdK = tr.insertCell();
-      tdK.className = 'poi-click-key';
-      tdK.textContent = `${k}:`;
-      const tdV = tr.insertCell();
-      tdV.className = 'poi-click-val';
-      tdV.textContent = String(v);
-    }
-    return table;
-  }
-
-  function buildAircraftPopup(props, coords) {
-    const box = document.createElement('div');
-    box.className = 'poi-click-card';
-    const cat = document.createElement('div');
-    cat.className = 'poi-click-cat';
-    cat.textContent = 'Samolot na żywo (ADS-B)';
-    const title = document.createElement('div');
-    title.className = 'poi-click-title';
-    title.textContent = props.callsign || props.icao || 'Statek powietrzny';
-    box.append(cat, title, buildLiveTable([
-      ['Rejestracja / Typ', [props.registration, props.aircraft_type].filter(Boolean).join(' · ')],
-      ['ICAO Hex', props.icao],
-      ['Wysokość', formatAltitude(props.altitude_m, props.altitude_ft, props.on_ground)],
-      ['Prędkość', formatSpeedWithKnots(props.speed_kmh, props.speed_kt)],
-      ['Kurs', formatHeading(props.heading)],
-      ['Wznoszenie / Zniżanie', formatVerticalRate(props.vertical_rate_fpm)],
-      ['Squawk', props.squawk],
-      ['Pozycja', formatLatLon(coords[1], coords[0], 4)],
-      ['Źródło', props.source || 'ADS-B']
-    ]));
-    return box;
-  }
-
-  function buildShipRows(props, coords) {
-    const sogKt = props.speed_kt ?? props.sog;
-    const speedKmh = props.speed_kmh ?? (Number.isFinite(Number(sogKt)) ? Number(sogKt) * 1.852 : undefined);
-    const hdg = props.heading ?? props.hdg ?? props.cog;
-    const lengthM = props.length_m ?? props.length;
-    const beamM = props.beam_m ?? props.beam;
-    const dims = Number(lengthM) > 0 && Number(beamM) > 0
-      ? `${Math.round(Number(lengthM))} m × ${Math.round(Number(beamM))} m`
-      : Number(lengthM) > 0
-        ? `${Math.round(Number(lengthM))} m`
-        : '';
-    const navLabel = typeof props.nav_status === 'string' && Number.isNaN(Number(props.nav_status))
-      ? props.nav_status
-      : translateAISNavStatusPL(props.nav_status);
-    const sourceLabel = props.source
-      ? (String(props.source).toLowerCase().includes('open waters') || String(props.source).toLowerCase().includes('digitraffic')
-        ? String(props.source)
-        : `Open Waters AIS (${props.source})`)
-      : 'Open Waters AIS';
-
-    return [
-      ['MMSI / Wywołanie', [props.mmsi, props.callsign].filter(Boolean).join(' · ')],
-      ['Bandera / IMO', [props.flag, Number(props.imo) > 0 ? `IMO ${props.imo}` : ''].filter(Boolean).join(' · ')],
-      ['Cel podróży', props.destination],
-      ['ETA', props.eta],
-      ['Okolica', props.near],
-      ['Prędkość (SOG)', Number.isFinite(Number(sogKt)) ? formatSpeedWithKnots(speedKmh, sogKt) : ''],
-      ['Kurs (HDG / COG)', Number.isFinite(Number(hdg)) ? formatHeading(hdg) : ''],
-      ['Wymiary', dims],
-      ['Zanurzenie', Number(props.draught_m) > 0 ? `${props.draught_m} m` : ''],
-      ['Status', navLabel],
-      ['Ostatni sygnał', props.age_s !== undefined ? formatAgePL(props.age_s) : ''],
-      ['Pozycja', formatLatLon(coords[1], coords[0], 4)],
-      ['Źródło', sourceLabel]
-    ];
-  }
-
-  function buildShipPopup(props, coords) {
-    const box = document.createElement('div');
-    box.className = 'poi-click-card';
-    const cat = document.createElement('div');
-    cat.className = 'poi-click-cat';
-    cat.textContent = props.ship_type_label || translateAISShipTypePL(props.ship_type ?? props.type);
-    const title = document.createElement('div');
-    title.className = 'poi-click-title';
-    title.textContent = props.name || `MMSI ${props.mmsi}`;
-    const tableWrap = document.createElement('div');
-    tableWrap.appendChild(buildLiveTable(buildShipRows(props, coords)));
-    box.append(cat, title, tableWrap);
-
-    const mmsi = Number(props.mmsi);
-    if (Number.isInteger(mmsi) && mmsi >= 1000000) {
-      const trackBtn = document.createElement('button');
-      trackBtn.type = 'button';
-      trackBtn.className = 'live-ship-track-btn';
-      const syncTrackBtn = () => {
-        const isShown = activeShipTrackMmsi === mmsi;
-        trackBtn.classList.toggle('active', isShown);
-        trackBtn.textContent = isShown ? 'Ukryj ślad rejsu' : 'Pokaż ślad rejsu (AIS)';
-      };
-      syncTrackBtn();
-      trackBtn.addEventListener('click', async () => {
-        if (activeShipTrackMmsi === mmsi) {
-          removeShipTrackLayer();
-          syncTrackBtn();
-          return;
-        }
-        trackBtn.disabled = true;
-        trackBtn.textContent = 'Pobieranie śladu rejsu...';
-        if (shipTrackAborter) {
-          try { shipTrackAborter.abort(); } catch {}
-        }
-        const tCtrl = new AbortController();
-        shipTrackAborter = tCtrl;
-        try {
-          const r = await apiFetch(`/api/live/ships/vessel/${mmsi}/track`, { signal: tCtrl.signal, skipAuthEvent: true });
-          if (!r.ok) {
-            showToast('Brak zapisanej historii trasy dla tej jednostki.');
-          } else {
-            const feat = await r.json();
-            if (!tCtrl.signal.aborted) {
-              showShipTrackGeoJSON(mmsi, feat);
-            }
-          }
-        } catch (err) {
-          if (err?.name !== 'AbortError') showToast('Nie udało się pobrać śladu rejsu.');
-        } finally {
-          trackBtn.disabled = false;
-          syncTrackBtn();
-        }
-      });
-      box.appendChild(trackBtn);
-
+      const res = await fetch(apiUrl(`/api/live/aircraft/details?${qs.toString()}`), { credentials: 'same-origin' });
+      return res.ok ? res.json() : null;
+    },
+    getActiveShipTrackMmsi: () => activeShipTrackMmsi,
+    clearShipTrack,
+    showShipTrack,
+    updateShipDestinationArc,
+    async fetchShipDetail(mmsi, coords) {
       if (shipDetailAborter) {
         try { shipDetailAborter.abort(); } catch {}
       }
-      const ctrl = new AbortController();
-      shipDetailAborter = ctrl;
-      apiFetch(`/api/live/ships/vessel/${mmsi}`, { signal: ctrl.signal, skipAuthEvent: true })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((detail) => {
-          if (!detail || ctrl.signal.aborted) return;
-          const merged = { ...props, ...detail };
-          if (merged.ship_type_label) cat.textContent = merged.ship_type_label;
-          if (merged.name) title.textContent = merged.name;
-          tableWrap.replaceChildren(buildLiveTable(buildShipRows(merged, coords)));
-        })
-        .catch(() => {});
-    }
-
-    return box;
-  }
-
-  function buildCameraPopup(props, coords) {
-    const box = document.createElement('div');
-    box.className = 'poi-click-card live-camera-card';
-    const cat = document.createElement('div');
-    cat.className = 'poi-click-cat';
-    cat.textContent = 'Kamera drogowa na żywo';
-    const title = document.createElement('div');
-    title.className = 'poi-click-title';
-    title.textContent = props.name || 'Kamera drogowa';
-    box.append(cat, title);
-
-    if (props.snapshot_url) {
-      const frameWrap = document.createElement('div');
-      frameWrap.className = 'live-cam-frame-wrap';
-      const img = document.createElement('img');
-      img.className = 'live-cam-img';
-      img.alt = props.name || 'Podgląd z kamery';
-      const statusMsg = document.createElement('div');
-      statusMsg.className = 'live-cam-status';
-      statusMsg.textContent = 'Ładowanie klatki...';
-
-      const loadSnap = () => {
-        statusMsg.style.display = 'block';
-        statusMsg.textContent = 'Ładowanie klatki...';
-        img.style.display = 'none';
-        const sep = String(props.snapshot_url).includes('?') ? '&' : '?';
-        img.src = `${apiUrl(props.snapshot_url)}${sep}_t=${Date.now()}`;
-      };
-      img.addEventListener('load', () => {
-        statusMsg.style.display = 'none';
-        img.style.display = 'block';
+      shipDetailAborter = new AbortController();
+      const qs = new URLSearchParams({ lon: String(coords[0]), lat: String(coords[1]) });
+      const res = await fetch(apiUrl(`/api/live/ships/vessel/${encodeURIComponent(mmsi)}?${qs.toString()}`), {
+        credentials: 'same-origin',
+        signal: shipDetailAborter.signal
       });
-      img.addEventListener('error', () => {
-        img.style.display = 'none';
-        statusMsg.style.display = 'block';
-        statusMsg.textContent = 'Klatka chwilowo niedostępna dla tej kamery.';
-      });
-      loadSnap();
-      frameWrap.append(img, statusMsg);
-      box.appendChild(frameWrap);
+      return res.ok ? res.json() : null;
+    },
+    getActiveTransitTripKey: () => activeTransitTripKey,
+    clearTransitTrip,
+    showTransitTrip
+  };
 
-      const refreshBtn = document.createElement('button');
-      refreshBtn.type = 'button';
-      refreshBtn.className = 'route-action-btn live-cam-refresh-btn';
-      refreshBtn.textContent = 'Odśwież obraz';
-      refreshBtn.addEventListener('click', loadSnap);
-      box.appendChild(refreshBtn);
-    }
-
-    if (props.external_url) {
-      const safe = sanitizeHttpUrl(props.external_url);
-      if (safe) {
-        const link = document.createElement('a');
-        link.href = safe;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.className = 'poi-click-link';
-        link.style.display = 'inline-block';
-        link.style.marginBottom = '6px';
-        link.textContent = 'Otwórz podgląd zewnętrzny ↗';
-        box.appendChild(link);
-      }
-    }
-
-    box.appendChild(buildLiveTable([
-      ['Droga / Lokalizacja', props.road],
-      ['Aktualizacja', props.updated_at],
-      ['Pozycja', formatLatLon(coords[1], coords[0], 5)],
-      ['Źródło', props.source || 'Open Data']
-    ]));
-    return box;
-  }
-
-  function buildIncidentPopup(props, coords) {
-    const box = document.createElement('div');
-    box.className = 'poi-click-card';
-    const cat = document.createElement('div');
-    cat.className = 'poi-click-cat';
-    cat.textContent =
-      props.category === 'roadworks'
-        ? 'Roboty drogowe (Na żywo)'
-        : props.category === 'transit'
-          ? 'Komunikat komunikacyjny (Na żywo)'
-          : 'Utrudnienie drogowe (Na żywo)';
-    const title = document.createElement('div');
-    title.className = 'poi-click-title';
-    title.textContent = props.title || 'Zdarzenie drogowe';
-    box.append(cat, title);
-
-    if (props.description) {
-      const desc = document.createElement('div');
-      desc.className = 'live-incident-desc';
-      desc.textContent = String(props.description);
-      box.appendChild(desc);
-    }
-
-    box.appendChild(buildLiveTable([
-      ['Droga', props.road],
-      ['Odcinek', props.subtitle],
-      ['Pozycja', formatLatLon(coords[1], coords[0], 5)],
-      ['Źródło', props.source || 'Open Data']
-    ]));
-    return box;
-  }
-
-  function buildWeatherPopup(props, coords) {
-    const box = document.createElement('div');
-    box.className = 'poi-click-card';
-    const cat = document.createElement('div');
-    cat.className = 'poi-click-cat';
-    cat.textContent = 'Stacja synoptyczna IMGW-PIB';
-    const title = document.createElement('div');
-    title.className = 'poi-click-title';
-    title.textContent = `${props.station || 'Stacja IMGW'} · ${props.temp_label || '--'}`;
-    box.append(cat, title);
-
-    if (Number(props.warning_level) > 0 && props.warning_event) {
-      const warn = document.createElement('div');
-      warn.className = 'live-incident-desc';
-      warn.style.borderLeft = '3px solid #f97316';
-      warn.style.paddingLeft = '8px';
-      warn.style.color = '#fed7aa';
-      warn.textContent = `⚠ Ostrzeżenie IMGW st. ${props.warning_level}: ${props.warning_event}${props.warning_text ? ` — ${props.warning_text}` : ''}`;
-      box.appendChild(warn);
-    }
-
-    box.appendChild(buildLiveTable([
-      ['Temperatura', props.temp_label],
-      ['Wiatr', Number.isFinite(Number(props.wind_kmh)) ? `${props.wind_kmh} km/h (${formatHeading(props.wind_dir_deg)})` : ''],
-      ['Opad (suma)', Number.isFinite(Number(props.precip_mm)) ? `${props.precip_mm} mm` : ''],
-      ['Ciśnienie', Number(props.pressure_hpa) > 0 ? `${props.pressure_hpa} hPa` : ''],
-      ['Wilgotność', Number(props.humidity_pct) > 0 ? `${props.humidity_pct}%` : ''],
-      ['Pomiar', props.measured_at],
-      ['Pozycja', formatLatLon(coords[1], coords[0], 4)],
-      ['Źródło', props.source || 'IMGW-PIB']
-    ]));
-    return box;
-  }
-
-  function buildTransitPopup(props, coords) {
-    const box = document.createElement('div');
-    box.className = 'poi-click-card';
-    const cat = document.createElement('div');
-    cat.className = 'poi-click-cat';
-    cat.textContent = `${props.vehicle_kind || 'Pojazd'} na żywo (ZTM Gdańsk)`;
-    const title = document.createElement('div');
-    title.className = 'poi-click-title';
-    title.textContent = `Linia ${props.route || '?'} → ${props.headsign || 'Kierunek nieznany'}`;
-    box.append(cat, title, buildLiveTable([
-      ['Prędkość', Number.isFinite(Number(props.speed_kmh)) ? `${Math.round(Number(props.speed_kmh))} km/h` : ''],
-      ['Punktualność', props.delay_label],
-      ['Nr taborowy', props.vehicle_code],
-      ['Kurs', formatHeading(props.heading)],
-      ['Pozycja', formatLatLon(coords[1], coords[0], 5)],
-      ['Źródło', props.source || 'Otwarty Gdańsk (ZTM)']
-    ]));
-    return box;
-  }
+  const CLICK_PRIORITY = [
+    'aircraft', 'ships', 'rail', 'transit', 'stops',
+    'airports', 'ports', 'cameras', 'incidents', 'weather', 'aqi'
+  ];
 
   map.on('click', (e) => {
     const routePlanner = document.getElementById('route-planner-panel');
@@ -942,7 +1138,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     if (document.body.classList.contains('measure-mode')) return;
     if (isStyleStudioOpen?.()) return;
 
-    const activeLayers = ['aircraft', 'ships', 'cameras', 'incidents', 'weather', 'transit']
+    const activeLayers = CLICK_PRIORITY
       .filter((k) => state[k] && map.getLayer(LIVE_LAYERS[k].layerId))
       .map((k) => LIVE_LAYERS[k].layerId);
     if (activeLayers.length === 0) return;
@@ -956,12 +1152,20 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     const coords = f.geometry?.type === 'Point' ? f.geometry.coordinates : [e.lngLat.lng, e.lngLat.lat];
 
     let dom = null;
-    if (f.layer.id === LIVE_LAYERS.aircraft.layerId) dom = buildAircraftPopup(props, coords);
-    else if (f.layer.id === LIVE_LAYERS.ships.layerId) dom = buildShipPopup(props, coords);
-    else if (f.layer.id === LIVE_LAYERS.cameras.layerId) dom = buildCameraPopup(props, coords);
-    else if (f.layer.id === LIVE_LAYERS.incidents.layerId) dom = buildIncidentPopup(props, coords);
-    else if (f.layer.id === LIVE_LAYERS.weather.layerId) dom = buildWeatherPopup(props, coords);
-    else if (f.layer.id === LIVE_LAYERS.transit.layerId) dom = buildTransitPopup(props, coords);
+    switch (f.layer.id) {
+      case LIVE_LAYERS.aircraft.layerId:  dom = buildAircraftPopup(props, coords, popupHooks); break;
+      case LIVE_LAYERS.ships.layerId:     dom = buildShipPopup(props, coords, popupHooks); break;
+      case LIVE_LAYERS.airports.layerId:  dom = buildAirportPopup(props, coords); break;
+      case LIVE_LAYERS.ports.layerId:     dom = buildPortPopup(props, coords); break;
+      case LIVE_LAYERS.rail.layerId:
+      case LIVE_LAYERS.transit.layerId:   dom = buildTransitPopup(props, coords, popupHooks); break;
+      case LIVE_LAYERS.stops.layerId:     dom = buildStopDeparturePopup(props, coords, popupHooks); break;
+      case LIVE_LAYERS.cameras.layerId:   dom = buildCameraPopup(props, coords); break;
+      case LIVE_LAYERS.incidents.layerId: dom = buildIncidentPopup(props, coords); break;
+      case LIVE_LAYERS.weather.layerId:   dom = buildWeatherPopup(props, coords); break;
+      case LIVE_LAYERS.aqi.layerId:       dom = buildAirQualityPopup(props, coords); break;
+      default: break;
+    }
 
     if (dom) {
       popup.setLngLat(coords).setDOMContent(dom).addTo(map);
@@ -979,24 +1183,15 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     stopRadarAnimation();
     clearTimeout(moveEndDebounce);
     clearTimeout(shipCountDebounce);
-    if (shipDetailAborter) {
-      try { shipDetailAborter.abort(); } catch {}
-    }
-    if (shipTrackAborter) {
-      try { shipTrackAborter.abort(); } catch {}
-    }
-    Object.keys(LIVE_LAYERS).forEach((k) => {
-      if (timers[k]) clearInterval(timers[k]);
-      if (aborters[k]) {
-        try { aborters[k].abort(); } catch {}
-      }
-    });
+    clearTimeout(searchDebounce);
+    Object.values(timers).forEach((t) => clearInterval(t));
   });
 
   return {
-    toggleFeed,
-    startFeed,
-    stopFeed,
+    openLiveCenter,
+    closeLiveCenter,
+    toggleLiveCenter,
+    toggleLayer,
     getState: () => ({ ...state })
   };
 }

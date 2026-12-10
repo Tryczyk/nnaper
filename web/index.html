@@ -55,44 +55,15 @@
         </div>
       </div>
       <div class="left-panel-group" id="group-live-layers">
-        <div class="left-panel-group-title">Na żywo (Otwarte API)</div>
-        <div class="left-toggles-grid">
-          <button id="btn-live-aircraft" class="menu-toggle-btn" type="button" aria-pressed="false"
-            title="Samoloty na żywo (ADS-B: adsb.lol / adsb.fi / OpenSky)">
-            <span class="menu-toggle-label">Samoloty</span>
-            <span class="toggle-switch"></span>
-          </button>
-          <button id="btn-live-ships" class="menu-toggle-btn" type="button" aria-pressed="false"
-            title="Statki na żywo (AIS: Open Waters / AISHub / Digitraffic — cały świat)">
-            <span class="menu-toggle-label">Statki</span>
-            <span class="toggle-switch"></span>
-          </button>
-          <button id="btn-live-cameras" class="menu-toggle-btn" type="button" aria-pressed="false"
-            title="Kamery drogowe na żywo (TRISTAR / EismoInfo / Digitraffic / OSM)">
-            <span class="menu-toggle-label">Kamery</span>
-            <span class="toggle-switch"></span>
-          </button>
-          <button id="btn-live-incidents" class="menu-toggle-btn" type="button" aria-pressed="false"
-            title="Utrudnienia, roboty drogowe i komunikaty na żywo">
-            <span class="menu-toggle-label">Utrudnienia</span>
-            <span class="toggle-switch"></span>
-          </button>
-          <button id="btn-live-radar" class="menu-toggle-btn" type="button" aria-pressed="false"
-            title="Radar opadów pogodowych na żywo (RainViewer — animacja 2h)">
-            <span class="menu-toggle-label">Radar opadów</span>
-            <span class="toggle-switch"></span>
-          </button>
-          <button id="btn-live-weather" class="menu-toggle-btn" type="button" aria-pressed="false"
-            title="Stacje synoptyczne i ostrzeżenia pogodowe IMGW-PIB (cała Polska)">
-            <span class="menu-toggle-label">Pogoda IMGW</span>
-            <span class="toggle-switch"></span>
-          </button>
-          <button id="btn-live-transit" class="menu-toggle-btn" type="button" aria-pressed="false"
-            title="Autobusy i tramwaje na żywo (Otwarty Gdańsk ZTM)">
-            <span class="menu-toggle-label">Komunikacja</span>
-            <span class="toggle-switch"></span>
-          </button>
-        </div>
+        <div class="left-panel-group-title">Telemetria na żywo</div>
+        <button id="btn-open-live-center" class="live-launcher-btn" type="button"
+          title="Otwórz Centrum Live: Lotnictwo, Żegluga, Kolej PKP, Komunikacja Polska, Pogoda IMGW, GIOŚ, Kamery">
+          <span class="live-launcher-left">
+            <span class="live-pulse-dot" aria-hidden="true"></span>
+            <span>Centrum Live</span>
+          </span>
+          <span id="live-center-launcher-badge" class="live-launcher-badge">0 aktywnych</span>
+        </button>
       </div>
       <div id="tree-container"></div>
       <div id="location-details-panel" class="location-details-panel"></div>
@@ -309,6 +280,277 @@
     </div>
   </div>
 
+  <!-- Dedykowany, szeroki panel Centrum Live -->
+  <aside id="live-center-panel" aria-label="Centrum Live — warstwy telemetrii na żywo">
+    <div class="live-center-header">
+      <div class="live-center-title-wrap">
+        <span class="live-pulse-dot" aria-hidden="true"></span>
+        <h3 class="live-center-title">Centrum Live</h3>
+        <span id="live-center-active-badge" class="live-launcher-badge">0</span>
+      </div>
+      <div class="live-center-header-actions">
+        <button type="button" id="btn-live-disable-all" class="live-center-reset-btn"
+          title="Wyłącz wszystkie aktywne warstwy na żywo">Wyłącz wszystko</button>
+        <button type="button" id="btn-live-center-close" class="live-center-close-btn"
+          title="Zamknij Centrum Live (Esc)" aria-label="Zamknij Centrum Live">&times;</button>
+      </div>
+    </div>
+
+    <div class="live-center-search-wrap">
+      <input type="search" id="live-center-search" class="live-center-search-input"
+        placeholder="Szukaj lotniska (EPGD, WAW), portu, stacji PKP, przystanku..."
+        autocomplete="off" spellcheck="false" />
+      <div id="live-center-search-results" class="live-center-search-results"></div>
+    </div>
+
+    <div class="live-center-body">
+      <!-- 1. LOTNICTWO -->
+      <details class="live-cat-card" data-accent="aviation" open>
+        <summary class="live-cat-summary">
+          <span class="live-cat-summary-left">
+            <span class="live-cat-chevron">&#9654;</span>
+            <span>Lotnictwo (ADS-B &amp; Lotniska)</span>
+          </span>
+        </summary>
+        <div class="live-cat-content">
+          <button id="btn-live-aircraft" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Samoloty na żywo</span>
+              <span class="live-row-sub">ADS-B + trasy Origin→Cel + ślad OpenSky</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-aircraft" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
+          <button id="btn-live-airports" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Lotniska i lądowiska</span>
+              <span class="live-row-sub">OurAirports — ICAO/IATA, elewacja</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-airports" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
+          <div class="live-filter-block">
+            <span class="live-filter-label">Kategorie lotnisk</span>
+            <div class="live-chip-row" id="live-airport-type-chips">
+              <button type="button" class="live-chip active" data-airport-type="large">Duże</button>
+              <button type="button" class="live-chip active" data-airport-type="medium">Średnie</button>
+              <button type="button" class="live-chip active" data-airport-type="small">Małe</button>
+              <button type="button" class="live-chip" data-airport-type="heliport">Heliporty</button>
+            </div>
+          </div>
+          <div class="live-hint-text">Kliknij dowolny samolot na mapie, aby zobaczyć zdjęcie maszyny, trasę Origin → Cel oraz przebyty ślad lotu.</div>
+        </div>
+      </details>
+
+      <!-- 2. ŻEGLUGA MORSKA -->
+      <details class="live-cat-card" data-accent="maritime" open>
+        <summary class="live-cat-summary">
+          <span class="live-cat-summary-left">
+            <span class="live-cat-chevron">&#9654;</span>
+            <span>Żegluga Morska (AIS &amp; Porty)</span>
+          </span>
+        </summary>
+        <div class="live-cat-content">
+          <button id="btn-live-ships" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Statki na żywo (Global AIS)</span>
+              <span class="live-row-sub">Open Waters MVT + ślad 24h + kurs do portu</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-ships" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
+          <button id="btn-live-ports" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Porty morskie (5410 WPI)</span>
+              <span class="live-row-sub">NGA World Port Index — głębokości, wielkość</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-ports" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
+          <div class="live-filter-block">
+            <span class="live-filter-label">Filtr typu statków</span>
+            <div class="live-chip-row" id="live-ship-type-chips">
+              <button type="button" class="live-chip active" data-ship-filter="all">Wszystkie</button>
+              <button type="button" class="live-chip" data-ship-filter="cargo">Towarowe</button>
+              <button type="button" class="live-chip" data-ship-filter="tanker">Tankowce</button>
+              <button type="button" class="live-chip" data-ship-filter="passenger">Pasażerskie</button>
+              <button type="button" class="live-chip" data-ship-filter="fishing">Rybackie</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <!-- 3. TRANSPORT PUBLICZNY & KOLEJ PKP -->
+      <details class="live-cat-card" data-accent="transit" open>
+        <summary class="live-cat-summary">
+          <span class="live-cat-summary-left">
+            <span class="live-cat-chevron">&#9654;</span>
+            <span>Transport Publiczny &amp; Kolej PKP</span>
+          </span>
+        </summary>
+        <div class="live-cat-content">
+          <button id="btn-live-rail" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Kolej PKP &amp; Regionalna (Polska)</span>
+              <span class="live-row-sub">Intercity, Polregio, SKM, KM, WKD, KŚ (GTFS)</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-rail" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
+          <button id="btn-live-transit" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Komunikacja miejska (Polska)</span>
+              <span class="live-row-sub">GPS (Gdańsk, Kraków, Poznań, Szczecin) + GTFS</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-transit" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
+          <button id="btn-live-stops" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Przystanki &amp; Dworce PKP</span>
+              <span class="live-row-sub">Kliknij punkt, aby otworzyć tablicę odjazdów LED</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-stops" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
+          <div class="live-filter-block">
+            <span class="live-filter-label">Źródło pozycji pojazdów</span>
+            <div class="live-chip-row" id="live-transit-mode-chips">
+              <button type="button" class="live-chip active" data-transit-mode="all">Wszystkie (GPS + Rozkład)</button>
+              <button type="button" class="live-chip" data-transit-mode="gps">Tylko GPS</button>
+              <button type="button" class="live-chip" data-transit-mode="schedule">Rozkład GTFS</button>
+            </div>
+            <div class="live-filter-row-2col" style="margin-top: 4px;">
+              <select id="live-transit-operator" class="live-select" title="Miasto / operator">
+                <option value="all">Cała Polska (auto)</option>
+                <option value="gdansk" data-fly="18.6466,54.3520,12">Gdańsk (ZTM GPS)</option>
+                <option value="warsaw" data-fly="21.0122,52.2297,11.5">Warszawa (WTP GTFS)</option>
+                <option value="krakow" data-fly="19.9450,50.0647,12">Kraków (ZTP GPS)</option>
+                <option value="poznan" data-fly="16.9252,52.4064,12">Poznań (ZTM GPS)</option>
+                <option value="szczecin" data-fly="14.5528,53.4285,12">Szczecin (ZDiTM GPS)</option>
+                <option value="gzm" data-fly="19.0238,50.2649,11">Śląsk / GZM (GTFS)</option>
+                <option value="bydgoszcz" data-fly="18.0084,53.1235,12">Bydgoszcz (GTFS)</option>
+                <option value="torun" data-fly="18.5984,53.0138,12">Toruń (GTFS)</option>
+                <option value="lublin" data-fly="22.5684,51.2465,12">Lublin (GTFS)</option>
+                <option value="rzeszow" data-fly="21.9991,50.0412,12">Rzeszów (GTFS)</option>
+                <option value="bialystok" data-fly="23.1643,53.1325,12">Białystok (GTFS)</option>
+                <option value="kielce" data-fly="20.6286,50.8661,12">Kielce (GTFS)</option>
+                <option value="radom" data-fly="21.1471,51.4027,12">Radom (GTFS)</option>
+                <option value="elblag" data-fly="19.4045,54.1561,12">Elbląg (GTFS)</option>
+                <option value="wejherowo" data-fly="18.2356,54.6057,12">Wejherowo (GTFS)</option>
+                <option value="gorzow" data-fly="15.2288,52.7325,12">Gorzów Wlkp. (GTFS)</option>
+              </select>
+              <input type="text" id="live-transit-line-filter" class="live-input"
+                placeholder="Filtr linii (np. IC, 210)" autocomplete="off" />
+            </div>
+            <div id="live-transit-telemetry" class="live-transit-telemetry">
+              <span class="live-src-tag gps">GPS: <strong id="live-telemetry-gps">0</strong></span>
+              <span class="live-src-tag schedule">GTFS: <strong id="live-telemetry-sched">0</strong></span>
+            </div>
+            <div id="live-transit-loading-hint" class="live-hint-text" style="display: none;"></div>
+          </div>
+        </div>
+      </details>
+
+      <!-- 4. POGODA & ŚRODOWISKO -->
+      <details class="live-cat-card" data-accent="weather" open>
+        <summary class="live-cat-summary">
+          <span class="live-cat-summary-left">
+            <span class="live-cat-chevron">&#9654;</span>
+            <span>Pogoda &amp; Środowisko</span>
+          </span>
+        </summary>
+        <div class="live-cat-content">
+          <button id="btn-live-radar" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Radar opadów (RainViewer 2h)</span>
+              <span class="live-row-sub">Animowana pętla 13 klatek co 10 min</span>
+            </span>
+            <span class="live-row-right">
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
+          <button id="btn-live-weather" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Pogoda i ostrzeżenia IMGW-PIB</span>
+              <span class="live-row-sub">62 stacje synoptyczne + alerty st. 1–3</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-weather" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
+          <button id="btn-live-aqi" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Jakość powietrza GIOŚ (AQI)</span>
+              <span class="live-row-sub">Indeks jakości, PM2.5, PM10, NO₂, O₃</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-aqi" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+        </div>
+      </details>
+
+      <!-- 5. DROGI & KAMERY -->
+      <details class="live-cat-card" data-accent="roads">
+        <summary class="live-cat-summary">
+          <span class="live-cat-summary-left">
+            <span class="live-cat-chevron">&#9654;</span>
+            <span>Drogi &amp; Kamery na żywo</span>
+          </span>
+        </summary>
+        <div class="live-cat-content">
+          <button id="btn-live-cameras" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Kamery drogowe na żywo</span>
+              <span class="live-row-sub">EismoInfo LT, Digitraffic FI, Vegagerðin IS, OSM</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-cameras" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
+          <button id="btn-live-incidents" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Utrudnienia i zdarzenia drogowe</span>
+              <span class="live-row-sub">Autobahn.de, Digitraffic, ZTM komunikaty</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-incidents" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+        </div>
+      </details>
+    </div>
+  </aside>
+
   <div id="menu-right" class="collapsed">
     <button id="btn-toggle-menu-right" class="menu-toggle-handle menu-toggle-handle-right"
       title="Rozwiń panel nawigacji i tras" aria-label="Rozwiń panel nawigacji i tras">
@@ -347,6 +589,19 @@
         <line x1="11.5" y1="14" x2="16" y2="14" stroke-width="1.8" />
         <circle cx="8.5" cy="18" r="0.9" fill="currentColor" />
         <line x1="11.5" y1="18" x2="14.5" y2="18" stroke-width="1.8" />
+      </svg>
+    </button>
+
+    <button id="btn-search-open-live" class="search-side-btn" type="button"
+      title="Centrum Live — samoloty, statki, PKP, komunikacja, lotniska, porty, pogoda, GIOŚ"
+      aria-label="Centrum Live">
+      <svg class="search-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+        <path d="M16.24 7.76a6 6 0 0 1 0 8.48" />
+        <path d="M7.76 16.24a6 6 0 0 1 0-8.48" />
+        <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+        <path d="M4.93 19.07a10 10 0 0 1 0-14.14" />
       </svg>
     </button>
 
