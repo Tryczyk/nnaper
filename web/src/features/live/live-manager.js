@@ -91,6 +91,11 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
 
   const timers = {};
   const aborters = {};
+  const loadingRetryTimers = {};
+  const telemetryByLayer = {
+    rail: { gps: 0, sched: 0 },
+    transit: { gps: 0, sched: 0 }
+  };
   let moveEndDebounce = null;
   let shipCountDebounce = null;
   let searchDebounce = null;
@@ -861,22 +866,23 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
 
       // Update transit GPS vs GTFS telemetry counters & background-loading status
       if (key === 'transit' || key === 'rail') {
-        const gpsEl = document.getElementById('live-telemetry-gps');
-        const schedEl = document.getElementById('live-telemetry-sched');
+        telemetryByLayer[key] = {
+          gps: Number(geojson.gps_count || 0),
+          sched: Number(geojson.schedule_count || 0)
+        };
+        updateTransitTelemetryUI();
         const hintEl = document.getElementById('live-transit-loading-hint');
-        if (key === 'transit' && gpsEl) gpsEl.textContent = String(geojson.gps_count || 0);
-        if (schedEl) {
-          const totalSched = (key === 'rail' ? Number(geojson.schedule_count || 0) : 0) +
-            (key === 'transit' ? Number(geojson.schedule_count || 0) : 0);
-          schedEl.textContent = String(totalSched);
-        }
         const loading = Array.isArray(geojson.loading_feeds) ? geojson.loading_feeds : [];
+        clearTimeout(loadingRetryTimers[key]);
+        loadingRetryTimers[key] = null;
         if (hintEl) {
           if (loading.length > 0) {
             hintEl.style.display = 'block';
-            hintEl.textContent = `Pobieranie rozkładu GTFS w tle (${loading.join(', ')}) — odświeży się automatycznie za kilka sekund...`;
-            // Auto-retry quickly once GTFS finishes downloading
-            setTimeout(() => { if (state[key]) fetchLayer(key); }, 5500);
+            hintEl.textContent = `Pobieranie rozkładów GTFS w tle (${loading.slice(0, 6).join(', ')}${loading.length > 6 ? ` +${loading.length - 6}` : ''}) — odświeży się automatycznie...`;
+            loadingRetryTimers[key] = setTimeout(() => {
+              if (state[key]) fetchLayer(key);
+              if (state.stops) fetchLayer('stops');
+            }, 4500);
           } else {
             hintEl.style.display = 'none';
           }
@@ -887,6 +893,15 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         console.warn(`Live layer (${key}) fetch warning:`, err?.message || err);
       }
     }
+  }
+
+  function updateTransitTelemetryUI() {
+    const gpsEl = document.getElementById('live-telemetry-gps');
+    const schedEl = document.getElementById('live-telemetry-sched');
+    const totalGps = (state.transit ? telemetryByLayer.transit.gps : 0) + (state.rail ? telemetryByLayer.rail.gps : 0);
+    const totalSched = (state.transit ? telemetryByLayer.transit.sched : 0) + (state.rail ? telemetryByLayer.rail.sched : 0);
+    if (gpsEl) gpsEl.textContent = String(totalGps);
+    if (schedEl) schedEl.textContent = String(totalSched);
   }
 
   function syncButton(key) {
@@ -901,6 +916,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     syncButton(key);
     clearInterval(timers[key]);
     timers[key] = null;
+    clearTimeout(loadingRetryTimers[key]);
+    loadingRetryTimers[key] = null;
     if (aborters[key]) {
       try { aborters[key].abort(); } catch {}
       aborters[key] = null;
@@ -916,7 +933,15 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     }
     if (key === 'ships') clearShipTrack();
     if (key === 'aircraft') clearFlightTrack();
-    if (key === 'transit' || key === 'rail') clearTransitTrip();
+    if (key === 'transit' || key === 'rail') {
+      clearTransitTrip();
+      telemetryByLayer[key] = { gps: 0, sched: 0 };
+      updateTransitTelemetryUI();
+      if (!state.transit && !state.rail) {
+        const hintEl = document.getElementById('live-transit-loading-hint');
+        if (hintEl) hintEl.style.display = 'none';
+      }
+    }
     updateStatusPill();
   }
 

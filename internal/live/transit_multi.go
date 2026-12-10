@@ -29,16 +29,20 @@ const (
 	defaultKrakowRTMobURL    = "https://gtfs.ztp.krakow.pl/VehiclePositions_M.pb"
 	defaultKrakowTUTramsURL  = "https://gtfs.ztp.krakow.pl/TripUpdates_T.pb"
 	defaultKrakowTUBusesURL  = "https://gtfs.ztp.krakow.pl/TripUpdates_A.pb"
-	maxTransitResponse       = 1500
-	maxTransitStopsResponse  = 750
+	defaultTorunRTURL        = "https://gtfs.um.torun.pl/gtfs-rt/vehicle-positions.pb"
+	defaultLegnicaRTURL      = "https://gtfs.legnica.eu/realtime/vehicle_positions_RG.bin"
+	maxTransitResponse       = 2500
+	maxTransitStopsResponse  = 900
 )
 
 var (
-	bboxGdansk   = BBox{18.30, 54.22, 19.00, 54.52}
-	bboxGdynia   = BBox{18.35, 54.44, 18.62, 54.59}
-	bboxSzczecin = BBox{14.35, 53.30, 14.85, 53.56}
-	bboxPoznan   = BBox{16.55, 52.20, 17.25, 52.60}
-	bboxKrakow   = BBox{19.65, 49.85, 20.30, 50.25}
+	bboxGdansk   = BBox{18.30, 54.20, 19.00, 54.52}
+	bboxGdynia   = BBox{18.18, 54.32, 18.62, 54.65}
+	bboxSzczecin = BBox{14.30, 53.28, 14.85, 53.60}
+	bboxPoznan   = BBox{16.45, 52.14, 17.30, 52.60}
+	bboxKrakow   = BBox{19.55, 49.85, 20.38, 50.25}
+	bboxTorun    = BBox{18.46, 52.92, 18.92, 53.14}
+	bboxLegnica  = BBox{16.05, 51.14, 16.30, 51.28}
 )
 
 type ztmGdanskGPSResp struct {
@@ -304,7 +308,9 @@ func matchesKindFilter(vehicleKind, filter string) bool {
 	case "urban":
 		return vk != "pociąg"
 	case "bus":
-		return vk == "autobus" || vk == "trolejbus"
+		return vk == "autobus" || vk == "trolejbus" || strings.Contains(vk, "autokar") || strings.Contains(vk, "pks")
+	case "coach":
+		return strings.Contains(vk, "autokar") || strings.Contains(vk, "pks")
 	case "tram":
 		return vk == "tramwaj"
 	case "metro":
@@ -329,12 +335,16 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
+	type gpsPt struct {
+		lon float64
+		lat float64
+	}
 	var (
 		wg            sync.WaitGroup
 		mu            sync.Mutex
-		allFeatures   = make([]GeoJSONFeature, 0, 256)
+		allFeatures   = make([]GeoJSONFeature, 0, 512)
 		seenGPSTrips  = make(map[string]bool)
-		activeCities  = make(map[string]bool)
+		gpsByFeedLine = make(map[string][]gpsPt)
 		loadingFeeds  []string
 		loadedFeeds   []string
 		gpsCount      int
@@ -342,6 +352,20 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 		railCount     int
 		urbanCount    int
 	)
+
+	recordGPS := func(fid string, f GeoJSONFeature) {
+		allFeatures = append(allFeatures, f)
+		if tid, _ := f.Properties["trip_id"].(string); tid != "" {
+			seenGPSTrips[fid+":"+tid] = true
+		}
+		if rt, _ := f.Properties["route"].(string); rt != "" && len(f.Geometry.Coordinates) >= 2 {
+			key := fid + ":" + strings.ToUpper(strings.TrimSpace(rt))
+			gpsByFeedLine[key] = append(gpsByFeedLine[key], gpsPt{
+				lon: f.Geometry.Coordinates[0],
+				lat: f.Geometry.Coordinates[1],
+			})
+		}
+	}
 
 	allowGPS := mode != "schedule" && kind != "rail"
 	allowSchedule := mode != "gps"
@@ -353,7 +377,7 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 		return id == operator || strings.HasPrefix(id, operator)
 	}
 
-	// 1. Fetch live GPS feeds intersecting viewport in parallel
+	// 1. Fetch live GPS feeds intersecting viewport in parallel (6 Polish cities)
 	if allowGPS {
 		if bboxIntersects(bbox, bboxGdansk) && wantOp("gdansk") {
 			wg.Add(1)
@@ -362,11 +386,7 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 				list := s.fetchGdanskGPS(ctx)
 				mu.Lock()
 				for _, f := range list {
-					allFeatures = append(allFeatures, f)
-					activeCities["gdansk"] = true
-					if tid, _ := f.Properties["trip_id"].(string); tid != "" {
-						seenGPSTrips["gdansk:"+tid] = true
-					}
+					recordGPS("gdansk", f)
 				}
 				mu.Unlock()
 			}()
@@ -378,8 +398,7 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 				list := s.fetchSzczecinGPS(ctx)
 				mu.Lock()
 				for _, f := range list {
-					allFeatures = append(allFeatures, f)
-					activeCities["szczecin"] = true
+					recordGPS("szczecin", f)
 				}
 				mu.Unlock()
 			}()
@@ -392,11 +411,33 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 				list := s.fetchGTFSRTVehicles(ctx, s.poznanRTURL, "poznan", "ZTM Poznań", "Poznań", "")
 				mu.Lock()
 				for _, f := range list {
-					allFeatures = append(allFeatures, f)
-					activeCities["poznan"] = true
-					if tid, _ := f.Properties["trip_id"].(string); tid != "" {
-						seenGPSTrips["poznan:"+tid] = true
-					}
+					recordGPS("poznan", f)
+				}
+				mu.Unlock()
+			}()
+		}
+		if bboxIntersects(bbox, bboxTorun) && wantOp("torun") {
+			s.gtfs.triggerLoadAsync("torun")
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				list := s.fetchGTFSRTVehicles(ctx, s.torunRTURL, "torun", "MZK Toruń", "Toruń", "")
+				mu.Lock()
+				for _, f := range list {
+					recordGPS("torun", f)
+				}
+				mu.Unlock()
+			}()
+		}
+		if bboxIntersects(bbox, bboxLegnica) && wantOp("legnica") {
+			s.gtfs.triggerLoadAsync("legnica")
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				list := s.fetchGTFSRTVehicles(ctx, s.legnicaRTURL, "legnica", "MPK Legnica", "Legnica", "Autobus")
+				mu.Lock()
+				for _, f := range list {
+					recordGPS("legnica", f)
 				}
 				mu.Unlock()
 			}()
@@ -404,12 +445,13 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 		if bboxIntersects(bbox, bboxKrakow) && wantOp("krakow") {
 			s.gtfs.triggerLoadAsync("krakow_t")
 			s.gtfs.triggerLoadAsync("krakow_a")
+			s.gtfs.triggerLoadAsync("krakow_m")
 			for _, stream := range []struct {
 				url, fid, op, defKind string
 			}{
 				{s.krakowRTTramsURL, "krakow_t", "ZTP Kraków (MPK)", "Tramwaj"},
 				{s.krakowRTBusesURL, "krakow_a", "ZTP Kraków (MPK)", "Autobus"},
-				{s.krakowRTMobURL, "krakow_a", "ZTP Kraków (Mobilis)", "Autobus"},
+				{s.krakowRTMobURL, "krakow_m", "ZTP Kraków (Mobilis)", "Autobus"},
 			} {
 				st := stream
 				wg.Add(1)
@@ -418,11 +460,7 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 					list := s.fetchGTFSRTVehicles(ctx, st.url, st.fid, st.op, "Kraków", st.defKind)
 					mu.Lock()
 					for _, f := range list {
-						allFeatures = append(allFeatures, f)
-						activeCities[st.fid] = true
-						if tid, _ := f.Properties["trip_id"].(string); tid != "" {
-							seenGPSTrips[st.fid+":"+tid] = true
-						}
+						recordGPS(st.fid, f)
 					}
 					mu.Unlock()
 				}()
@@ -432,7 +470,8 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 
 	wg.Wait()
 
-	// 2. Schedule-interpolated GTFS vehicles (PKP trains nationwide + cities without open GPS)
+	// 2. Schedule-interpolated GTFS vehicles (PKP trains + FlixBus/PKS + ALL cities,
+	// including non-GPS vehicles in cities that also have partial live GPS!)
 	if allowSchedule {
 		nowW := warsawNow()
 		nowSec := int32(nowW.Hour()*3600 + nowW.Minute()*60 + nowW.Second())
@@ -446,21 +485,36 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			loadedFeeds = append(loadedFeeds, fid)
-			// Skip schedule interpolation for cities where live GPS already delivered vehicles
-			if mode != "schedule" && activeCities[fid] {
-				continue
-			}
 			for tIdx := range loaded.Trips {
 				tr := loaded.Trips[tIdx]
 				if len(tr.Stops) < 2 || nowSec < tr.FirstSec || nowSec > tr.LastSec {
 					continue
 				}
-				if seenGPSTrips[fid+":"+tr.ID] {
+				if mode != "schedule" && seenGPSTrips[fid+":"+tr.ID] {
 					continue
 				}
 				feat, ok := interpolateTripAt(loaded, int32(tIdx), nowSec, 0)
 				if !ok {
 					continue
+				}
+				// Spatial same-route deduplication against live GPS (prevents double markers
+				// when GPS trip_id format differs from GTFS, while keeping ALL non-GPS trips visible!)
+				if mode != "schedule" && len(feat.Geometry.Coordinates) >= 2 {
+					rt, _ := feat.Properties["route"].(string)
+					if nearList := gpsByFeedLine[fid+":"+strings.ToUpper(strings.TrimSpace(rt))]; len(nearList) > 0 {
+						fLon, fLat := feat.Geometry.Coordinates[0], feat.Geometry.Coordinates[1]
+						dup := false
+						for _, gp := range nearList {
+							if math.Abs(gp.lat-fLat) < 0.012 && math.Abs(gp.lon-fLon) < 0.018 &&
+								haversineKmGo(fLat, fLon, gp.lat, gp.lon) < 0.9 {
+								dup = true
+								break
+							}
+						}
+						if dup {
+							continue
+						}
+					}
 				}
 				allFeatures = append(allFeatures, feat)
 			}
@@ -718,12 +772,11 @@ func (s *Service) HandleTransitStops(w http.ResponseWriter, r *http.Request) {
 		return len(features) >= maxTransitStopsResponse
 	}
 
-	// 1. Railway stations first (polish_trains, wkd, koleje_slaskie)
+	// 1. Railway stations first (all Polish rail feeds)
 	if kind != "urban" {
-		for _, fid := range []string{"polish_trains", "wkd", "koleje_slaskie"} {
+		for _, fid := range []string{"polish_trains", "skm_trojmiasto", "wkd", "koleje_slaskie", "koleje_dolnoslaskie", "koleje_malopolskie"} {
 			if loaded := s.gtfs.getLoaded(fid); loaded != nil {
 				for idx, st := range loaded.Stops {
-					// Skip child platform duplicates when parent station exists, and skip inactive stations with 0 departures today
 					if st.ParentStation != "" {
 						if _, hasParent := loaded.StopByID[st.ParentStation]; hasParent {
 							continue
@@ -740,23 +793,23 @@ func (s *Service) HandleTransitStops(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. Quick JSON city stops (instant even before GTFS ZIP loads)
+	// 2. Quick JSON city stops (instant fallback before GTFS schedule loads)
 	if kind != "rail" && (span <= 0.7 || q != "") {
-		if bboxIntersects(bbox, bboxGdansk) {
+		if bboxIntersects(bbox, bboxGdansk) && s.gtfs.getLoaded("gdansk") == nil {
 			for _, st := range s.ensureQuickCityStops(ctx, "gdansk") {
 				if addStop(st.FeedID, st.StopID, st.Code, st.Name, st.City, st.Lon, st.Lat, false) {
 					goto doneStops
 				}
 			}
 		}
-		if bboxIntersects(bbox, bboxSzczecin) {
+		if bboxIntersects(bbox, bboxSzczecin) && s.gtfs.getLoaded("szczecin") == nil {
 			for _, st := range s.ensureQuickCityStops(ctx, "szczecin") {
 				if addStop(st.FeedID, st.StopID, st.Code, st.Name, st.City, st.Lon, st.Lat, false) {
 					goto doneStops
 				}
 			}
 		}
-		if bboxIntersects(bbox, bboxGdynia) {
+		if bboxIntersects(bbox, bboxGdynia) && s.gtfs.getLoaded("gdynia") == nil {
 			for _, st := range s.ensureQuickCityStops(ctx, "gdynia") {
 				if addStop(st.FeedID, st.StopID, st.Code, st.Name, st.City, st.Lon, st.Lat, false) {
 					goto doneStops
@@ -765,12 +818,12 @@ func (s *Service) HandleTransitStops(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. All other loaded urban GTFS feeds
+	// 3. All loaded urban & regional/PKS/coach GTFS feeds (only stops with real departures today!)
 	if kind != "rail" && (span <= 0.7 || q != "") {
 		s.gtfs.mu.RLock()
 		loadedCopy := make([]*gtfsLoadedFeed, 0, len(s.gtfs.feeds))
 		for _, lf := range s.gtfs.feeds {
-			if lf.Spec.Kind == "urban" && lf.Spec.ID != "gdansk" {
+			if lf.Spec.Kind == "urban" || lf.Spec.Kind == "coach" {
 				loadedCopy = append(loadedCopy, lf)
 			}
 		}
@@ -1120,17 +1173,6 @@ func (s *Service) HandleTransitCatalog(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.gtfs.mu.RUnlock()
-
-	// Add Szczecin (native JSON GPS + displays)
-	items = append(items, map[string]any{
-		"id":      "szczecin",
-		"name":    "ZDiTM Szczecin",
-		"city":    "Szczecin",
-		"kind":    "urban",
-		"has_gps": true,
-		"status":  "ready",
-		"center":  []float64{14.5528, 53.4285},
-	})
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"count":     len(items),

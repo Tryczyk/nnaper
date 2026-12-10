@@ -110,6 +110,8 @@ type Service struct {
 	krakowRTMobURL   string
 	krakowTUTramsURL string
 	krakowTUBusesURL string
+	torunRTURL       string
+	legnicaRTURL     string
 	imgwSynopURL     string
 	imgwWarningsURL  string
 	rainviewerURL    string
@@ -203,6 +205,8 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		krakowRTMobURL:   defaultKrakowRTMobURL,
 		krakowTUTramsURL: defaultKrakowTUTramsURL,
 		krakowTUBusesURL: defaultKrakowTUBusesURL,
+		torunRTURL:       defaultTorunRTURL,
+		legnicaRTURL:     defaultLegnicaRTURL,
 		imgwSynopURL:     "https://danepubliczne.imgw.pl/api/data/synop",
 		imgwWarningsURL:  "https://danepubliczne.imgw.pl/api/data/warningsmeteo",
 		rainviewerURL:    "https://api.rainviewer.com/public/weather-maps.json",

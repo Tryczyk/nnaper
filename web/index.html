@@ -414,8 +414,8 @@
 
           <button id="btn-live-transit" class="live-row-toggle" type="button" aria-pressed="false">
             <span class="live-row-main">
-              <span>Komunikacja miejska (Polska)</span>
-              <span class="live-row-sub">GPS (Gdańsk, Kraków, Poznań, Szczecin) + GTFS</span>
+              <span>Autobusy, Tramwaje &amp; PKS (Polska)</span>
+              <span class="live-row-sub">6 miast GPS + 40 sieci GTFS (Gdynia, FlixBus, PKS, miasta)</span>
             </span>
             <span class="live-row-right">
               <span id="live-count-transit" class="live-count-pill">0</span>
@@ -444,22 +444,46 @@
             <div class="live-filter-row-2col" style="margin-top: 4px;">
               <select id="live-transit-operator" class="live-select" title="Miasto / operator">
                 <option value="all">Cała Polska (auto)</option>
-                <option value="gdansk" data-fly="18.6466,54.3520,12">Gdańsk (ZTM GPS)</option>
+                <option value="flixbus_pl">FlixBus / Autokary PL (GTFS)</option>
+                <option value="gdansk" data-fly="18.6466,54.3520,12">Gdańsk (ZTM GPS + GTFS)</option>
+                <option value="gdynia" data-fly="18.5305,54.5189,12">Gdynia / Sopot (ZKM GTFS)</option>
+                <option value="wejherowo" data-fly="18.2356,54.6057,12">Wejherowo / Reda / Rumia (GTFS)</option>
+                <option value="tczew" data-fly="18.7779,54.0924,13">Tczew (MZK GTFS)</option>
+                <option value="slupsk" data-fly="17.0285,54.4641,12.5">Słupsk (MZK GTFS)</option>
+                <option value="elblag" data-fly="19.4045,54.1561,12.5">Elbląg (ZKM GTFS)</option>
                 <option value="warsaw" data-fly="21.0122,52.2297,11.5">Warszawa (WTP GTFS)</option>
-                <option value="krakow" data-fly="19.9450,50.0647,12">Kraków (ZTP GPS)</option>
-                <option value="poznan" data-fly="16.9252,52.4064,12">Poznań (ZTM GPS)</option>
-                <option value="szczecin" data-fly="14.5528,53.4285,12">Szczecin (ZDiTM GPS)</option>
+                <option value="krakow" data-fly="19.9450,50.0647,12">Kraków (ZTP GPS + GTFS)</option>
+                <option value="wroclaw" data-fly="17.0385,51.1079,12">Wrocław (MPK GTFS)</option>
+                <option value="lodz" data-fly="19.4560,51.7592,12">Łódź (MPK + Regionalne GTFS)</option>
+                <option value="poznan" data-fly="16.9252,52.4064,12">Poznań (ZTM GPS + GTFS)</option>
+                <option value="szczecin" data-fly="14.5528,53.4285,12">Szczecin (ZDiTM GPS + GTFS)</option>
                 <option value="gzm" data-fly="19.0238,50.2649,11">Śląsk / GZM (GTFS)</option>
                 <option value="bydgoszcz" data-fly="18.0084,53.1235,12">Bydgoszcz (GTFS)</option>
-                <option value="torun" data-fly="18.5984,53.0138,12">Toruń (GTFS)</option>
-                <option value="lublin" data-fly="22.5684,51.2465,12">Lublin (GTFS)</option>
-                <option value="rzeszow" data-fly="21.9991,50.0412,12">Rzeszów (GTFS)</option>
-                <option value="bialystok" data-fly="23.1643,53.1325,12">Białystok (GTFS)</option>
-                <option value="kielce" data-fly="20.6286,50.8661,12">Kielce (GTFS)</option>
-                <option value="radom" data-fly="21.1471,51.4027,12">Radom (GTFS)</option>
-                <option value="elblag" data-fly="19.4045,54.1561,12">Elbląg (GTFS)</option>
-                <option value="wejherowo" data-fly="18.2356,54.6057,12">Wejherowo (GTFS)</option>
-                <option value="gorzow" data-fly="15.2288,52.7325,12">Gorzów Wlkp. (GTFS)</option>
+                <option value="torun" data-fly="18.5984,53.0138,12">Toruń (MZK GPS + GTFS)</option>
+                <option value="olsztyn" data-fly="20.4801,53.7784,12">Olsztyn (ZDZiT GTFS)</option>
+                <option value="opole" data-fly="17.9213,50.6751,12">Opole (MZK GTFS)</option>
+                <option value="lublin" data-fly="22.5684,51.2465,12">Lublin (ZTM GTFS)</option>
+                <option value="rzeszow" data-fly="21.9991,50.0412,12">Rzeszów (ZTM GTFS)</option>
+                <option value="pks_rzeszow" data-fly="22.0000,50.0000,10">PKS Rzeszów S.A. (GTFS)</option>
+                <option value="pks_kalisz" data-fly="18.0910,51.7611,10.5">PKS Kalisz (GTFS)</option>
+                <option value="bialystok" data-fly="23.1643,53.1325,12">Białystok (BKM GTFS)</option>
+                <option value="kielce" data-fly="20.6286,50.8661,12">Kielce (ZTM GTFS)</option>
+                <option value="radom" data-fly="21.1471,51.4027,12">Radom (MZDiK GTFS)</option>
+                <option value="koszalin" data-fly="16.1822,54.1943,12.5">Koszalin (MZK GTFS)</option>
+                <option value="czestochowa" data-fly="19.1203,50.8118,12">Częstochowa (MPK GTFS)</option>
+                <option value="rybnik" data-fly="18.5463,50.0971,12">Rybnik (KM GTFS)</option>
+                <option value="plock" data-fly="19.7065,52.5463,12.5">Płock (KM GTFS)</option>
+                <option value="tarnow" data-fly="20.9858,50.0121,12.5">Tarnów (MPK GTFS)</option>
+                <option value="legnica" data-fly="16.1619,51.2070,12.5">Legnica (MPK GPS + GTFS)</option>
+                <option value="walbrzych" data-fly="16.2843,50.7714,12">Wałbrzych (GTFS)</option>
+                <option value="gorzow" data-fly="15.2288,52.7325,12.5">Gorzów Wlkp. (MZK GTFS)</option>
+                <option value="wloclawek" data-fly="19.0677,52.6483,12.5">Włocławek (MPK GTFS)</option>
+                <option value="pila" data-fly="16.7380,53.1514,12.5">Piła (MZK GTFS)</option>
+                <option value="konin" data-fly="18.2512,52.2230,12.5">Konin (MZK GTFS)</option>
+                <option value="suwalki" data-fly="22.9308,54.1115,12.5">Suwałki (PGK GTFS)</option>
+                <option value="siedlce" data-fly="22.2902,52.1676,12.5">Siedlce (MPK GTFS)</option>
+                <option value="krosno" data-fly="21.7706,49.6887,12.5">Krosno (MKS GTFS)</option>
+                <option value="przemysl" data-fly="22.7678,49.7839,12.5">Przemyśl (MZK GTFS)</option>
               </select>
               <input type="text" id="live-transit-line-filter" class="live-input"
                 placeholder="Filtr linii (np. IC, 210)" autocomplete="off" />

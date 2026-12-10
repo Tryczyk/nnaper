@@ -228,3 +228,84 @@ func TestGTFSEngineInterpolationStopsDeparturesAndTrip(t *testing.T) {
 		t.Fatalf("expected 3 trip stop coordinates, got %d", len(coords))
 	}
 }
+
+func TestHandleTransitMergesGPSAndNonGPSScheduleWithoutDuplicates(t *testing.T) {
+	now := warsawNow()
+	if now.Hour() == 0 && now.Minute() < 15 {
+		now = now.Add(30 * time.Minute)
+	}
+	dep1 := now.Add(-10 * time.Minute).Format("15:04:05")
+	arr2 := now.Add(10 * time.Minute).Format("15:04:05")
+
+	// Build a Szczecin urban GTFS feed with 2 active trips:
+	// - Line 75 (also reported by live GPS right on top of the midpoint -> should deduplicate)
+	// - Line 99 (NO live GPS -> must still appear as schedule-interpolated vehicle!)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name, content string) {
+		f, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write([]byte(content))
+	}
+	add("agency.txt", "agency_id,agency_name\nZDiTM,ZDiTM Szczecin\n")
+	add("calendar.txt", "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nALL,1,1,1,1,1,1,1,20200101,20301231\n")
+	add("stops.txt", "stop_id,stop_code,stop_name,stop_lat,stop_lon\nS1,1,Plac Rodła,53.4300,14.5500\nS2,2,Dworzec Główny,53.4100,14.5500\nS3,3,Gumieńce,53.4200,14.4900\n")
+	add("routes.txt", "route_id,agency_id,route_short_name,route_long_name,route_type\nR75,ZDiTM,75,Dworzec,3\nR99,ZDiTM,99,Gumieńce,3\n")
+	add("trips.txt", "route_id,service_id,trip_id,trip_headsign\nR75,ALL,T_75,Dworzec Główny\nR99,ALL,T_99,Gumieńce\n")
+	add("stop_times.txt", "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"+
+		"T_75,"+dep1+","+dep1+",S1,1\nT_75,"+arr2+","+arr2+",S2,2\n"+
+		"T_99,"+dep1+","+dep1+",S1,1\nT_99,"+arr2+","+arr2+",S3,2\n")
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := gtfsFeedSpec{
+		ID: "szczecin", Name: "ZDiTM Szczecin", City: "Szczecin",
+		Kind: "urban", HasGPS: true, BBox: BBox{14.40, 53.30, 14.80, 53.55},
+	}
+	loaded, err := parseGTFSZip(buf.Bytes(), spec, now)
+	if err != nil {
+		t.Fatalf("parseGTFSZip: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Live GPS reports ONLY line 75 right at midpoint (53.4200, 14.5500)
+		_, _ = w.Write([]byte(`{"data":[{"line_number":"75","vehicle_type":"bus","vehicle_number":"1010","vehicle_model":"Solaris","direction":"Dworzec Główny","latitude":53.4200,"longitude":14.5500,"bearing":180,"velocity":30,"punctuality":0}]}`))
+	}))
+	defer srv.Close()
+
+	svc := NewService(nil, Options{CacheDir: t.TempDir()})
+	svc.ztmGdanskGPSURL = ""
+	svc.szczecinVehURL = srv.URL
+	svc.poznanRTURL = ""
+	svc.torunRTURL = ""
+	svc.legnicaRTURL = ""
+	svc.krakowRTTramsURL = ""
+	svc.krakowRTBusesURL = ""
+	svc.krakowRTMobURL = ""
+	svc.gtfs.mu.Lock()
+	svc.gtfs.feeds["szczecin"] = loaded
+	svc.gtfs.mu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/live/transit?bbox=14.40,53.35,14.70,53.50&kind=urban&operator=szczecin", nil)
+	rec := httptest.NewRecorder()
+	svc.HandleTransit(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("json unmarshal: %v", err)
+	}
+	if int(resp["gps_count"].(float64)) != 1 {
+		t.Fatalf("expected 1 GPS vehicle (line 75), got %v", resp["gps_count"])
+	}
+	if int(resp["schedule_count"].(float64)) != 1 {
+		t.Fatalf("expected 1 non-GPS scheduled vehicle (line 99), got %v", resp["schedule_count"])
+	}
+	if int(resp["count"].(float64)) != 2 {
+		t.Fatalf("expected total 2 deduplicated vehicles (1 GPS + 1 GTFS), got %v", resp["count"])
+	}
+}
