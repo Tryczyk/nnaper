@@ -1671,6 +1671,10 @@ input:-webkit-autofill:active {
   color: #f8fafc;
 }
 
+.live-radar-player.hidden {
+  display: none !important;
+}
+
 .live-radar-btn {
   display: inline-flex;
   align-items: center;
