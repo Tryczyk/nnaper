@@ -12,15 +12,24 @@ Wysokowydajna, self-hosted platforma kartograficzna i telemetryczna zbudowana w 
 
 ## Główne możliwości
 
-### 1. Warstwy na żywo (100% darmowe, otwarte API — zero kluczy wymaganych na start)
-Wszystkie źródła zewnętrzne są buforowane i bezpiecznie proxy-owane przez backend Go (`/api/live/*`):
-* **Samoloty na żywo (ADS-B)** (`/api/live/aircraft`): pełny zasięg widoku mapy — wielokomórkowe kafelkowanie `adsb.lol` / `adsb.fi` dla widoku regionalnego oraz buforowany globalny snapshot `OpenSky Network` przy dużym oddaleniu (Europa / świat) z obracanymi ikonami kursu, wysokością, prędkością, prędkością pionową, squawk, rejestracją i typem maszyny.
-* **Statki na żywo (AIS)** (`/api/live/ships`, globalne kafelki wektorowe MVT `/api/live/ships/tiles/{z}/{x}/{y}.pbf`, szczegóły `/api/live/ships/vessel/{mmsi}` i historia trasy `/api/live/ships/vessel/{mmsi}/track`): globalna sieć `Open Waters AIS` z fallbackiem `Fintraffic Digitraffic Marine AIS` (CC BY 4.0) oraz przyciskiem **„Pokaż ślad rejsu (AIS)”** rysującym historyczną trajektorię wybranej jednostki na mapie.
-* **Kamery drogowe na żywo** (`/api/live/cameras` + proxy `/api/live/camera-image`): agregacja aktywnych kamer `EismoInfo (LT — dekodowanie LKS-94, 314 kamer)`, `Fintraffic Digitraffic WeatherCam` (aktywne presety z 812 stacji), `Vegagerðin (IS — 166 kamer)`, filtrowanych aktywnych kamer `TRISTAR Gdynia (ZDiZ)`, lokalnych kamer `OpenStreetMap` (`contact:webcam`) oraz opcjonalnie `Windy Webcams API v3` (`WINDY_WEBCAMS_API_KEY`). Proxy klatek JPEG wymusza ścisłą allowlistę domen (ochrona SSRF) oraz weryfikację MIME `image/*`.
-* **Pogoda i ostrzeżenia IMGW-PIB** (`/api/live/weather`): 62 polskie stacje synoptyczne (`danepubliczne.imgw.pl`) z temperaturą, wiatrem, opadem, ciśnieniem, wilgotnością oraz kolorowymi alertami ostrzeżeń meteorologicznych IMGW (stopień 1–3).
-* **Komunikacja miejska na żywo (ZTM Gdańsk)** (`/api/live/transit`): aktualne pozycje GPS autobusów i tramwajów (`Otwarty Gdańsk`, CC0) z linią, kierunkiem, prędkością i punktualnością.
-* **Utrudnienia i zdarzenia drogowe** (`/api/live/incidents`): agregacja otwartych źródeł `Autobahn.de`, `Fintraffic Digitraffic Traffic Messages` oraz komunikatów `Gdańsk ZTM (Otwarte Dane)`.
-* **Animowany radar opadów pogodowych** (`/api/live/radar`): 2-godzinna pętla opadów na żywo z `RainViewer` z pływającym odtwarzaczem osi czasu (`⏮`, `▶/⏸`, `⏭`, suwak klatek, czas lokalny).
+### 1. Centrum Live — Warstwy na żywo (100% darmowe, otwarte API — zero kluczy)
+Dedykowany, szeroki panel **Centrum Live** (`360 px`) z 5 sekcjami akordeonowymi, licznikami, filtrami i natychmiastową wyszukiwarką lotnisk, portów, dworców PKP i przystanków (`/api/live/*`):
+* **Lotnictwo PRO (ADS-B + Lotniska + Trasy i Ślady)** (`/api/live/aircraft`, `/api/live/aircraft/details`, `/api/live/airports`):
+  * Wielokomórkowe kafelkowanie `adsb.lol`/`adsb.fi` + buforowany globalny snapshot `OpenSky Network`.
+  * **Lotniska świata i Polski (`OurAirports`, Public Domain)** z filtrami kategorii (`Duże / Średnie / Małe / Heliporty`), kodami ICAO/IATA i elewacją.
+  * Kliknięcie dowolnego samolotu pokazuje **zdjęcie maszyny** (bezpieczne proxy), **trasę `Origin → Cel` (`adsbdb.com`)** oraz rysuje **przebyty ślad lotu (`OpenSky /tracks`)** i **łuk ortodromiczny do lotniska docelowego**.
+* **Żegluga Morska PRO (Global AIS + 5410 Portów WPI)** (`/api/live/ships`, `/api/live/ships/tiles/{z}/{x}/{y}.pbf`, `/api/live/ships/vessel/{mmsi}/track`, `/api/live/ports`):
+  * Globalne kafelki wektorowe `Open Waters AIS` (fallback `Digitraffic Marine AIS`) z filtrem typu jednostki (`Towarowe / Tankowce / Pasażerskie / Rybackie`).
+  * Warstwa **5410 portów morskich (`NGA World Port Index`)** z głębokościami toru wodnego i nabrzeży; kliknięcie statku rysuje **24h ślad rejsu AIS** oraz **kurs do dopasowanego portu docelowego**.
+* **Transport Publiczny & Kolej PKP (Cała Polska: GPS + GTFS + Tablice LED)** (`/api/live/transit`, `/api/live/transit/stops`, `/api/live/transit/departures`, `/api/live/transit/trip`, `/api/live/transit/catalog`):
+  * **Wielomiejski GPS na żywo**: **Gdańsk (ZTM)**, **Kraków (ZTP — 3 strumienie GTFS-RT Protobuf: tramwaje, MPK, Mobilis)**, **Poznań (ZTM — GTFS-RT Protobuf)**, **Szczecin (ZDiTM API v1)**.
+  * **Ogólnopolski silnik GTFS i interpolacja pojazdów bez GPS**: **Kolej PKP Intercity, Polregio, SKM, KM, WKD, Koleje Śląskie i regionalne (`polish_trains.zip`)** oraz miasta (**Warszawa, Śląsk GZM, Bydgoszcz, Toruń, Lublin, Rzeszów, Białystok, Kielce, Radom, Elbląg, Wejherowo, Gorzów Wlkp.**) z rozróżnieniem `GPS na żywo` vs `Wg rozkładu GTFS`, filtrami linii/miasta i rysowaniem trasy kursu na mapie.
+  * **Przystanki & Dworce PKP + Tablice odjazdów LED na żywo**: kliknięcie dowolnego przystanku lub dworca PKP otwiera tablicę odjazdów (real-time dla Gdańska, Szczecina i Krakowa + rozkłady GTFS z agregacją peronów `parent_station` dla całej Polski).
+* **Pogoda & Środowisko**:
+  * **Animowany radar opadów (`RainViewer`, 2h / 13 klatek)** z odtwarzaczem osi czasu.
+  * **Pogoda i ostrzeżenia IMGW-PIB** (`/api/live/weather` — 62 stacje synoptyczne + alerty st. 1–3).
+  * **Jakość powietrza GIOŚ** (`/api/live/air-quality` — ~288 stacji w całej Polsce: indeks AQI, PM10, PM2.5, NO₂, O₃, SO₂).
+* **Drogi & Kamery na żywo** (`/api/live/cameras`, `/api/live/camera-image`, `/api/live/incidents`): aktywne kamery `EismoInfo LT (LKS-94)`, `Fintraffic Digitraffic FI`, `Vegagerðin IS`, filtrowane `TRISTAR Gdynia`, `OSM` oraz utrudnienia drogowe (`Autobahn.de`, `Digitraffic`, `Gdańsk ZTM`).
 
 ### 2. Pełna baza Fotoradarów, OPP i RedLight (OSM + CANARD GITD)
 * **Ulepszony indeksator `.osm.pbf` (`internal/osm`)**:
