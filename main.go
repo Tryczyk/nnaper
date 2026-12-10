@@ -182,6 +182,10 @@ func main() {
 		api.With(liveLimiter.Middleware).Get("/live/weather", liveService.HandleWeather)
 		api.With(liveLimiter.Middleware).Get("/live/air-quality", liveService.HandleAirQuality)
 		api.With(liveLimiter.Middleware).Get("/live/transit", liveService.HandleTransit)
+		api.With(liveLimiter.Middleware).Get("/live/transit/stops", liveService.HandleTransitStops)
+		api.With(liveLimiter.Middleware).Get("/live/transit/departures", liveService.HandleTransitDepartures)
+		api.With(liveLimiter.Middleware).Get("/live/transit/trip", liveService.HandleTransitTrip)
+		api.With(liveLimiter.Middleware).Get("/live/transit/catalog", liveService.HandleTransitCatalog)
 
 		// Lokalny serwis geokodowania i wyszukiwania adresów (100% offline, kompatybilny z Photon)
 		api.With(geocodeLimiter.Middleware).Get("/geocode/api", osmService.HandleGeocodeSearch)

@@ -95,13 +95,31 @@ type Service struct {
 	tristarGdynia   string
 	eismoinfoURL    string
 	vegagerdinURL   string
-	autobahnBase    string
-	gdanskBskURL    string
-	ztmGdanskGPSURL string
-	imgwSynopURL    string
-	imgwWarningsURL string
-	rainviewerURL   string
-	windyBase       string
+	autobahnBase     string
+	gdanskBskURL     string
+	ztmGdanskGPSURL  string
+	gdanskStopsURL   string
+	gdanskDepBase    string
+	gdyniaStopsURL   string
+	szczecinVehURL   string
+	szczecinStopsURL string
+	szczecinDepBase  string
+	poznanRTURL      string
+	krakowRTTramsURL string
+	krakowRTBusesURL string
+	krakowRTMobURL   string
+	krakowTUTramsURL string
+	krakowTUBusesURL string
+	imgwSynopURL     string
+	imgwWarningsURL  string
+	rainviewerURL    string
+	windyBase        string
+
+	gtfs *gtfsEngine
+
+	quickStopsMu sync.RWMutex
+	quickStops   map[string][]simpleStopEntry
+	quickStopsAt map[string]time.Time
 
 	aircraftCache       *cache.LRU[[]byte]
 	aircraftDetailCache *cache.LRU[[]byte]
@@ -170,13 +188,28 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		tristarGdynia:   "https://api.zdiz.gdynia.pl/ri",
 		eismoinfoURL:    "https://eismoinfo.lt/eismoinfo-backend/camera-info-table",
 		vegagerdinURL:   "https://gagnaveita.vegagerdin.is/api/vefmyndavelar2014_1",
-		autobahnBase:    "https://verkehr.autobahn.de/o/autobahn",
-		gdanskBskURL:    "https://files.cloudgdansk.pl/d/otwarte-dane/ztm/bsk.json",
-		ztmGdanskGPSURL: "https://ckan2.multimediagdansk.pl/gpsPositions?v=2",
-		imgwSynopURL:    "https://danepubliczne.imgw.pl/api/data/synop",
-		imgwWarningsURL: "https://danepubliczne.imgw.pl/api/data/warningsmeteo",
-		rainviewerURL:   "https://api.rainviewer.com/public/weather-maps.json",
-		windyBase:       "https://api.windy.com/webcams/api/v3",
+		autobahnBase:     "https://verkehr.autobahn.de/o/autobahn",
+		gdanskBskURL:     "https://files.cloudgdansk.pl/d/otwarte-dane/ztm/bsk.json",
+		ztmGdanskGPSURL:  "https://ckan2.multimediagdansk.pl/gpsPositions?v=2",
+		gdanskStopsURL:   defaultGdanskStopsURL,
+		gdanskDepBase:    defaultGdanskDepBase,
+		gdyniaStopsURL:   defaultGdyniaStopsURL,
+		szczecinVehURL:   defaultSzczecinVehURL,
+		szczecinStopsURL: defaultSzczecinStopsURL,
+		szczecinDepBase:  defaultSzczecinDepBase,
+		poznanRTURL:      defaultPoznanRTURL,
+		krakowRTTramsURL: defaultKrakowRTTramsURL,
+		krakowRTBusesURL: defaultKrakowRTBusesURL,
+		krakowRTMobURL:   defaultKrakowRTMobURL,
+		krakowTUTramsURL: defaultKrakowTUTramsURL,
+		krakowTUBusesURL: defaultKrakowTUBusesURL,
+		imgwSynopURL:     "https://danepubliczne.imgw.pl/api/data/synop",
+		imgwWarningsURL:  "https://danepubliczne.imgw.pl/api/data/warningsmeteo",
+		rainviewerURL:    "https://api.rainviewer.com/public/weather-maps.json",
+		windyBase:        "https://api.windy.com/webcams/api/v3",
+		gtfs:             newGTFSEngine(cacheDir, nil),
+		quickStops:       make(map[string][]simpleStopEntry),
+		quickStopsAt:     make(map[string]time.Time),
 		aircraftCache: cache.NewLRU[[]byte](256, 16<<20, 12*time.Second, func(b []byte) int64 {
 			return int64(len(b))
 		}),
