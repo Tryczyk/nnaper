@@ -113,6 +113,10 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     className: 'nnaper-poi-click-popup'
   });
 
+  events.on(EVENTS.MAP_POPUP_OPENED, (owner) => {
+    if (owner !== 'live') popup.remove();
+  });
+
   // Floating status pill
   const statusPill = document.createElement('div');
   statusPill.id = 'live-status-pill';
@@ -1075,7 +1079,10 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
               if (it.layer === 'stops') dom = buildStopDeparturePopup(it.props, it.coords, popupHooks);
               else if (it.layer === 'airports') dom = buildAirportPopup(it.props, it.coords);
               else if (it.layer === 'ports') dom = buildPortPopup(it.props, it.coords);
-              if (dom) popup.setLngLat(it.coords).setDOMContent(dom).addTo(map);
+              if (dom) {
+                events.emit(EVENTS.MAP_POPUP_OPENED, 'live');
+                popup.setLngLat(it.coords).setDOMContent(dom).addTo(map);
+              }
             });
             searchResultsEl.appendChild(btn);
           });
@@ -1147,6 +1154,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   ];
 
   map.on('click', (e) => {
+    if (e._nnaperPopupHandled) return;
     const routePlanner = document.getElementById('route-planner-panel');
     if (routePlanner && routePlanner.classList.contains('active')) return;
     if (document.body.classList.contains('playback-mode')) return;
@@ -1158,7 +1166,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
       .map((k) => LIVE_LAYERS[k].layerId);
     if (activeLayers.length === 0) return;
 
-    const bbox = [[e.point.x - 10, e.point.y - 10], [e.point.x + 10, e.point.y + 10]];
+    const bbox = [[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]];
     const feats = map.queryRenderedFeatures(bbox, { layers: activeLayers });
     if (!feats || feats.length === 0) return;
 
@@ -1183,6 +1191,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     }
 
     if (dom) {
+      e._nnaperPopupHandled = true;
+      events.emit(EVENTS.MAP_POPUP_OPENED, 'live');
       popup.setLngLat(coords).setDOMContent(dom).addTo(map);
     }
   });

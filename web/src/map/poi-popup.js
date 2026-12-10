@@ -108,6 +108,14 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
     className: 'nnaper-poi-click-popup'
   });
 
+  let popupRequestSeq = 0;
+  events.on(EVENTS.MAP_POPUP_OPENED, (owner) => {
+    if (owner !== 'poi') {
+      popupRequestSeq++;
+      clickPopup.remove();
+    }
+  });
+
   function getActivePoiLayers() {
     return POI_LAYERS_ONLY.filter((id) => {
       try {
@@ -246,6 +254,7 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
   });
 
   map.on('click', async (e) => {
+    if (e._nnaperPopupHandled) return;
     const routePlanner = document.getElementById('route-planner-panel');
     if (routePlanner && routePlanner.classList.contains('active')) return;
     if (document.body.classList.contains('playback-mode')) return;
@@ -259,6 +268,9 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
       if (enfFeatures && enfFeatures.length > 0) {
         const ef = enfFeatures[0];
         const eCoords = ef.geometry?.type === 'Point' ? ef.geometry.coordinates : [e.lngLat.lng, e.lngLat.lat];
+        e._nnaperPopupHandled = true;
+        popupRequestSeq++;
+        events.emit(EVENTS.MAP_POPUP_OPENED, 'poi');
         hoverPopup.remove();
         clickPopup.setLngLat(eCoords).setDOMContent(buildEnforcementPopupDom(ef.properties || {}, eCoords)).addTo(map);
         return;
@@ -276,6 +288,9 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
     const props = f.properties || {};
     const coords = f.geometry?.type === 'Point' ? f.geometry.coordinates : [e.lngLat.lng, e.lngLat.lat];
 
+    e._nnaperPopupHandled = true;
+    const mySeq = ++popupRequestSeq;
+    events.emit(EVENTS.MAP_POPUP_OPENED, 'poi');
     hoverPopup.remove();
 
     try {
@@ -369,8 +384,10 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
       container.appendChild(table);
       container.appendChild(btnWrap);
 
+      if (mySeq !== popupRequestSeq) return;
       clickPopup.setLngLat(coords).setDOMContent(container).addTo(map);
     } catch {
+      if (mySeq !== popupRequestSeq) return;
       const catLabel = getPoiCategoryLabel(props, f.layer?.id);
       const fallback = document.createElement('div');
       fallback.className = 'poi-hover-card';

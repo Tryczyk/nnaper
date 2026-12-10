@@ -22,7 +22,8 @@ export const EVENTS = Object.freeze({
   MENU_COLLAPSE_LEFT: 'menu:collapse-left',
   MENU_EXPAND_LEFT: 'menu:expand-left',
   MENU_COLLAPSE_RIGHT: 'menu:collapse-right',
-  MENU_EXPAND_RIGHT: 'menu:expand-right'
+  MENU_EXPAND_RIGHT: 'menu:expand-right',
+  MAP_POPUP_OPENED: 'map:popup-opened'
 });
 
 class EventBus {

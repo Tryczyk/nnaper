@@ -63,6 +63,7 @@ function bootstrap() {
   });
 
   setup3DControls(map, { resetPitchOnMap3D: true });
+  initLiveManager(map, { isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()) });
   initPoiInspector(map, { isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()) });
   searchBar = initSearchBar(map, {
     expandMenu: drawers.expandMenu,
@@ -87,7 +88,6 @@ function bootstrap() {
   });
 
   initDiscoveryManager(map);
-  initLiveManager(map, { isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()) });
   measureManager = initMeasureManager(map);
 
   const initMapTree = () => {
