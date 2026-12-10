@@ -331,6 +331,12 @@ body.playback-mode .maplibregl-ctrl-bottom-left {
   white-space: nowrap;
 }
 
+.hidden,
+.live-status-pill.hidden,
+.live-status-pill:empty {
+  display: none !important;
+}
+
 .live-cam-frame-wrap {
   margin: 6px 0;
   background: #020617;
