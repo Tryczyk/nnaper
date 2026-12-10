@@ -248,6 +248,7 @@ func (s *Service) HandleShipDetail(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	var result map[string]any
+	var vesselLon, vesselLat float64
 	if s.openWatersBase != "" {
 		var feat openWatersFeature
 		detailURL := fmt.Sprintf("%s/v1/vessels/%d", s.openWatersBase, mmsi)
@@ -256,6 +257,7 @@ func (s *Service) HandleShipDetail(w http.ResponseWriter, r *http.Request) {
 			if pos.MMSI == 0 {
 				pos.MMSI = mmsi
 			}
+			vesselLon, vesselLat = pos.Lon, pos.Lat
 			result = shipToProperties(pos, aisVesselMeta{})
 		}
 	}
@@ -275,6 +277,28 @@ func (s *Service) HandleShipDetail(w http.ResponseWriter, r *http.Request) {
 	if result == nil {
 		httpx.WriteError(w, http.StatusNotFound, "Nie znaleziono szczegółów jednostki AIS.")
 		return
+	}
+
+	// Enrich with resolved maritime destination port & projected route arc from WPI
+	if destStr, ok := result["destination"].(string); ok && strings.TrimSpace(destStr) != "" {
+		if port := s.ResolvePortDestination(ctx, destStr); port != nil {
+			result["destination_port"] = map[string]any{
+				"wpi_id":       port.WPIID,
+				"name":         port.Name,
+				"country":      port.Country,
+				"port_size_pl": portSizePL(port.PortSize),
+				"lon":          port.Lon,
+				"lat":          port.Lat,
+			}
+			curLon, _ := strconv.ParseFloat(strings.TrimSpace(r.URL.Query().Get("lon")), 64)
+			curLat, _ := strconv.ParseFloat(strings.TrimSpace(r.URL.Query().Get("lat")), 64)
+			if !validLonLat(curLon, curLat) {
+				curLon, curLat = vesselLon, vesselLat
+			}
+			if validLonLat(curLon, curLat) {
+				result["destination_arc"] = greatCircleArc(curLon, curLat, port.Lon, port.Lat, 24)
+			}
+		}
 	}
 
 	encoded, err := json.Marshal(result)

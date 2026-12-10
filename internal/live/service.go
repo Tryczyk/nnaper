@@ -70,17 +70,25 @@ func (b BBox) Center() (lon, lat float64) {
 
 type Options struct {
 	WindyWebcamsAPIKey string
+	CacheDir           string
 }
 
 type Service struct {
 	pool       *pgxpool.Pool
 	httpClient *http.Client
 	opts       Options
+	cacheDir   string
 
 	// Upstream base URLs (overridable in unit tests)
 	adsbLolBase     string
 	adsbFiBase      string
 	openSkyBase     string
+	openSkyTrackURL string
+	adsbdbBase      string
+	hexdbBase       string
+	airportsCSVURL  string
+	portsJSONURL    string
+	giosBaseURL     string
 	openWatersBase  string
 	digitrafficAIS  string
 	digitrafficRoad string
@@ -95,20 +103,33 @@ type Service struct {
 	rainviewerURL   string
 	windyBase       string
 
-	aircraftCache   *cache.LRU[[]byte]
-	radarCache      *cache.LRU[[]byte]
-	incidentsCache  *cache.LRU[[]byte]
-	weatherCache    *cache.LRU[[]byte]
-	transitCache    *cache.LRU[[]byte]
-	shipTileCache   *cache.LRU[shipTileEntry]
-	shipBBoxCache   *cache.LRU[[]byte]
-	shipDetailCache *cache.LRU[[]byte]
-	shipTrackCache  *cache.LRU[[]byte]
+	aircraftCache       *cache.LRU[[]byte]
+	aircraftDetailCache *cache.LRU[[]byte]
+	radarCache          *cache.LRU[[]byte]
+	incidentsCache      *cache.LRU[[]byte]
+	weatherCache        *cache.LRU[[]byte]
+	airQualityCache     *cache.LRU[[]byte]
+	transitCache        *cache.LRU[[]byte]
+	shipTileCache       *cache.LRU[shipTileEntry]
+	shipBBoxCache       *cache.LRU[[]byte]
+	shipDetailCache     *cache.LRU[[]byte]
+	shipTrackCache      *cache.LRU[[]byte]
 
 	globalAcMu       sync.RWMutex
 	globalAcCachedAt time.Time
 	globalAcTTL      time.Duration
 	globalAcFeatures []GeoJSONFeature
+
+	airportsMu       sync.RWMutex
+	airportsLoadMu   sync.Mutex
+	airportsLoadedAt time.Time
+	airportsList     []airportEntry
+
+	portsMu       sync.RWMutex
+	portsLoadMu   sync.Mutex
+	portsLoadedAt time.Time
+	portsList     []portEntry
+	portsByKey    map[string]portEntry
 
 	shipsMu          sync.RWMutex
 	shipsCachedAt    time.Time
@@ -123,15 +144,26 @@ type Service struct {
 }
 
 func NewService(pool *pgxpool.Pool, opts Options) *Service {
+	cacheDir := strings.TrimSpace(opts.CacheDir)
+	if cacheDir == "" {
+		cacheDir = "data/live_cache"
+	}
 	return &Service{
 		pool: pool,
 		httpClient: &http.Client{
 			Timeout: 12 * time.Second,
 		},
 		opts:            opts,
+		cacheDir:        cacheDir,
 		adsbLolBase:     "https://api.adsb.lol/v2",
 		adsbFiBase:      "https://opendata.adsb.fi/api/v2",
 		openSkyBase:     "https://opensky-network.org/api/states/all",
+		openSkyTrackURL: defaultOpenSkyTrack,
+		adsbdbBase:      defaultAdsbdbBase,
+		hexdbBase:       defaultHexdbBase,
+		airportsCSVURL:  defaultAirportsCSVURL,
+		portsJSONURL:    defaultPortsJSONURL,
+		giosBaseURL:     defaultGiosBaseURL,
 		openWatersBase:  "https://ais.openwaters.io",
 		digitrafficAIS:  "https://meri.digitraffic.fi/api/ais/v1",
 		digitrafficRoad: "https://tie.digitraffic.fi/api",
@@ -148,6 +180,9 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		aircraftCache: cache.NewLRU[[]byte](256, 16<<20, 12*time.Second, func(b []byte) int64 {
 			return int64(len(b))
 		}),
+		aircraftDetailCache: cache.NewLRU[[]byte](512, 8<<20, 5*time.Minute, func(b []byte) int64 {
+			return int64(len(b))
+		}),
 		globalAcTTL: 45 * time.Second,
 		radarCache: cache.NewLRU[[]byte](4, 1<<20, 3*time.Minute, func(b []byte) int64 {
 			return int64(len(b))
@@ -156,6 +191,9 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 			return int64(len(b))
 		}),
 		weatherCache: cache.NewLRU[[]byte](4, 2<<20, 8*time.Minute, func(b []byte) int64 {
+			return int64(len(b))
+		}),
+		airQualityCache: cache.NewLRU[[]byte](4, 4<<20, giosCacheTTL, func(b []byte) int64 {
 			return int64(len(b))
 		}),
 		transitCache: cache.NewLRU[[]byte](4, 4<<20, 12*time.Second, func(b []byte) int64 {
