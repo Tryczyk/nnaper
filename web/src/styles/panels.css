@@ -664,12 +664,14 @@ input:-webkit-autofill:active {
   border-color: #7dd3fc;
 }
 
-.menu-toggle-btn.active .toggle-switch {
+.menu-toggle-btn.active .toggle-switch,
+.live-row-toggle.active .toggle-switch {
   background: #0ea5e9;
   border-color: #bae6fd;
 }
 
-.menu-toggle-btn.active .toggle-switch::after {
+.menu-toggle-btn.active .toggle-switch::after,
+.live-row-toggle.active .toggle-switch::after {
   transform: translateX(12px);
   background: #ffffff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
