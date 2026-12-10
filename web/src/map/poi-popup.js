@@ -145,7 +145,8 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
     headerRow.style.display = 'flex';
     headerRow.style.alignItems = 'center';
     headerRow.style.justifyContent = 'space-between';
-    headerRow.style.gap = '8px';
+    headerRow.style.gap = '10px';
+    headerRow.style.paddingRight = '16px';
 
     const catEl = document.createElement('div');
     catEl.className = 'poi-click-cat';
@@ -156,7 +157,9 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
       const limitNum = String(props.maxspeed).replace(/[^\d]/g, '');
       if (limitNum) {
         const badge = document.createElement('span');
-        badge.className = 'speed-limit-badge';
+        badge.className = limitNum.length >= 3
+          ? 'speed-limit-badge speed-limit-badge--3digit'
+          : 'speed-limit-badge';
         badge.textContent = limitNum;
         badge.title = `Ograniczenie prędkości: ${limitNum} km/h`;
         headerRow.appendChild(badge);

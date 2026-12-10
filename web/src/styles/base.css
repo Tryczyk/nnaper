@@ -195,6 +195,19 @@ body.playback-mode .maplibregl-ctrl-bottom-left {
   border-bottom-color: rgba(9, 13, 22, 0.96) !important;
 }
 
+.nnaper-poi-click-popup .maplibregl-popup-close-button {
+  color: #94a3b8;
+  font-size: 16px;
+  line-height: 1;
+  padding: 4px 7px;
+  border-radius: 6px;
+}
+
+.nnaper-poi-click-popup .maplibregl-popup-close-button:hover {
+  color: #f8fafc;
+  background: rgba(148, 163, 184, 0.16);
+}
+
 /* Ciemne, wąskie paski przewijania w całej aplikacji */
 ::-webkit-scrollbar {
   width: 6px;
@@ -256,23 +269,42 @@ body.playback-mode .maplibregl-ctrl-bottom-left {
   transform: translateX(-50%) translateY(0);
 }
 
-/* Polish B-33 speed limit sign badge in enforcement popups */
+/* Oficjalny polski krój pisma znaków drogowych (Dz.U. z 2003 r. Nr 220 poz. 2181; Font: Drogowskaz) */
+@font-face {
+  font-family: 'Drogowskaz';
+  src: url('../assets/fonts/Drogowskaz.otf') format('opentype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Znak B-33 (ograniczenie prędkości) — idealne koło i oficjalna czcionka drogowa Drogowskaz */
 .speed-limit-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 28px;
-  height: 28px;
-  padding: 0 4px;
+  width: 38px;
+  height: 38px;
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  box-sizing: border-box;
   border-radius: 50%;
   background: #ffffff;
-  color: #090d16;
-  border: 3px solid #dc2626;
-  font-size: 11px;
-  font-weight: 800;
+  color: #000000;
+  border: 4px solid #d41c1c;
+  font-family: 'Drogowskaz', sans-serif;
+  font-size: 18px;
+  font-weight: 400;
   line-height: 1;
+  letter-spacing: -0.02em;
   flex-shrink: 0;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  user-select: none;
+  box-shadow: 0 0 0 1px #ffffff, 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.speed-limit-badge--3digit {
+  font-size: 13.5px;
+  letter-spacing: -0.04em;
 }
 
 /* Live Telemetry status pill & popup cards */

@@ -231,32 +231,30 @@ export function buildMapStyle() {
         source: 'osm-infrastructure-source',
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'average_speed_point'],
-        type: 'symbol',
+        type: 'circle',
         minzoom: 5,
-        layout: {
-          'icon-image': 'icon-infra-average-speed',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.45, 10, 0.78, 15, 1.05],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-          'icon-pitch-alignment': 'viewport'
-        },
-        paint: { 'icon-opacity': 0.98 }
+        paint: {
+          'circle-color': '#d946ef',
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 3.0, 10, 4.5, 13, 6.0, 16, 7.5],
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#ffffff',
+          'circle-opacity': 0.95
+        }
       },
       {
         id: 'Infrastruktura drogowa/Przejścia dla pieszych',
         source: 'osm-infrastructure-source',
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'crossing'],
-        type: 'symbol',
+        type: 'circle',
         minzoom: 14,
-        layout: {
-          'icon-image': 'icon-infra-crossing',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 14, 0.55, 16, 0.8, 18, 1.05],
-          'icon-allow-overlap': false,
-          'icon-padding': 1,
-          'icon-pitch-alignment': 'viewport'
-        },
-        paint: { 'icon-opacity': 0.96 }
+        paint: {
+          'circle-color': '#38bdf8',
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 14, 3.5, 16, 4.5, 18, 6.0],
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#ffffff',
+          'circle-opacity': 0.95
+        }
       },
       {
         id: 'Infrastruktura drogowa/Progi zwalniające',
@@ -282,48 +280,45 @@ export function buildMapStyle() {
         source: 'osm-infrastructure-source',
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'traffic_signals'],
-        type: 'symbol',
-        minzoom: 12,
-        layout: {
-          'icon-image': 'icon-infra-traffic-signals',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.55, 15, 0.85, 17, 1.05],
-          'icon-allow-overlap': false,
-          'icon-padding': 1,
-          'icon-pitch-alignment': 'viewport'
-        },
-        paint: { 'icon-opacity': 0.98 }
+        type: 'circle',
+        minzoom: 11,
+        paint: {
+          'circle-color': '#22c55e',
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 3.5, 13, 5.0, 16, 6.5],
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#ffffff',
+          'circle-opacity': 0.95
+        }
       },
       {
         id: 'Infrastruktura drogowa/Fotoradary',
         source: 'osm-infrastructure-source',
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'speed_camera'],
-        type: 'symbol',
+        type: 'circle',
         minzoom: 5,
-        layout: {
-          'icon-image': 'icon-infra-speed-camera',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.48, 10, 0.8, 15, 1.05],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-          'icon-pitch-alignment': 'viewport'
-        },
-        paint: { 'icon-opacity': 1.0 }
+        paint: {
+          'circle-color': '#ef4444',
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 3.5, 10, 5.0, 14, 7.5, 17, 9.0],
+          'circle-stroke-width': 2.0,
+          'circle-stroke-color': '#ffffff',
+          'circle-opacity': 1.0
+        }
       },
       {
         id: 'Infrastruktura drogowa/Kamery RedLight',
         source: 'osm-infrastructure-source',
         'source-layer': 'osm-infrastructure',
         filter: ['==', 'category', 'red_light'],
-        type: 'symbol',
+        type: 'circle',
         minzoom: 5,
-        layout: {
-          'icon-image': 'icon-infra-red-light',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.48, 10, 0.82, 15, 1.05],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-          'icon-pitch-alignment': 'viewport'
-        },
-        paint: { 'icon-opacity': 1.0 }
+        paint: {
+          'circle-color': '#f59e0b',
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 3.5, 10, 5.0, 14, 7.5, 17, 9.0],
+          'circle-stroke-width': 2.0,
+          'circle-stroke-color': '#ffffff',
+          'circle-opacity': 1.0
+        }
       },
       {
         id: 'Granice i Etykiety/Granice administracyjne',
@@ -362,73 +357,11 @@ export function buildMapStyle() {
   };
 }
 
-const SVG_TRAFFIC_SIGNALS = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <defs><linearGradient id="tlBody" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#2c2c2e"/><stop offset="100%" stop-color="#141416"/></linearGradient></defs>
-  <rect x="15" y="3" width="34" height="58" rx="17" ry="17" fill="url(#tlBody)" stroke="#ffffff" stroke-width="3"/>
-  <rect x="18" y="6" width="28" height="52" rx="14" ry="14" fill="none" stroke="#3a3a3c" stroke-width="1.2"/>
-  <circle cx="32" cy="16.5" r="6.8" fill="#ff3b30"/><circle cx="30" cy="14.5" r="2.2" fill="#ff9f99" opacity="0.75"/>
-  <circle cx="32" cy="32" r="6.8" fill="#ffcc00"/><circle cx="30" cy="30" r="2.2" fill="#fff099" opacity="0.75"/>
-  <circle cx="32" cy="47.5" r="6.8" fill="#30d158"/><circle cx="30" cy="45.5" r="2.2" fill="#a4f5b8" opacity="0.75"/>
-</svg>`;
-
 const SVG_SPEED_BUMP = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="64" height="64">
   <path d="M 14 64 L 30 64 C 38 64, 41 46, 50 46 C 59 46, 62 64, 70 64 L 86 64 A 6 6 0 0 1 86 76 L 14 76 A 6 6 0 0 1 14 64 Z" fill="#F97316" stroke="#ffffff" stroke-width="10" stroke-linejoin="round" paint-order="stroke fill" />
 </svg>`;
 
-const SVG_CROSSING = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <rect x="3" y="3" width="58" height="58" rx="14" ry="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
-  <circle cx="34" cy="14" r="5" fill="#18181b"/>
-  <path d="M31 20 C29 20 27.5 21.5 27.5 23.5 L27 29.5 L22.5 32 C21.7 32.5 21.4 33.5 21.8 34.3 C22.2 35.1 23.2 35.4 24 35 L28 32.8 L29 37 L24 45.5 C23.4 46.4 23.7 47.6 24.6 48.2 C25.5 48.8 26.7 48.5 27.3 47.6 L33 38.5 L34 32.5 L37 35.5 L40.5 43.5 C40.9 44.4 41.9 44.8 42.8 44.4 C43.7 44 44.1 43 43.7 42.1 L39.5 33 C39 32 38.2 31.2 37.2 30.7 L35 29.5 L35.2 23.5 C35.2 21.5 33.2 20 31 20 Z" fill="#18181b"/>
-  <path d="M7 54 L12 42 L16 42 L11 54 Z" fill="#18181b"/>
-  <path d="M19 54 L22 42 L26 42 L23 54 Z" fill="#18181b"/>
-  <path d="M30 54 L31 42 L35 42 L34 54 Z" fill="#18181b"/>
-  <path d="M41 54 L40 42 L44 42 L45 54 Z" fill="#18181b"/>
-  <path d="M52 54 L49 42 L53 42 L56 54 Z" fill="#18181b"/>
-</svg>`;
-
-const SVG_SPEED_CAMERA = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <rect x="3" y="3" width="58" height="58" rx="14" ry="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
-  <rect x="7" y="10" width="34" height="44" rx="8" ry="8" fill="#18181b"/>
-  <circle cx="21" cy="38" r="11" fill="#18181b" stroke="#ffffff" stroke-width="3.5"/>
-  <circle cx="15" cy="44" r="1.5" fill="#ffffff"/>
-  <circle cx="31" cy="22" r="5.5" fill="#18181b" stroke="#ffffff" stroke-width="2.8"/>
-  <rect x="44" y="15" width="2.8" height="34" rx="1" fill="#18181b"/>
-  <rect x="48" y="17" width="2.8" height="30" rx="1" fill="#18181b"/>
-  <rect x="52" y="22" width="2.8" height="20" rx="1" fill="#18181b"/>
-  <rect x="54" y="27" width="6" height="10" rx="1" fill="#18181b"/>
-</svg>`;
-
-const SVG_AVERAGE_SPEED = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <rect x="3" y="3" width="58" height="58" rx="14" ry="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
-  <g transform="translate(3, -2) scale(0.85)">
-    <rect x="7" y="10" width="34" height="44" rx="8" ry="8" fill="#18181b"/>
-    <circle cx="21" cy="38" r="11" fill="#18181b" stroke="#ffffff" stroke-width="3.5"/>
-    <circle cx="15" cy="44" r="1.5" fill="#ffffff"/>
-    <circle cx="31" cy="22" r="5.5" fill="#18181b" stroke="#ffffff" stroke-width="2.8"/>
-    <rect x="44" y="15" width="2.8" height="34" rx="1" fill="#18181b"/>
-    <rect x="48" y="17" width="2.8" height="30" rx="1" fill="#18181b"/>
-    <rect x="52" y="22" width="2.8" height="20" rx="1" fill="#18181b"/>
-    <rect x="54" y="27" width="6" height="10" rx="1" fill="#18181b"/>
-  </g>
-  <path d="M12 55 L52 55 M48 51 L52 55 L48 59 M16 51 L12 55 L16 59" fill="none" stroke="#dc2626" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>`;
-
-const SVG_RED_LIGHT = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <rect x="3" y="3" width="58" height="58" rx="14" ry="14" fill="#ffffff" stroke="#ef4444" stroke-width="3"/>
-  <rect x="20" y="9" width="24" height="46" rx="12" fill="#18181b"/>
-  <circle cx="32" cy="20" r="6.5" fill="#ef4444"/>
-  <circle cx="32" cy="20" r="9.5" fill="none" stroke="#ef4444" stroke-width="1.8" opacity="0.6"/>
-  <circle cx="32" cy="33" r="4.2" fill="#475569"/>
-  <circle cx="32" cy="45" r="4.2" fill="#475569"/>
-  <circle cx="49" cy="15" r="5" fill="#dc2626" stroke="#ffffff" stroke-width="1.5"/>
-</svg>`;
-
 const ICON_DEFS = {
-  'icon-infra-traffic-signals': { svg: SVG_TRAFFIC_SIGNALS, w: 28, h: 28 },
-  'icon-infra-crossing': { svg: SVG_CROSSING, w: 28, h: 28 },
-  'icon-infra-speed-camera': { svg: SVG_SPEED_CAMERA, w: 28, h: 28 },
-  'icon-infra-average-speed': { svg: SVG_AVERAGE_SPEED, w: 28, h: 28 },
-  'icon-infra-red-light': { svg: SVG_RED_LIGHT, w: 28, h: 28 },
   'icon-infra-speed-bump': { svg: SVG_SPEED_BUMP, w: 28, h: 28 }
 };
 
