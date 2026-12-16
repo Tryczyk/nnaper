@@ -345,11 +345,45 @@ func (s *Service) ensureAirports(ctx context.Context) ([]airportEntry, error) {
 		return nil, err
 	}
 
+	byICAO := make(map[string]airportEntry, len(parsed))
+	for _, a := range parsed {
+		if a.ICAO != "" {
+			byICAO[strings.ToUpper(a.ICAO)] = a
+		}
+	}
 	s.airportsMu.Lock()
 	s.airportsList = parsed
+	s.airportsByICAO = byICAO
 	s.airportsLoadedAt = time.Now()
 	s.airportsMu.Unlock()
 	return parsed, nil
+}
+
+func (s *Service) lookupAirportByICAO(ctx context.Context, icao string) (airportEntry, bool) {
+	key := strings.ToUpper(strings.TrimSpace(icao))
+	if key == "" {
+		return airportEntry{}, false
+	}
+	s.airportsMu.RLock()
+	if len(s.airportsByICAO) > 0 {
+		a, ok := s.airportsByICAO[key]
+		s.airportsMu.RUnlock()
+		return a, ok
+	}
+	s.airportsMu.RUnlock()
+
+	if s.airportsCSVURL == "" {
+		return airportEntry{}, false
+	}
+	tCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := s.ensureAirports(tCtx); err != nil {
+		return airportEntry{}, false
+	}
+	s.airportsMu.RLock()
+	a, ok := s.airportsByICAO[key]
+	s.airportsMu.RUnlock()
+	return a, ok
 }
 
 // HandleAirports serves global/Polish airports from OurAirports (public domain)
@@ -798,7 +832,10 @@ type openSkyTrackResp struct {
 // HandleAircraftDetails aggregates flight route (adsbdb), aircraft metadata & photo (adsbdb/hexdb),
 // and real flown ADS-B trajectory (OpenSky /tracks/all) for a selected aircraft.
 func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) {
-	icao24 := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("icao24")))
+	icao24 := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("icao24")), "~"))
+	if icao24 == "" {
+		icao24 = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("hex")), "~"))
+	}
 	callsign := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("callsign")))
 	curLon, _ := strconv.ParseFloat(strings.TrimSpace(r.URL.Query().Get("lon")), 64)
 	curLat, _ := strconv.ParseFloat(strings.TrimSpace(r.URL.Query().Get("lat")), 64)
@@ -831,56 +868,114 @@ func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) 
 		flownTrack  [][]float64
 	)
 
-	// 1. Flight Route (Origin -> Destination) via adsbdb.com
-	if callsign != "" && s.adsbdbBase != "" {
+	// 1. Flight Route (Origin -> Destination) via adsbdb.com (fallback hexdb.io + OurAirports)
+	if callsign != "" && (s.adsbdbBase != "" || s.hexdbBase != "") {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var resp adsbdbRouteResp
-			u := fmt.Sprintf("%s/callsign/%s", s.adsbdbBase, url.PathEscape(callsign))
-			if err := s.fetchJSON(ctx, u, nil, &resp); err == nil && resp.Response.FlightRoute != nil {
-				fr := resp.Response.FlightRoute
-				info := map[string]any{
-					"callsign":      fr.Callsign,
-					"callsign_iata": fr.CallsignIATA,
-				}
-				if fr.Airline != nil {
-					info["airline"] = fr.Airline.Name
-					info["airline_iata"] = fr.Airline.IATA
-				}
-				if fr.Origin != nil && validLonLat(fr.Origin.Lon, fr.Origin.Lat) {
-					info["origin"] = map[string]any{
-						"icao":         fr.Origin.ICAO,
-						"iata":         fr.Origin.IATA,
-						"name":         fr.Origin.Name,
-						"municipality": fr.Origin.Municipality,
-						"country":      fr.Origin.Country,
-						"lon":          fr.Origin.Lon,
-						"lat":          fr.Origin.Lat,
+			if s.adsbdbBase != "" {
+				var resp adsbdbRouteResp
+				u := fmt.Sprintf("%s/callsign/%s", s.adsbdbBase, url.PathEscape(callsign))
+				if err := s.fetchJSON(ctx, u, nil, &resp); err == nil && resp.Response.FlightRoute != nil {
+					fr := resp.Response.FlightRoute
+					info := map[string]any{
+						"callsign":      fr.Callsign,
+						"callsign_iata": fr.CallsignIATA,
+					}
+					if fr.Airline != nil {
+						info["airline"] = fr.Airline.Name
+						info["airline_iata"] = fr.Airline.IATA
+					}
+					if fr.Origin != nil && validLonLat(fr.Origin.Lon, fr.Origin.Lat) {
+						info["origin"] = map[string]any{
+							"icao":         fr.Origin.ICAO,
+							"iata":         fr.Origin.IATA,
+							"name":         fr.Origin.Name,
+							"municipality": fr.Origin.Municipality,
+							"country":      fr.Origin.Country,
+							"lon":          fr.Origin.Lon,
+							"lat":          fr.Origin.Lat,
+						}
+						mu.Lock()
+						originCoord = [2]float64{fr.Origin.Lon, fr.Origin.Lat}
+						hasOrigin = true
+						mu.Unlock()
+					}
+					if fr.Destination != nil && validLonLat(fr.Destination.Lon, fr.Destination.Lat) {
+						info["destination"] = map[string]any{
+							"icao":         fr.Destination.ICAO,
+							"iata":         fr.Destination.IATA,
+							"name":         fr.Destination.Name,
+							"municipality": fr.Destination.Municipality,
+							"country":      fr.Destination.Country,
+							"lon":          fr.Destination.Lon,
+							"lat":          fr.Destination.Lat,
+						}
+						mu.Lock()
+						destCoord = [2]float64{fr.Destination.Lon, fr.Destination.Lat}
+						hasDest = true
+						mu.Unlock()
 					}
 					mu.Lock()
-					originCoord = [2]float64{fr.Origin.Lon, fr.Origin.Lat}
-					hasOrigin = true
+					routeInfo = info
 					mu.Unlock()
+					return
 				}
-				if fr.Destination != nil && validLonLat(fr.Destination.Lon, fr.Destination.Lat) {
-					info["destination"] = map[string]any{
-						"icao":         fr.Destination.ICAO,
-						"iata":         fr.Destination.IATA,
-						"name":         fr.Destination.Name,
-						"municipality": fr.Destination.Municipality,
-						"country":      fr.Destination.Country,
-						"lon":          fr.Destination.Lon,
-						"lat":          fr.Destination.Lat,
+			}
+
+			if s.hexdbBase != "" {
+				var hr struct {
+					Flight string `json:"flight"`
+					Route  string `json:"route"`
+				}
+				u := fmt.Sprintf("%s/route/icao/%s", s.hexdbBase, url.PathEscape(callsign))
+				if err := s.fetchJSON(ctx, u, nil, &hr); err == nil && strings.Contains(hr.Route, "-") {
+					parts := strings.Split(strings.TrimSpace(hr.Route), "-")
+					if len(parts) >= 2 {
+						origICAO := strings.TrimSpace(parts[0])
+						destICAO := strings.TrimSpace(parts[len(parts)-1])
+						origApt, okO := s.lookupAirportByICAO(ctx, origICAO)
+						destApt, okD := s.lookupAirportByICAO(ctx, destICAO)
+						if okO || okD {
+							info := map[string]any{
+								"callsign": callsign,
+							}
+							if okO && validLonLat(origApt.Lon, origApt.Lat) {
+								info["origin"] = map[string]any{
+									"icao":         origApt.ICAO,
+									"iata":         origApt.IATA,
+									"name":         origApt.Name,
+									"municipality": origApt.Municipality,
+									"country":      origApt.Country,
+									"lon":          origApt.Lon,
+									"lat":          origApt.Lat,
+								}
+								mu.Lock()
+								originCoord = [2]float64{origApt.Lon, origApt.Lat}
+								hasOrigin = true
+								mu.Unlock()
+							}
+							if okD && validLonLat(destApt.Lon, destApt.Lat) {
+								info["destination"] = map[string]any{
+									"icao":         destApt.ICAO,
+									"iata":         destApt.IATA,
+									"name":         destApt.Name,
+									"municipality": destApt.Municipality,
+									"country":      destApt.Country,
+									"lon":          destApt.Lon,
+									"lat":          destApt.Lat,
+								}
+								mu.Lock()
+								destCoord = [2]float64{destApt.Lon, destApt.Lat}
+								hasDest = true
+								mu.Unlock()
+							}
+							mu.Lock()
+							routeInfo = info
+							mu.Unlock()
+						}
 					}
-					mu.Lock()
-					destCoord = [2]float64{fr.Destination.Lon, fr.Destination.Lat}
-					hasDest = true
-					mu.Unlock()
 				}
-				mu.Lock()
-				routeInfo = info
-				mu.Unlock()
 			}
 		}()
 	}
@@ -937,7 +1032,7 @@ func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) 
 			defer wg.Done()
 			var tr openSkyTrackResp
 			u := fmt.Sprintf("%s?icao24=%s&time=0", s.openSkyTrackURL, url.QueryEscape(icao24))
-			if err := s.fetchJSON(ctx, u, nil, &tr); err == nil && len(tr.Path) >= 2 {
+			if err := s.fetchJSON(ctx, u, nil, &tr); err == nil && len(tr.Path) >= 1 {
 				pts := make([][]float64, 0, len(tr.Path))
 				for _, wp := range tr.Path {
 					if len(wp) < 3 {
@@ -950,7 +1045,7 @@ func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) 
 					}
 					pts = append(pts, []float64{math.Round(lon*1e5) / 1e5, math.Round(lat*1e5) / 1e5})
 				}
-				if len(pts) >= 2 {
+				if len(pts) >= 1 {
 					mu.Lock()
 					flownTrack = pts
 					mu.Unlock()
@@ -961,12 +1056,22 @@ func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) 
 
 	wg.Wait()
 
+	// Fallback to server-recorded live ADS-B trail when OpenSky track is unavailable
+	if len(flownTrack) < 2 && icao24 != "" {
+		if rec := s.getRecordedAircraftTrail(icao24); len(rec) > len(flownTrack) {
+			flownTrack = rec
+		}
+	}
+
 	// Append current live coordinate to flown track if available
 	if len(flownTrack) > 0 && validLonLat(curLon, curLat) {
 		last := flownTrack[len(flownTrack)-1]
 		if math.Abs(last[0]-curLon) > 0.002 || math.Abs(last[1]-curLat) > 0.002 {
 			flownTrack = append(flownTrack, []float64{curLon, curLat})
 		}
+	}
+	if len(flownTrack) < 2 {
+		flownTrack = nil
 	}
 
 	// Build geodesic arcs for planned route
@@ -1003,7 +1108,9 @@ func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd serializacji szczegółów lotu.")
 		return
 	}
-	s.aircraftDetailCache.Set(cacheKey, encoded)
+	if routeInfo != nil || len(flownTrack) >= 2 || acInfo != nil {
+		s.aircraftDetailCache.Set(cacheKey, encoded)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=120")
 	_, _ = w.Write(encoded)

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  advanceScheduledFeatures,
   computeAircraftRadiusNmFromBounds,
   computeTripFuelEstimate,
   formatAgePL,
@@ -56,5 +57,35 @@ describe('features/live/live-helpers', () => {
     expect(formatAgePL(35)).toBe('35 s temu');
     expect(formatAgePL(180)).toBe('3 min temu');
     expect(formatAgePL(3900)).toBe('1 godz. 5 min temu');
+  });
+
+  it('smoothly advances virtual scheduled vehicles along seg_path and respects dwell time', () => {
+    const base = [{
+      type: 'Feature',
+      id: 'gtfs:gdynia:T1',
+      geometry: { type: 'Point', coordinates: [18.5, 54.5] },
+      properties: {
+        route: '21',
+        heading: 90,
+        seg_path: [[18.5, 54.5], [18.52, 54.5], [18.52, 54.52]],
+        seg_rem_sec: 10,
+        dwell_rem_sec: 2
+      }
+    }];
+
+    // While dwelling (elapsed <= 2s), stays at start and strips seg_path
+    const atDwell = advanceScheduledFeatures(base, 2);
+    expect(atDwell[0].geometry.coordinates).toEqual([18.5, 54.5]);
+    expect(atDwell[0].properties.seg_path).toBeUndefined();
+
+    // After 7s (5s moving = 50% of 10s), moves onto the L-shape corner (near lon 18.52)
+    const atMid = advanceScheduledFeatures(base, 7);
+    expect(atMid[0].geometry.coordinates[0]).toBeGreaterThan(18.515);
+    expect(atMid[0].properties.seg_path).toBeUndefined();
+
+    // After 15s (clamped at 100%), arrives at final stop [18.52, 54.52] heading north (~0 deg)
+    const atEnd = advanceScheduledFeatures(base, 15);
+    expect(atEnd[0].geometry.coordinates).toEqual([18.52, 54.52]);
+    expect(atEnd[0].properties.heading).toBe(0);
   });
 });

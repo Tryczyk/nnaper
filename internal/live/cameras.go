@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ type cameraEntry struct {
 	Lat         float64
 	Source      string
 	ImageURL    string // direct snapshot URL (for proxy)
+	EmbedURL    string // optional embeddable live video player URL
 	ExternalURL string // optional web link (for OSM webcams)
 	TristarID   int    // > 0 for dynamic TRISTAR Gdynia lookup
 	UpdatedAt   string
@@ -143,6 +145,9 @@ func (s *Service) HandleCameras(w http.ResponseWriter, r *http.Request) {
 	for _, item := range matched {
 		c := item.cam
 		hasSnapshot := c.ImageURL != "" || c.TristarID > 0
+		if !hasSnapshot && c.EmbedURL == "" {
+			continue
+		}
 		proxyURL := ""
 		if hasSnapshot {
 			proxyURL = "/api/live/camera-image?id=" + url.QueryEscape(c.ID)
@@ -155,14 +160,17 @@ func (s *Service) HandleCameras(w http.ResponseWriter, r *http.Request) {
 				Coordinates: []float64{c.Lon, c.Lat},
 			},
 			Properties: map[string]any{
-				"id":           c.ID,
-				"name":         c.Name,
-				"road":         c.Road,
-				"source":       c.Source,
-				"has_snapshot": hasSnapshot,
-				"snapshot_url": proxyURL,
-				"external_url": c.ExternalURL,
-				"updated_at":   c.UpdatedAt,
+				"id":              c.ID,
+				"name":            c.Name,
+				"road":            c.Road,
+				"source":          c.Source,
+				"has_snapshot":    hasSnapshot,
+				"snapshot_url":    proxyURL,
+				"image_proxy_url": proxyURL,
+				"embed_url":       c.EmbedURL,
+				"external_url":    c.ExternalURL,
+				"page_url":        c.ExternalURL,
+				"updated_at":      c.UpdatedAt,
 			},
 		})
 	}
@@ -593,13 +601,130 @@ func (s *Service) fetchVegagerdinCameras(ctx context.Context) []cameraEntry {
 	return out
 }
 
+var (
+	reWebcameraSlug      = regexp.MustCompile(`^[a-z0-9-]+$`)
+	reNadmorskiKameryID  = regexp.MustCompile(`^/kamery/(\d+)(?:[/-](.+?))?(?:\.html)?$`)
+	reNadmorskiIndivSlug = regexp.MustCompile(`^/individual/([a-z0-9-]+)$`)
+	reDigitsOnly         = regexp.MustCompile(`^\d+$`)
+	reIPCamAlias         = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+)
+
+func humanizeCameraSlug(slug string) string {
+	s := strings.TrimSpace(strings.TrimSuffix(slug, ".html"))
+	s = strings.NewReplacer("-", " ", "_", " ", "/", " ").Replace(s)
+	parts := strings.Fields(s)
+	if len(parts) == 0 {
+		return ""
+	}
+	// Deduplicate repeated trailing city word (e.g. "jurata molo jurata" -> "Jurata Molo")
+	if len(parts) >= 3 && strings.EqualFold(parts[0], parts[len(parts)-1]) {
+		parts = parts[:len(parts)-1]
+	}
+	for i, p := range parts {
+		runes := []rune(strings.ToLower(p))
+		if len(runes) > 0 {
+			runes[0] = []rune(strings.ToUpper(string(runes[0])))[0]
+		}
+		parts[i] = string(runes)
+	}
+	return strings.Join(parts, " ")
+}
+
+func parseNadmorskiWebsiteSlug(websiteURL string) string {
+	u, err := url.Parse(strings.TrimSpace(websiteURL))
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "nadmorski24.pl" && host != "www.nadmorski24.pl" {
+		return ""
+	}
+	if m := reNadmorskiKameryID.FindStringSubmatch(strings.TrimSpace(u.Path)); len(m) >= 3 && m[2] != "" {
+		return humanizeCameraSlug(m[2])
+	}
+	return ""
+}
+
+// resolveOSMWebcamPreview resolves known live snapshot or embeddable player URLs
+// from OpenStreetMap webcam tags. Returns empty imageURL & embedURL for dead or
+// unviewable pages so they are excluded from the map.
+func resolveOSMWebcamPreview(webcamURL, websiteURL string) (imageURL, embedURL, derivedName, sourceLabel, canonicalExtURL string) {
+	candidates := []string{strings.TrimSpace(webcamURL), strings.TrimSpace(websiteURL)}
+	for _, raw := range candidates {
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			continue
+		}
+		host := strings.ToLower(u.Hostname())
+		// 1. *.webcamera.pl -> direct live JPEG snapshot via static.webcamera.pl
+		if strings.HasSuffix(host, ".webcamera.pl") {
+			slug := strings.TrimSuffix(host, ".webcamera.pl")
+			if slug != "" && slug != "www" && slug != "webstream1" && reWebcameraSlug.MatchString(slug) {
+				return "https://static.webcamera.pl/camsbig/" + slug + ".jpg",
+					"",
+					humanizeCameraSlug(slug),
+					"WebCamera.pl",
+					"https://" + slug + ".webcamera.pl/"
+			}
+		}
+		// 2. player.nadmorski24.pl/_camera?id=<N>
+		if host == "player.nadmorski24.pl" {
+			if strings.HasPrefix(u.Path, "/_camera") {
+				id := strings.TrimSpace(u.Query().Get("id"))
+				if reDigitsOnly.MatchString(id) {
+					embed := "https://player.nadmorski24.pl/_camera?id=" + id
+					ext := embed
+					name := parseNadmorskiWebsiteSlug(websiteURL)
+					if wu, errW := url.Parse(strings.TrimSpace(websiteURL)); errW == nil &&
+						(strings.EqualFold(wu.Hostname(), "nadmorski24.pl") || strings.EqualFold(wu.Hostname(), "www.nadmorski24.pl")) {
+						ext = strings.TrimSpace(websiteURL)
+					}
+					return "", embed, name, "Nadmorski24 (Live)", ext
+				}
+			}
+			if m := reNadmorskiIndivSlug.FindStringSubmatch(strings.ToLower(strings.TrimRight(u.Path, "/"))); len(m) == 2 {
+				embed := "https://player.nadmorski24.pl/individual/" + m[1]
+				return "", embed, humanizeCameraSlug(m[1]), "Nadmorski24 (Live)", embed
+			}
+		}
+		// 3. (www.)nadmorski24.pl/kamery/<N>/<slug>.html or /kamery/<N>-<slug>
+		if host == "nadmorski24.pl" || host == "www.nadmorski24.pl" {
+			if m := reNadmorskiKameryID.FindStringSubmatch(strings.TrimSpace(u.Path)); len(m) >= 2 && reDigitsOnly.MatchString(m[1]) {
+				embed := "https://player.nadmorski24.pl/_camera?id=" + m[1]
+				name := ""
+				if len(m) >= 3 && m[2] != "" {
+					name = humanizeCameraSlug(m[2])
+				}
+				return "", embed, name, "Nadmorski24 (Live)", raw
+			}
+		}
+		// 4. g0.ipcamlive.com/player/player.php?alias=<ALIAS>
+		if host == "g0.ipcamlive.com" && strings.HasPrefix(u.Path, "/player/player.php") {
+			alias := strings.TrimSpace(u.Query().Get("alias"))
+			if reIPCamAlias.MatchString(alias) {
+				embed := "https://g0.ipcamlive.com/player/player.php?alias=" + alias
+				return "", embed, "", "IPCamLive (Live)", embed
+			}
+		}
+	}
+	return "", "", "", "", ""
+}
+
 func (s *Service) fetchOSMWebcams(ctx context.Context) []cameraEntry {
 	if s.pool == nil {
 		return nil
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT osm_id, COALESCE(name, ''), ST_X(ST_Centroid(geom)), ST_Y(ST_Centroid(geom)),
-		       COALESCE(tags->>'contact:webcam', tags->>'url:webcam', tags->>'url', tags->>'website', '')
+		       COALESCE(tags->>'contact:webcam', tags->>'url:webcam', tags->>'url', tags->>'website', ''),
+		       COALESCE(tags->>'contact:website', tags->>'website', ''),
+		       COALESCE(tags->>'operator', ''),
+		       COALESCE(tags->>'description', ''),
+		       COALESCE(tags->>'fixme', ''),
+		       COALESCE(tags->>'note:pl', tags->>'note', '')
 		FROM osm_infrastructure
 		WHERE category = 'webcam'
 		LIMIT 500
@@ -612,35 +737,51 @@ func (s *Service) fetchOSMWebcams(ctx context.Context) []cameraEntry {
 	var out []cameraEntry
 	for rows.Next() {
 		var id int64
-		var name, extURL string
+		var name, webcamURL, websiteURL, operator, desc, fixme, note string
 		var lon, lat float64
-		if err := rows.Scan(&id, &name, &lon, &lat, &extURL); err != nil {
+		if err := rows.Scan(&id, &name, &lon, &lat, &webcamURL, &websiteURL, &operator, &desc, &fixme, &note); err != nil {
 			continue
 		}
 		if !validLonLat(lon, lat) {
 			continue
 		}
-		lowerName := strings.ToLower(name)
-		if strings.Contains(lowerName, "nie jest transmitowany") ||
-			strings.Contains(lowerName, "nie działa") ||
-			strings.Contains(lowerName, "offline") {
+		metaText := strings.ToLower(name + " " + desc + " " + fixme + " " + note)
+		if strings.Contains(metaText, "nie jest transmitowany") ||
+			strings.Contains(metaText, "nie działa") ||
+			strings.Contains(metaText, "nadal istnieje") ||
+			strings.Contains(metaText, "offline") {
 			continue
 		}
-		if strings.TrimSpace(name) == "" {
-			name = "Kamera publiczna (OSM)"
-		}
-		if !strings.HasPrefix(strings.ToLower(extURL), "http://") && !strings.HasPrefix(strings.ToLower(extURL), "https://") {
-			extURL = ""
-		}
-		if extURL == "" {
+		imgURL, embedURL, derivedName, sourceLabel, extURL := resolveOSMWebcamPreview(webcamURL, websiteURL)
+		if imgURL == "" && embedURL == "" {
 			continue
+		}
+		displayName := strings.TrimSpace(name)
+		if displayName == "" {
+			displayName = derivedName
+		}
+		opClean := strings.TrimSpace(operator)
+		if opClean != "" && !strings.HasPrefix(strings.ToLower(opClean), "http://") && !strings.HasPrefix(strings.ToLower(opClean), "https://") {
+			if displayName == "" {
+				displayName = opClean
+			} else if !strings.Contains(strings.ToLower(displayName), strings.ToLower(opClean)) {
+				displayName = fmt.Sprintf("%s (%s)", displayName, opClean)
+			}
+		}
+		if displayName == "" {
+			displayName = "Kamera na żywo"
+		}
+		if sourceLabel == "" {
+			sourceLabel = "OpenStreetMap"
 		}
 		out = append(out, cameraEntry{
 			ID:          "osm-webcam:" + strconv.FormatInt(id, 10),
-			Name:        name,
+			Name:        displayName,
 			Lon:         lon,
 			Lat:         lat,
-			Source:      "OpenStreetMap",
+			Source:      sourceLabel,
+			ImageURL:    imgURL,
+			EmbedURL:    embedURL,
 			ExternalURL: extURL,
 		})
 	}

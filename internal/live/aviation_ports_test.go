@@ -127,3 +127,69 @@ func TestAirportsPortsAndAircraftDetails(t *testing.T) {
 		t.Fatalf("expected 403 for SSRF aircraft photo URL, got %d", recBad.Code)
 	}
 }
+
+func TestAircraftSurfaceEmitterFilterAndHexdbRouteTrailFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/adsb/"):
+			_, _ = w.Write([]byte(`{"ac":[
+				{"hex":"4bb073","flight":"THY30W ","t":"B38M","category":"A3","lat":54.66,"lon":17.89,"alt_baro":34000,"gs":420,"track":250},
+				{"hex":"~48e842","flight":"AKZIMA","category":"C0","lat":54.38,"lon":18.46,"alt_baro":"ground","gs":1},
+				{"hex":"48e304","flight":"TWR","t":"TWR","lat":54.38,"lon":18.46,"alt_baro":"ground","gs":0}
+			]}`))
+		case r.URL.Path == "/hexdb/route/icao/RYR999":
+			_, _ = w.Write([]byte(`{"flight":"RYR999","route":"EPWA-EPGD"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	svc := NewService(nil, Options{CacheDir: t.TempDir()})
+	svc.adsbdbBase = srv.URL + "/adsbdb"
+	svc.hexdbBase = srv.URL + "/hexdb"
+	svc.openSkyTrackURL = srv.URL + "/opensky"
+	svc.airportsCSVURL = ""
+	svc.airportsByICAO = map[string]airportEntry{
+		"EPWA": {ICAO: "EPWA", IATA: "WAW", Name: "Warsaw Chopin", Lat: 52.1657, Lon: 20.9671, Country: "PL"},
+		"EPGD": {ICAO: "EPGD", IATA: "GDN", Name: "Gdańsk Lech Wałęsa", Lat: 54.3776, Lon: 18.4662, Country: "PL"},
+	}
+
+	// 1. Surface vehicles (C0) and tower beacons (TWR) must be filtered out; real aircraft emits both icao and icao24
+	fc, err := svc.fetchAircraftFromADSB(t.Context(), srv.URL+"/adsb/point", "test")
+	if err != nil {
+		t.Fatalf("fetchAircraftFromADSB: %v", err)
+	}
+	if fc.Count != 1 {
+		t.Fatalf("expected 1 real aircraft (excluding C0 snowplow & TWR beacon), got %d: %+v", fc.Count, fc.Features)
+	}
+	if fc.Features[0].Properties["icao24"] != "4bb073" || fc.Features[0].Properties["icao"] != "4BB073" {
+		t.Fatalf("expected both icao and icao24, got %+v", fc.Features[0].Properties)
+	}
+
+	// 2. Recorded ADS-B trail + hexdb route fallback when adsbdb and OpenSky return 404
+	svc.recordAircraftPositions([]GeoJSONFeature{
+		{Geometry: GeoJSONGeometry{Coordinates: []float64{20.1, 52.8}}, Properties: map[string]any{"icao24": "48c124"}},
+	})
+	svc.recordAircraftPositions([]GeoJSONFeature{
+		{Geometry: GeoJSONGeometry{Coordinates: []float64{19.5, 53.5}}, Properties: map[string]any{"icao24": "48c124"}},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/live/aircraft/details?icao24=48c124&callsign=RYR999&lon=19.0&lat=54.0", nil)
+	rec := httptest.NewRecorder()
+	svc.HandleAircraftDetails(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("details HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var detail map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if detail["has_route"] != true || detail["has_live_path"] != true {
+		t.Fatalf("expected hexdb route + recorded trail fallback, got %+v", detail)
+	}
+	if int(detail["track_points"].(float64)) < 3 {
+		t.Fatalf("expected >= 3 track points (2 recorded + current), got %v", detail["track_points"])
+	}
+}

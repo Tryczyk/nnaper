@@ -42,7 +42,7 @@ const LIVE_SVG_ICONS = {
     <path d="M24 10 L32 32 L24 27 L16 32 Z" fill="#ffffff"/>
   </svg>`,
   'icon-live-transit-sched': `<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 48 48">
-    <circle cx="24" cy="24" r="18" fill="#d97706" stroke="#fef3c7" stroke-width="2.6"/>
+    <circle cx="24" cy="24" r="18.5" fill="#d97706" fill-opacity="0.84" stroke="#fef3c7" stroke-width="2.6" stroke-dasharray="6 4"/>
     <path d="M24 11 L31 32 L24 27.5 L17 32 Z" fill="#fffbeb"/>
   </svg>`,
   'icon-live-train': `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">

@@ -114,3 +114,84 @@ export function formatAgePL(ageSeconds) {
   const mins = Math.round((s % 3600) / 60);
   return mins > 0 ? `${hours} godz. ${mins} min temu` : `${hours} godz. temu`;
 }
+
+function segmentBearingDeg(lon1, lat1, lon2, lat2) {
+  const phi1 = (lat1 * Math.PI) / 180;
+  const phi2 = (lat2 * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const y = Math.sin(dLon) * Math.cos(phi2);
+  const x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLon);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+/**
+ * Smoothly advances schedule-interpolated ("virtual") GeoJSON vehicles along
+ * their upcoming road waypoints (`seg_path`) between server refreshes, and
+ * strips `seg_path` from rendered MapLibre properties.
+ */
+export function advanceScheduledFeatures(features, elapsedSec = 0) {
+  if (!Array.isArray(features) || features.length === 0) return [];
+  const elapsed = Math.max(0, Math.min(20, Number(elapsedSec) || 0));
+
+  return features.map((f) => {
+    const props = f?.properties || {};
+    const segPath = props.seg_path;
+    const segRemSec = Number(props.seg_rem_sec) || 0;
+    const dwellRemSec = Math.max(0, Number(props.dwell_rem_sec) || 0);
+
+    const cleanProps = { ...props };
+    delete cleanProps.seg_path;
+
+    if (!Array.isArray(segPath) || segPath.length < 2 || segRemSec <= 0) {
+      return { ...f, properties: cleanProps };
+    }
+
+    const moveSec = elapsed - dwellRemSec;
+    if (moveSec <= 0) {
+      return { ...f, properties: cleanProps };
+    }
+
+    const frac = Math.min(1, moveSec / segRemSec);
+    const refLat = Number(segPath[0]?.[1]) || 52;
+    const cosLat = Math.max(0.2, Math.cos((refLat * Math.PI) / 180));
+
+    const cumDist = [0];
+    for (let i = 0; i < segPath.length - 1; i++) {
+      const a = segPath[i];
+      const b = segPath[i + 1];
+      const dLon = (b[0] - a[0]) * cosLat;
+      const dLat = b[1] - a[1];
+      cumDist.push(cumDist[i] + Math.hypot(dLon, dLat));
+    }
+
+    const totalLen = cumDist[cumDist.length - 1];
+    if (totalLen <= 1e-8) {
+      return { ...f, properties: cleanProps };
+    }
+
+    const target = frac * totalLen;
+    let idx = 0;
+    while (idx < cumDist.length - 2 && cumDist[idx + 1] < target) {
+      idx++;
+    }
+    const segLen = cumDist[idx + 1] - cumDist[idx];
+    const subFrac = segLen > 1e-9 ? Math.max(0, Math.min(1, (target - cumDist[idx]) / segLen)) : 0;
+    const p1 = segPath[idx];
+    const p2 = segPath[idx + 1];
+    const lon = Math.round((p1[0] + (p2[0] - p1[0]) * subFrac) * 1e5) / 1e5;
+    const lat = Math.round((p1[1] + (p2[1] - p1[1]) * subFrac) * 1e5) / 1e5;
+
+    if (Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-6) {
+      cleanProps.heading = Math.round(segmentBearingDeg(p1[0], p1[1], p2[0], p2[1]));
+    }
+
+    return {
+      ...f,
+      geometry: {
+        ...f.geometry,
+        coordinates: [lon, lat]
+      },
+      properties: cleanProps
+    };
+  });
+}

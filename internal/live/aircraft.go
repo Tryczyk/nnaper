@@ -139,6 +139,7 @@ func (s *Service) HandleAircraft(w http.ResponseWriter, r *http.Request) {
 	}
 
 	features = sampleAircraftUniformly(features, maxAircraftResponse)
+	s.recordAircraftPositions(features)
 
 	w.Header().Set("Cache-Control", "public, max-age=10")
 	httpx.WriteJSON(w, http.StatusOK, GeoJSONFeatureCollection{
@@ -184,6 +185,7 @@ func (s *Service) handleAircraftPoint(w http.ResponseWriter, r *http.Request, ct
 		return
 	}
 
+	s.recordAircraftPositions(fc.Features)
 	w.Header().Set("Cache-Control", "public, max-age=8")
 	httpx.WriteJSON(w, http.StatusOK, fc)
 }
@@ -530,6 +532,98 @@ func sampleAircraftUniformly(features []GeoJSONFeature, maxCount int) []GeoJSONF
 	return out
 }
 
+// isNonAircraftSurfaceEmitter filters out airport ground vehicles (ICAO emitter categories C0-C7),
+// static control tower beacons (TWR/GND/TEST), and untyped TIS-B surface transponders (~hex on ground).
+func isNonAircraftSurfaceEmitter(ac adsbAircraft, onGround bool) bool {
+	cat := strings.ToUpper(strings.TrimSpace(ac.Category))
+	if strings.HasPrefix(cat, "C") {
+		return true
+	}
+	typ := strings.ToUpper(strings.TrimSpace(ac.Type))
+	if typ == "TWR" || typ == "GND" || typ == "TEST" {
+		return true
+	}
+	if strings.HasPrefix(strings.TrimSpace(ac.Hex), "~") && onGround && typ == "" {
+		return true
+	}
+	return false
+}
+
+func (s *Service) recordAircraftPositions(features []GeoJSONFeature) {
+	if len(features) == 0 {
+		return
+	}
+	now := time.Now()
+	s.acTrailsMu.Lock()
+	defer s.acTrailsMu.Unlock()
+
+	if s.acTrails == nil {
+		s.acTrails = make(map[string][]acTrailPoint)
+	}
+	if now.Sub(s.acTrailsPrunedAt) > 5*time.Minute || len(s.acTrails) > 10000 {
+		cutoff := now.Add(-45 * time.Minute)
+		for k, pts := range s.acTrails {
+			if len(pts) == 0 || pts[len(pts)-1].At.Before(cutoff) {
+				delete(s.acTrails, k)
+			}
+		}
+		s.acTrailsPrunedAt = now
+	}
+	for _, f := range features {
+		if len(f.Geometry.Coordinates) < 2 {
+			continue
+		}
+		icao24, _ := f.Properties["icao24"].(string)
+		if icao24 == "" {
+			if raw, _ := f.Properties["icao"].(string); raw != "" {
+				icao24 = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "~"))
+			}
+		}
+		if icao24 == "" {
+			continue
+		}
+		lon := math.Round(f.Geometry.Coordinates[0]*1e5) / 1e5
+		lat := math.Round(f.Geometry.Coordinates[1]*1e5) / 1e5
+		if !validLonLat(lon, lat) {
+			continue
+		}
+		pts := s.acTrails[icao24]
+		if len(pts) > 0 {
+			last := pts[len(pts)-1]
+			if math.Abs(last.Lon-lon) < 0.002 && math.Abs(last.Lat-lat) < 0.002 {
+				continue
+			}
+		}
+		pts = append(pts, acTrailPoint{Lon: lon, Lat: lat, At: now})
+		if len(pts) > 45 {
+			pts = pts[len(pts)-45:]
+		}
+		s.acTrails[icao24] = pts
+	}
+}
+
+func (s *Service) getRecordedAircraftTrail(icao24 string) [][]float64 {
+	key := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(icao24), "~"))
+	if key == "" {
+		return nil
+	}
+	cutoff := time.Now().Add(-45 * time.Minute)
+	s.acTrailsMu.RLock()
+	pts := s.acTrails[key]
+	if len(pts) == 0 {
+		s.acTrailsMu.RUnlock()
+		return nil
+	}
+	out := make([][]float64, 0, len(pts))
+	for _, p := range pts {
+		if !p.At.Before(cutoff) {
+			out = append(out, []float64{p.Lon, p.Lat})
+		}
+	}
+	s.acTrailsMu.RUnlock()
+	return out
+}
+
 func (s *Service) fetchAircraftFromADSB(ctx context.Context, rawURL, source string) (GeoJSONFeatureCollection, error) {
 	var parsed adsbExchangeResp
 	if err := s.fetchJSON(ctx, rawURL, nil, &parsed); err != nil {
@@ -542,25 +636,31 @@ func (s *Service) fetchAircraftFromADSB(ctx context.Context, rawURL, source stri
 			continue
 		}
 		altFt, onGround := parseAltBaro(ac.AltBaro, ac.AltGeom)
+		if isNonAircraftSurfaceEmitter(ac, onGround) {
+			continue
+		}
+		icao := strings.ToUpper(strings.TrimSpace(ac.Hex))
+		icao24 := strings.ToLower(strings.TrimPrefix(icao, "~"))
 		callsign := strings.TrimSpace(ac.Flight)
 		if callsign == "" {
 			callsign = strings.TrimSpace(ac.Reg)
 		}
 		if callsign == "" {
-			callsign = strings.ToUpper(strings.TrimSpace(ac.Hex))
+			callsign = icao
 		}
 		speedKmh := math.Round(ac.GS*1.852*10) / 10
 		altM := math.Round(altFt * 0.3048)
 
 		features = append(features, GeoJSONFeature{
 			Type: "Feature",
-			ID:   strings.ToUpper(strings.TrimSpace(ac.Hex)),
+			ID:   icao,
 			Geometry: GeoJSONGeometry{
 				Type:        "Point",
 				Coordinates: []float64{ac.Lon, ac.Lat},
 			},
 			Properties: map[string]any{
-				"icao":              strings.ToUpper(strings.TrimSpace(ac.Hex)),
+				"icao":              icao,
+				"icao24":            icao24,
 				"callsign":          callsign,
 				"registration":      strings.TrimSpace(ac.Reg),
 				"aircraft_type":     strings.TrimSpace(ac.Type),
@@ -644,6 +744,7 @@ func decodeOpenSkyStates(states [][]any) []GeoJSONFeature {
 			},
 			Properties: map[string]any{
 				"icao":              icao,
+				"icao24":            strings.ToLower(strings.TrimPrefix(icao, "~")),
 				"callsign":          callsign,
 				"registration":      "",
 				"aircraft_type":     "",

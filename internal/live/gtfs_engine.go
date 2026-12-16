@@ -110,7 +110,7 @@ func defaultPolishGTFSFeeds() []gtfsFeedSpec {
 		{
 			ID: "gdynia", Name: "ZKM Gdynia (Gdynia, Sopot, Rumia, Reda, Żukowo)", City: "Gdynia / Sopot / Okolice",
 			Kind: "urban", URL: "https://api.zdiz.gdynia.pl/pt/gdynia-gtfs.zip",
-			BBox: BBox{18.18, 54.32, 18.62, 54.65},
+			HasGPS: true, BBox: BBox{18.18, 54.32, 18.62, 54.65},
 		},
 		{
 			ID: "wejherowo", Name: "MZK Wejherowo / Małe Trójmiasto", City: "Wejherowo / Reda / Rumia",
@@ -370,9 +370,15 @@ type gtfsStopTime struct {
 	DepSec  int32
 }
 
+type gtfsShapePt struct {
+	Lon float32
+	Lat float32
+}
+
 type gtfsTrip struct {
 	ID       string
 	RouteIdx int32
+	ShapeIdx int32
 	Headsign string
 	FirstSec int32
 	LastSec  int32
@@ -395,6 +401,7 @@ type gtfsLoadedFeed struct {
 	RouteByID      map[string]int32
 	Trips          []gtfsTrip
 	TripByID       map[string]int32
+	Shapes         [][]gtfsShapePt
 	StopDepartures map[int32][]gtfsDepRef
 }
 
@@ -708,6 +715,7 @@ func parseGTFSZip(zipData []byte, spec gtfsFeedSpec, now time.Time) (*gtfsLoaded
 	// 5. Today's active trips
 	trips := make([]gtfsTrip, 0, 4096)
 	tripByID := make(map[string]int32, 4096)
+	tripShapeIDs := make([]string, 0, 4096)
 	if rc, ok := openZipFile(zr, "trips.txt"); ok {
 		cr := csv.NewReader(rc)
 		cr.FieldsPerRecord = -1
@@ -736,8 +744,10 @@ func parseGTFSZip(zipData []byte, spec gtfsFeedSpec, now time.Time) (*gtfsLoaded
 				trips = append(trips, gtfsTrip{
 					ID:       tid,
 					RouteIdx: rIdx,
+					ShapeIdx: -1,
 					Headsign: headsign,
 				})
+				tripShapeIDs = append(tripShapeIDs, csvCol(row, idx, "shape_id"))
 			}
 		}
 		rc.Close()
@@ -799,11 +809,21 @@ func parseGTFSZip(zipData []byte, spec gtfsFeedSpec, now time.Time) (*gtfsLoaded
 
 	// Finalize trips (sort stop times by arrival/departure if needed) & build per-stop departure index
 	stopDeps := make(map[int32][]gtfsDepRef, len(stops))
+	neededShapes := make(map[string]int32, 256)
 	for tIdx := range trips {
 		st := trips[tIdx].Stops
 		if len(st) < 2 {
 			trips[tIdx].Stops = nil
 			continue
+		}
+		if tIdx < len(tripShapeIDs) && tripShapeIDs[tIdx] != "" {
+			shID := tripShapeIDs[tIdx]
+			shIdx, exists := neededShapes[shID]
+			if !exists {
+				shIdx = int32(len(neededShapes))
+				neededShapes[shID] = shIdx
+			}
+			trips[tIdx].ShapeIdx = shIdx
 		}
 		// Ensure chronological order
 		sorted := true
@@ -864,6 +884,126 @@ func parseGTFSZip(zipData []byte, spec gtfsFeedSpec, now time.Time) (*gtfsLoaded
 		stopDeps[sIdx] = list
 	}
 
+	// 7. Shapes (streamed only for active today's trips with >= 2 stops, spatially decimated)
+	var shapes [][]gtfsShapePt
+	if len(neededShapes) > 0 {
+		if rc, ok := openZipFile(zr, "shapes.txt"); ok {
+			type rawShapePt struct {
+				seq int32
+				lon float32
+				lat float32
+			}
+			rawShapes := make([][]rawShapePt, len(neededShapes))
+			cr := csv.NewReader(rc)
+			cr.FieldsPerRecord = -1
+			cr.LazyQuotes = true
+			cr.ReuseRecord = true
+			if idx, err := readCSVHeaderIndex(cr); err == nil {
+				shCol, okSh := idx["shape_id"]
+				latCol, okLat := idx["shape_pt_lat"]
+				lonCol, okLon := idx["shape_pt_lon"]
+				seqCol, okSeq := idx["shape_pt_sequence"]
+				if okSh && okLat && okLon && okSeq {
+					for {
+						row, err := cr.Read()
+						if err != nil {
+							break
+						}
+						if shCol >= len(row) || latCol >= len(row) || lonCol >= len(row) || seqCol >= len(row) {
+							continue
+						}
+						shIdx, okNeeded := neededShapes[strings.TrimSpace(row[shCol])]
+						if !okNeeded {
+							continue
+						}
+						lat, err1 := strconv.ParseFloat(strings.TrimSpace(row[latCol]), 64)
+						lon, err2 := strconv.ParseFloat(strings.TrimSpace(row[lonCol]), 64)
+						if err1 != nil || err2 != nil || !validLonLat(lon, lat) {
+							continue
+						}
+						if spec.ClipToBBox && !spec.BBox.Contains(lon, lat) {
+							continue
+						}
+						seq, _ := strconv.Atoi(strings.TrimSpace(row[seqCol]))
+						rawShapes[shIdx] = append(rawShapes[shIdx], rawShapePt{
+							seq: int32(seq),
+							lon: float32(lon),
+							lat: float32(lat),
+						})
+					}
+				}
+			}
+			rc.Close()
+
+			minStepDeg := float32(0.00015) // ~15m for urban streets
+			bendTol := 0.000018            // ~2m perpendicular curve tolerance
+			if spec.Kind == "rail" || spec.Kind == "coach" {
+				minStepDeg = 0.0005 // ~55m for rail/coach
+				bendTol = 0.00006
+			}
+			minStepD2 := minStepDeg * minStepDeg
+			bendTol2 := bendTol * bendTol
+			shapes = make([][]gtfsShapePt, len(neededShapes))
+			for shIdx, raw := range rawShapes {
+				if len(raw) < 2 {
+					continue
+				}
+				sorted := true
+				for i := 1; i < len(raw); i++ {
+					if raw[i].seq < raw[i-1].seq {
+						sorted = false
+						break
+					}
+				}
+				if !sorted {
+					sort.Slice(raw, func(i, j int) bool {
+						return raw[i].seq < raw[j].seq
+					})
+				}
+				dec := make([]gtfsShapePt, 0, len(raw)/2+2)
+				dec = append(dec, gtfsShapePt{Lon: raw[0].lon, Lat: raw[0].lat})
+				last := raw[0]
+				for i := 1; i < len(raw)-1; i++ {
+					cur := raw[i]
+					dLon := cur.lon - last.lon
+					dLat := cur.lat - last.lat
+					keep := dLon*dLon+dLat*dLat >= minStepD2
+					if !keep {
+						nxt := raw[i+1]
+						dx := float64(nxt.lon - last.lon)
+						dy := float64(nxt.lat - last.lat)
+						len2 := dx*dx + dy*dy
+						if len2 > 1e-12 {
+							cross := float64(cur.lon-last.lon)*dy - float64(cur.lat-last.lat)*dx
+							if (cross*cross)/len2 >= bendTol2 {
+								keep = true
+							}
+						}
+					}
+					if keep {
+						dec = append(dec, gtfsShapePt{Lon: cur.lon, Lat: cur.lat})
+						last = cur
+					}
+				}
+				endPt := raw[len(raw)-1]
+				dec = append(dec, gtfsShapePt{Lon: endPt.lon, Lat: endPt.lat})
+				if len(dec) >= 2 {
+					shapes[shIdx] = dec
+				}
+			}
+			for tIdx := range trips {
+				shIdx := trips[tIdx].ShapeIdx
+				if shIdx >= 0 && (int(shIdx) >= len(shapes) || len(shapes[shIdx]) < 2) {
+					trips[tIdx].ShapeIdx = -1
+				}
+			}
+		} else {
+			for tIdx := range trips {
+				trips[tIdx].ShapeIdx = -1
+			}
+		}
+	}
+
 	return &gtfsLoadedFeed{
 		Spec:           spec,
 		DateKey:        todayStr,
@@ -875,6 +1015,7 @@ func parseGTFSZip(zipData []byte, spec gtfsFeedSpec, now time.Time) (*gtfsLoaded
 		RouteByID:      routeByID,
 		Trips:          trips,
 		TripByID:       tripByID,
+		Shapes:         shapes,
 		StopDepartures: stopDeps,
 	}, nil
 }
@@ -1073,6 +1214,47 @@ func (e *gtfsEngine) matchingFeedIDs(bbox BBox, kindFilter, operatorFilter strin
 	return ids
 }
 
+func roundCoord5(v float64) float64 {
+	return math.Round(v*1e5) / 1e5
+}
+
+func matchStopsToShape(pts []gtfsShapePt, feed *gtfsLoadedFeed, tr gtfsTrip, maxStopIdx int) (int, int, bool) {
+	if len(pts) < 2 || maxStopIdx <= 0 || maxStopIdx >= len(tr.Stops) {
+		return -1, -1, false
+	}
+	const closeD2 = 0.0012 * 0.0012
+	const maxSnapD2 = 0.0045 * 0.0045
+	curP := 0
+	prevMatch := -1
+	nextMatch := -1
+	for k := 0; k <= maxStopIdx; k++ {
+		st := feed.Stops[tr.Stops[k].StopIdx]
+		bestP := -1
+		bestD2 := math.MaxFloat64
+		for p := curP; p < len(pts); p++ {
+			dLon := float64(pts[p].Lon) - st.Lon
+			dLat := float64(pts[p].Lat) - st.Lat
+			d2 := dLon*dLon*0.378 + dLat*dLat
+			if d2 < bestD2 {
+				bestD2 = d2
+				bestP = p
+			}
+			if bestD2 < closeD2 && d2 > bestD2*4 && d2 > closeD2*3 {
+				break
+			}
+		}
+		if bestP >= 0 && bestD2 <= maxSnapD2 {
+			curP = bestP
+			if k == maxStopIdx-1 {
+				prevMatch = bestP
+			} else if k == maxStopIdx {
+				nextMatch = bestP
+			}
+		}
+	}
+	return prevMatch, nextMatch, prevMatch >= 0 && nextMatch > prevMatch
+}
+
 func interpolateTripAt(feed *gtfsLoadedFeed, tripIdx int32, nowSec int32, delaySec int32) (GeoJSONFeature, bool) {
 	tr := feed.Trips[tripIdx]
 	if len(tr.Stops) < 2 {
@@ -1107,8 +1289,14 @@ func interpolateTripAt(feed *gtfsLoadedFeed, tripIdx int32, nowSec int32, delayS
 	stopB := feed.Stops[stB.StopIdx]
 
 	var frac float64
+	var dwellRemSec, segRemSec int32
 	if effSec <= stA.DepSec {
 		frac = 0
+		dwellRemSec = stA.DepSec - effSec
+		segRemSec = stB.ArrSec - stA.DepSec
+		if segRemSec < 0 {
+			segRemSec = 0
+		}
 	} else if stB.ArrSec > stA.DepSec {
 		frac = float64(effSec-stA.DepSec) / float64(stB.ArrSec-stA.DepSec)
 		if frac < 0 {
@@ -1116,21 +1304,108 @@ func interpolateTripAt(feed *gtfsLoadedFeed, tripIdx int32, nowSec int32, delayS
 		} else if frac > 1 {
 			frac = 1
 		}
+		segRemSec = stB.ArrSec - effSec
+		if segRemSec < 0 {
+			segRemSec = 0
+		}
 	} else {
 		frac = 0.5
+		segRemSec = 0
 	}
 
 	lon := stopA.Lon + (stopB.Lon-stopA.Lon)*frac
 	lat := stopA.Lat + (stopB.Lat-stopA.Lat)*frac
 	hdg := bearingDeg(stopA.Lon, stopA.Lat, stopB.Lon, stopB.Lat)
-
+	usedShape := false
 	var speedKmh float64
+	var segPath [][]float64
 	segSec := float64(stB.ArrSec - stA.DepSec)
-	if segSec > 10 && frac > 0 && frac < 1 {
-		distKm := haversineKmGo(stopA.Lat, stopA.Lon, stopB.Lat, stopB.Lon)
-		speedKmh = math.Round((distKm/(segSec/3600.0))*10) / 10
-		if speedKmh > 220 {
-			speedKmh = 160
+
+	if tr.ShapeIdx >= 0 && int(tr.ShapeIdx) < len(feed.Shapes) {
+		pts := feed.Shapes[tr.ShapeIdx]
+		if idxA, idxB, ok := matchStopsToShape(pts, feed, tr, nextIdx); ok {
+			cosLat := math.Cos(stopA.Lat * math.Pi / 180)
+			if cosLat < 0.2 {
+				cosLat = 0.2
+			}
+			segCount := idxB - idxA
+			cumDist := make([]float64, segCount+1)
+			totalKm := 0.0
+			for i := 0; i < segCount; i++ {
+				p1 := pts[idxA+i]
+				p2 := pts[idxA+i+1]
+				dLon := (float64(p2.Lon) - float64(p1.Lon)) * cosLat
+				dLat := float64(p2.Lat) - float64(p1.Lat)
+				cumDist[i+1] = cumDist[i] + math.Hypot(dLon, dLat)
+				totalKm += haversineKmGo(float64(p1.Lat), float64(p1.Lon), float64(p2.Lat), float64(p2.Lon))
+			}
+			totalLen := cumDist[segCount]
+			if totalLen > 1e-7 {
+				target := frac * totalLen
+				j := sort.Search(segCount, func(i int) bool {
+					return cumDist[i+1] >= target
+				})
+				if j >= segCount {
+					j = segCount - 1
+				}
+				subLen := cumDist[j+1] - cumDist[j]
+				subFrac := 0.0
+				if subLen > 1e-9 {
+					subFrac = (target - cumDist[j]) / subLen
+					if subFrac < 0 {
+						subFrac = 0
+					} else if subFrac > 1 {
+						subFrac = 1
+					}
+				}
+				p1 := pts[idxA+j]
+				p2 := pts[idxA+j+1]
+				lon = float64(p1.Lon) + (float64(p2.Lon)-float64(p1.Lon))*subFrac
+				lat = float64(p1.Lat) + (float64(p2.Lat)-float64(p1.Lat))*subFrac
+				if math.Hypot(float64(p2.Lon-p1.Lon), float64(p2.Lat-p1.Lat)) > 1e-6 {
+					hdg = bearingDeg(float64(p1.Lon), float64(p1.Lat), float64(p2.Lon), float64(p2.Lat))
+				}
+				if segSec > 10 && frac > 0 && frac < 1 {
+					speedKmh = math.Round((totalKm/(segSec/3600.0))*10) / 10
+					if speedKmh > 220 {
+						speedKmh = 160
+					}
+				}
+				// Compact upcoming road waypoints (max 8 pts) for smooth 1s client animation
+				remStart := idxA + j + 1
+				remCount := idxB - remStart
+				segPath = make([][]float64, 0, 8)
+				segPath = append(segPath, []float64{roundCoord5(lon), roundCoord5(lat)})
+				if remCount > 0 {
+					maxMid := 6
+					if remCount <= maxMid {
+						for k := remStart; k < idxB; k++ {
+							segPath = append(segPath, []float64{roundCoord5(float64(pts[k].Lon)), roundCoord5(float64(pts[k].Lat))})
+						}
+					} else {
+						for m := 0; m < maxMid; m++ {
+							k := remStart + (m*remCount)/maxMid
+							segPath = append(segPath, []float64{roundCoord5(float64(pts[k].Lon)), roundCoord5(float64(pts[k].Lat))})
+						}
+					}
+				}
+				segPath = append(segPath, []float64{roundCoord5(float64(pts[idxB].Lon)), roundCoord5(float64(pts[idxB].Lat))})
+				usedShape = true
+			}
+		}
+	}
+
+	if !usedShape {
+		if segSec > 10 && frac > 0 && frac < 1 {
+			distKm := haversineKmGo(stopA.Lat, stopA.Lon, stopB.Lat, stopB.Lon)
+			speedKmh = math.Round((distKm/(segSec/3600.0))*10) / 10
+			if speedKmh > 220 {
+				speedKmh = 160
+			}
+		}
+		segPath = [][]float64{
+			{roundCoord5(lon), roundCoord5(lat)},
+			{roundCoord5(stopB.Lon), roundCoord5(stopB.Lat)},
 		}
 	}
 
@@ -1148,12 +1423,13 @@ func interpolateTripAt(feed *gtfsLoadedFeed, tripIdx int32, nowSec int32, delayS
 		ID:   fmt.Sprintf("gtfs:%s:%s", feed.Spec.ID, tr.ID),
 		Geometry: GeoJSONGeometry{
 			Type:        "Point",
-			Coordinates: []float64{math.Round(lon*1e5) / 1e5, math.Round(lat*1e5) / 1e5},
+			Coordinates: []float64{roundCoord5(lon), roundCoord5(lat)},
 		},
 		Properties: map[string]any{
 			"feed_id":           feed.Spec.ID,
 			"trip_id":           tr.ID,
 			"operator":          rt.AgencyName,
+			"carrier":           rt.AgencyName,
 			"city":              feed.Spec.City,
 			"route":             rt.ShortName,
 			"route_name":        rt.LongName,
@@ -1167,7 +1443,12 @@ func interpolateTripAt(feed *gtfsLoadedFeed, tripIdx int32, nowSec int32, delayS
 			"next_stop":         stopB.Name,
 			"next_arrival":      formatGTFSClock(stB.ArrSec + delaySec),
 			"data_source":       "schedule",
-			"data_source_label": "Wg rozkładu GTFS",
+			"data_source_label": "Wirtualny (wg rozkładu)",
+			"is_virtual":        true,
+			"has_shape":         usedShape,
+			"seg_path":          segPath,
+			"seg_rem_sec":       segRemSec,
+			"dwell_rem_sec":     dwellRemSec,
 			"source":            fmt.Sprintf("%s (GTFS)", rt.AgencyName),
 		},
 	}, true

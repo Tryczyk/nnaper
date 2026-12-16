@@ -352,6 +352,9 @@ func TestHandleCamerasFiltersDeadTristarAndDecodesEismoInfoLKS94(t *testing.T) {
 			if lon < 25.1 || lon > 25.3 || lat < 54.5 || lat > 54.75 {
 				t.Fatalf("LKS-94 projection out of expected Vilnius range: lon=%f lat=%f", lon, lat)
 			}
+			if f.Properties["snapshot_url"] == "" || f.Properties["image_proxy_url"] == "" {
+				t.Fatalf("expected snapshot_url and image_proxy_url on eismoinfo camera, got %+v", f.Properties)
+			}
 		}
 		if f.ID == "digitraffic:C01503" {
 			sawFI = true
@@ -359,6 +362,46 @@ func TestHandleCamerasFiltersDeadTristarAndDecodesEismoInfoLKS94(t *testing.T) {
 	}
 	if !sawLT || !sawFI {
 		t.Fatalf("missing expected camera sources: sawLT=%v sawFI=%v", sawLT, sawFI)
+	}
+}
+
+func TestResolveOSMWebcamPreview(t *testing.T) {
+	img, emb, name, src, ext := resolveOSMWebcamPreview("https://jurata-plaza.webcamera.pl/", "https://www.kamera.bryza.pl/")
+	if img != "https://static.webcamera.pl/camsbig/jurata-plaza.jpg" || emb != "" || name != "Jurata Plaza" || src != "WebCamera.pl" || ext != "https://jurata-plaza.webcamera.pl/" {
+		t.Fatalf("unexpected webcamera.pl result: img=%q emb=%q name=%q src=%q ext=%q", img, emb, name, src, ext)
+	}
+
+	img, emb, name, src, ext = resolveOSMWebcamPreview("https://player.nadmorski24.pl/_camera?id=23&ad=true", "https://nadmorski24.pl/kamery/23-jurata-molo-jurata")
+	if img != "" || emb != "https://player.nadmorski24.pl/_camera?id=23" || name != "Jurata Molo" || src != "Nadmorski24 (Live)" || ext != "https://nadmorski24.pl/kamery/23-jurata-molo-jurata" {
+		t.Fatalf("unexpected nadmorski24 player result: img=%q emb=%q name=%q src=%q ext=%q", img, emb, name, src, ext)
+	}
+
+	img, emb, name, src, _ = resolveOSMWebcamPreview("http://www.nadmorski24.pl/kamery/65/krokowa-rondo.html", "")
+	if img != "" || emb != "https://player.nadmorski24.pl/_camera?id=65" || name != "Krokowa Rondo" || src != "Nadmorski24 (Live)" {
+		t.Fatalf("unexpected nadmorski24 kamery page result: img=%q emb=%q name=%q src=%q", img, emb, name, src)
+	}
+
+	// Dead .swf rescued via website=https://rowy.webcamera.pl/
+	img, emb, name, _, _ = resolveOSMWebcamPreview("http://webstream1.webcamera.pl/playerFBv6.swf?config=ustka_cam_3c3492", "https://rowy.webcamera.pl/")
+	if img != "https://static.webcamera.pl/camsbig/rowy.jpg" || emb != "" || name != "Rowy" {
+		t.Fatalf("expected rowy.webcamera.pl fallback, got img=%q emb=%q name=%q", img, emb, name)
+	}
+
+	// IPCamLive embed
+	img, emb, _, src, _ = resolveOSMWebcamPreview("https://g0.ipcamlive.com/player/player.php?alias=5b72c96b08c8c", "")
+	if img != "" || emb != "https://g0.ipcamlive.com/player/player.php?alias=5b72c96b08c8c" || src != "IPCamLive (Live)" {
+		t.Fatalf("unexpected ipcamlive result: img=%q emb=%q src=%q", img, emb, src)
+	}
+
+	// Unviewable / dead URLs must return empty image & embed
+	for _, bad := range []string{
+		"https://lookcam.com/jastarnia",
+		"https://www.popler.tv/wirtualnyhel1",
+		"http://webstream1.webcamera.pl/playerFBv6.swf?config=dead",
+	} {
+		if i, e, _, _, _ := resolveOSMWebcamPreview(bad, ""); i != "" || e != "" {
+			t.Errorf("expected unviewable URL %q to be rejected, got img=%q emb=%q", bad, i, e)
+		}
 	}
 }
 
@@ -432,10 +475,15 @@ func TestHandleWeatherAndTransit(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc := NewService(nil, Options{})
+	svc := NewService(nil, Options{CacheDir: t.TempDir()})
 	svc.imgwSynopURL = srv.URL + "/synop"
 	svc.imgwWarningsURL = srv.URL + "/warningsmeteo"
 	svc.ztmGdanskGPSURL = srv.URL + "/gpsPositions"
+	svc.gdyniaVPURL = ""
+	svc.gdyniaTUURL = ""
+	svc.gdyniaRoutesURL = ""
+	svc.gdyniaFleetBaseURL = ""
+	svc.gdanskFleetURL = ""
 
 	recW := httptest.NewRecorder()
 	svc.HandleWeather(recW, httptest.NewRequest(http.MethodGet, "/api/live/weather", nil))

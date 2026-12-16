@@ -39,8 +39,17 @@ func TestParseOverpassEnforcementJSON(t *testing.T) {
 				"tags": {"highway": "speed_camera", "maxspeed": "50", "ref:canard": "PL-001", "operator": "GITD"}
 			},
 			{
+				"type": "relation", "id": 201,
+				"tags": {"type": "enforcement", "enforcement": "average_speed", "name": "OPP DW216", "maxspeed": "70", "ref": "DW216"},
+				"members": [
+					{"type": "way", "ref": 10, "role": "", "geometry": [{"lat": 54.619, "lon": 18.341}, {"lat": 54.626, "lon": 18.342}, {"lat": 54.633, "lon": 18.345}]},
+					{"type": "node", "ref": 11, "role": "from", "lat": 54.619, "lon": 18.341},
+					{"type": "node", "ref": 12, "role": "to", "lat": 54.633, "lon": 18.345}
+				]
+			},
+			{
 				"type": "relation", "id": 202,
-				"tags": {"type": "enforcement", "enforcement": "average_speed", "name": "OPP Test", "maxspeed": "120", "ref": "S7"},
+				"tags": {"type": "enforcement", "enforcement": "average_speed", "name": "OPP Node Only", "maxspeed": "120", "ref": "S7"},
 				"members": [
 					{"type": "node", "ref": 1, "role": "from", "lat": 54.30, "lon": 18.29},
 					{"type": "node", "ref": 2, "role": "to", "lat": 54.32, "lon": 18.27}
@@ -68,11 +77,12 @@ func TestParseOverpassEnforcementJSON(t *testing.T) {
 	if len(byCat["speed_camera"]) != 1 || byCat["speed_camera"][0].CanardRef != "PL-001" {
 		t.Fatalf("unexpected speed_camera records: %+v", byCat["speed_camera"])
 	}
-	if len(byCat["average_speed"]) != 1 || !strings.HasPrefix(byCat["average_speed"][0].WKT, "LINESTRING(") {
-		t.Fatalf("expected node-only OPP relation to produce LINESTRING: %+v", byCat["average_speed"])
+	// Only way-backed OPP relation (id=201) emits LINESTRING; node-only relation (id=202) must NOT emit a bogus straight line
+	if len(byCat["average_speed"]) != 1 || !strings.HasPrefix(byCat["average_speed"][0].WKT, "LINESTRING(") || byCat["average_speed"][0].ExternalID != "osm:rel:201:w0" {
+		t.Fatalf("expected only way-backed OPP relation to produce LINESTRING: %+v", byCat["average_speed"])
 	}
-	if len(byCat["average_speed_point"]) != 2 {
-		t.Fatalf("expected 2 OPP gates for node-only OPP relation, got %d", len(byCat["average_speed_point"]))
+	if len(byCat["average_speed_point"]) != 4 {
+		t.Fatalf("expected 4 OPP gates (2 for way-backed + 2 for node-only), got %d", len(byCat["average_speed_point"]))
 	}
 	if len(byCat["red_light"]) != 1 {
 		t.Fatalf("expected 1 red_light record, got %d", len(byCat["red_light"]))

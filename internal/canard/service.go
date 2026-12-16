@@ -113,8 +113,15 @@ func isValidOverpassBbox(bbox string) bool {
 		vals[1] >= -180 && vals[3] <= 180 && vals[1] < vals[3]
 }
 
-// EnsureSeeded populates the verified baseline CANARD OPP & RedLight dataset idempotently.
+// EnsureSeeded populates the verified baseline CANARD OPP & RedLight dataset idempotently
+// only when live Overpass data has not yet been synced; once Overpass data exists, it removes
+// superseded offline seed records and any legacy 2-point node-only straight OPP lines.
 func (s *Service) EnsureSeeded(ctx context.Context) error {
+	var hasOverpass bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM canard_devices WHERE source = 'overpass' AND is_active = TRUE)`).Scan(&hasOverpass); err == nil && hasOverpass {
+		return s.CleanupSupersededSeedAndStraightOPP(ctx)
+	}
+
 	records := BuildSeedRecords()
 	if len(records) == 0 {
 		return nil
@@ -143,6 +150,34 @@ func (s *Service) EnsureSeeded(ctx context.Context) error {
 		return fmt.Errorf("seed canard_devices: %w", err)
 	}
 	if err := refreshCountsTx(ctx, tx, "canard_seed", ""); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// CleanupSupersededSeedAndStraightOPP removes offline seed placeholders (which are approximate
+// 2-point straight lines) and any legacy 2-point node-only Overpass OPP lines once live Overpass
+// road-following data is present. User-imported records (source = 'canard_import') are preserved.
+func (s *Service) CleanupSupersededSeedAndStraightOPP(ctx context.Context) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin canard cleanup tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM canard_devices WHERE source = 'canard_seed'`); err != nil {
+		return fmt.Errorf("delete superseded canard_seed: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM canard_devices
+		WHERE source = 'overpass'
+		  AND category = 'average_speed'
+		  AND external_id ~ '^osm:rel:[0-9]+$'
+		  AND ST_NumPoints(geom) = 2
+	`); err != nil {
+		return fmt.Errorf("delete straight node-only overpass opp: %w", err)
+	}
+	if err := refreshCountsTx(ctx, tx, "overpass", ""); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -546,21 +581,8 @@ func ParseOverpassEnforcementJSON(raw []byte) ([]DeviceRecord, error) {
 						startPt, endPt, hasPair = devPts[0], toPts[0], true
 					}
 					if hasPair {
-						addRec(DeviceRecord{
-							ExternalID:  fmt.Sprintf("osm:rel:%d", el.ID),
-							Source:      "overpass",
-							Category:    "average_speed",
-							Subtype:     "section",
-							Name:        name,
-							Locality:    locality,
-							RoadRef:     roadRef,
-							Maxspeed:    maxspeed,
-							DeviceModel: model,
-							Direction:   dir,
-							CanardRef:   canardRef,
-							TagsJSON:    tagsStr,
-							WKT:         lineWKT([][2]float64{startPt, endPt}),
-						})
+						// Node-only OPP relation (no road way members): emit only the verified start/end
+						// camera gate markers rather than an invented straight line cutting across fields.
 						addOPPGates(addRec, fmt.Sprintf("osm:rel:%d", el.ID), name, locality, roadRef, maxspeed, model, dir, canardRef, tagsStr, startPt, endPt)
 					} else if len(devPts) == 1 {
 						addRec(DeviceRecord{
@@ -740,6 +762,12 @@ func (s *Service) upsertRecords(ctx context.Context, records []DeviceRecord, sou
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if source == "overpass" && len(records) > 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM canard_devices WHERE source IN ('overpass', 'canard_seed')`); err != nil {
+			return fmt.Errorf("clear stale canard_devices: %w", err)
+		}
+	}
 
 	const batchSize = 500
 	for i := 0; i < len(records); i += batchSize {

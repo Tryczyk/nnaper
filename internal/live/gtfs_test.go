@@ -309,3 +309,270 @@ func TestHandleTransitMergesGPSAndNonGPSScheduleWithoutDuplicates(t *testing.T) 
 		t.Fatalf("expected total 2 deduplicated vehicles (1 GPS + 1 GTFS), got %v", resp["count"])
 	}
 }
+
+func TestGTFSShapeRoadInterpolationAndTripPolyline(t *testing.T) {
+	now := warsawNow()
+	if now.Hour() == 0 && now.Minute() < 15 {
+		now = now.Add(30 * time.Minute)
+	}
+	dep1 := now.Add(-10 * time.Minute).Format("15:04:05")
+	arr2 := now.Add(10 * time.Minute).Format("15:04:05")
+
+	// L-shaped road from (18.500, 54.500) -> corner (18.520, 54.500) -> (18.520, 54.520).
+	// Straight-line midpoint would be (18.510, 54.510); road midpoint is near the corner (~18.520, 54.503).
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name, content string) {
+		f, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write([]byte(content))
+	}
+	add("agency.txt", "agency_id,agency_name\nZKM,ZKM Gdynia\n")
+	add("calendar.txt", "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nALL,1,1,1,1,1,1,1,20200101,20301231\n")
+	add("stops.txt", "stop_id,stop_code,stop_name,stop_lat,stop_lon\nS1,1,Start,54.5000,18.5000\nS2,2,Meta,54.5200,18.5200\n")
+	add("routes.txt", "route_id,agency_id,route_short_name,route_long_name,route_type\nR21,ZKM,21,Test L,3\n")
+	add("trips.txt", "route_id,service_id,trip_id,trip_headsign,shape_id\nR21,ALL,T_L,Meta,SH_L\n")
+	add("stop_times.txt", "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"+
+		"T_L,"+dep1+","+dep1+",S1,1\n"+
+		"T_L,"+arr2+","+arr2+",S2,2\n")
+	add("shapes.txt", "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n"+
+		"SH_L,54.5000,18.5000,1\n"+
+		"SH_L,54.5000,18.5100,2\n"+
+		"SH_L,54.5000,18.5200,3\n"+
+		"SH_L,54.5100,18.5200,4\n"+
+		"SH_L,54.5200,18.5200,5\n")
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := gtfsFeedSpec{
+		ID: "gdynia", Name: "ZKM Gdynia", City: "Gdynia",
+		Kind: "urban", BBox: BBox{18.2, 54.3, 18.7, 54.7},
+	}
+	loaded, err := parseGTFSZip(buf.Bytes(), spec, now)
+	if err != nil {
+		t.Fatalf("parseGTFSZip: %v", err)
+	}
+	nowSec := int32(now.Hour()*3600 + now.Minute()*60 + now.Second())
+	feat, ok := interpolateTripAt(loaded, 0, nowSec, 0)
+	if !ok {
+		t.Fatalf("expected active virtual bus")
+	}
+	if feat.Properties["is_virtual"] != true || feat.Properties["has_shape"] != true {
+		t.Fatalf("expected is_virtual=true & has_shape=true, got %+v", feat.Properties)
+	}
+	lon, lat := feat.Geometry.Coordinates[0], feat.Geometry.Coordinates[1]
+	// Must follow L-shape (near lon=18.520, NOT straight-line shortcut lon=18.510, lat=54.510)
+	if lon < 18.515 || lat > 54.508 {
+		t.Fatalf("expected road-following position near L corner, got lon=%v lat=%v", lon, lat)
+	}
+	segPath, okP := feat.Properties["seg_path"].([][]float64)
+	if !okP || len(segPath) < 2 {
+		t.Fatalf("expected seg_path with >=2 points, got %+v", feat.Properties["seg_path"])
+	}
+
+	svc := NewService(nil, Options{CacheDir: t.TempDir()})
+	svc.gtfs.mu.Lock()
+	svc.gtfs.feeds["gdynia"] = loaded
+	svc.gtfs.mu.Unlock()
+
+	reqT := httptest.NewRequest(http.MethodGet, "/api/live/transit/trip?feed=gdynia&trip_id=T_L", nil)
+	recT := httptest.NewRecorder()
+	svc.HandleTransitTrip(recT, reqT)
+	if recT.Code != http.StatusOK {
+		t.Fatalf("trip HTTP %d: %s", recT.Code, recT.Body.String())
+	}
+	var tripResp map[string]any
+	_ = json.Unmarshal(recT.Body.Bytes(), &tripResp)
+	coords, _ := tripResp["coordinates"].([]any)
+	if len(coords) != 5 {
+		t.Fatalf("expected 5 shape polyline coordinates, got %d", len(coords))
+	}
+}
+
+func TestDeparturesFleetNumberAndLocateBusTrip(t *testing.T) {
+	now := warsawNow()
+	if now.Hour() == 0 && now.Minute() < 20 {
+		now = now.Add(40 * time.Minute)
+	}
+	depActiveStart := now.Add(-10 * time.Minute).Format("15:04:05")
+	depActiveStop := now.Add(5 * time.Minute).Format("15:04:05")
+	depActiveClock := now.Add(5 * time.Minute).Format("15:04")
+	depFutureStart := now.Add(35 * time.Minute).Format("15:04:05")
+	depFutureEnd := now.Add(55 * time.Minute).Format("15:04:05")
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name, content string) {
+		f, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write([]byte(content))
+	}
+	add("agency.txt", "agency_id,agency_name\nZKM,ZKM Gdynia\n")
+	add("calendar.txt", "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nALL,1,1,1,1,1,1,1,20200101,20301231\n")
+	add("stops.txt", "stop_id,stop_code,stop_name,stop_lat,stop_lon\n31110,01,Pętla Start,54.5500,18.4800\n31113,02,Pierwoszyno,54.5988,18.4992\n")
+	add("routes.txt", "route_id,agency_id,route_short_name,route_long_name,route_type\n10165,ZKM,165,Rewa,3\n")
+	add("trips.txt", "route_id,service_id,trip_id,trip_headsign\n10165,ALL,10165_11_active,Rewa - Bursztynowa\n10165,ALL,10165_11_future,Rewa - Bursztynowa\n")
+	add("stop_times.txt", "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"+
+		"10165_11_active,"+depActiveStart+","+depActiveStart+",31110,1\n"+
+		"10165_11_active,"+depActiveStop+","+depActiveStop+",31113,2\n"+
+		"10165_11_future,"+depFutureStart+","+depFutureStart+",31110,1\n"+
+		"10165_11_future,"+depFutureEnd+","+depFutureEnd+",31113,2\n")
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := gtfsFeedSpec{
+		ID: "gdynia", Name: "ZKM Gdynia", City: "Gdynia",
+		Kind: "urban", BBox: BBox{18.2, 54.3, 18.7, 54.7},
+	}
+	loaded, err := parseGTFSZip(buf.Bytes(), spec, now)
+	if err != nil {
+		t.Fatalf("parseGTFSZip: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gdynia/delays":
+			_, _ = w.Write([]byte(`{"delay":[{"routeId":10165,"tripId":11,"delayInSeconds":120,"theoreticalTime":"` + depActiveClock + `","status":"REALTIME","vehicleCode":4050}]}`))
+		case "/gdansk/gps":
+			_, _ = w.Write([]byte(`{"vehicles":[{"routeShortName":"100","headsign":"Dworzec Główny","vehicleCode":"2910","tripId":22,"speed":28,"delay":0,"lat":54.3550,"lon":18.6480,"direction":90}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	svc := NewService(nil, Options{CacheDir: t.TempDir()})
+	svc.gdyniaDelaysBase = srv.URL + "/gdynia/delays"
+	svc.gdyniaVPURL = ""
+	svc.gdyniaTUURL = ""
+	svc.gdyniaRoutesURL = ""
+	svc.gdyniaFleetBaseURL = ""
+	svc.gdanskFleetURL = ""
+	svc.ztmGdanskGPSURL = srv.URL + "/gdansk/gps"
+	svc.osrmFallbackURL = ""
+	svc.gtfs.mu.Lock()
+	svc.gtfs.feeds["gdynia"] = loaded
+	svc.gtfs.mu.Unlock()
+
+	// 1. Gdynia departures merges ZDiZ real-time delay + fleet number #4050
+	reqD := httptest.NewRequest(http.MethodGet, "/api/live/transit/departures?feed=gdynia&stop_id=31110", nil)
+	recD := httptest.NewRecorder()
+	svc.HandleTransitDepartures(recD, reqD)
+	if recD.Code != http.StatusOK {
+		t.Fatalf("departures HTTP %d: %s", recD.Code, recD.Body.String())
+	}
+
+	// 2. Locate active Gdynia virtual bus with fleet number #4050 and delay_sec=120
+	reqLoc := httptest.NewRequest(http.MethodGet, "/api/live/transit/trip?feed=gdynia&trip_id=10165_11_active&vehicle_code=4050&delay_sec=120", nil)
+	recLoc := httptest.NewRecorder()
+	svc.HandleTransitTrip(recLoc, reqLoc)
+	if recLoc.Code != http.StatusOK {
+		t.Fatalf("locate virtual HTTP %d: %s", recLoc.Code, recLoc.Body.String())
+	}
+	var locResp map[string]any
+	_ = json.Unmarshal(recLoc.Body.Bytes(), &locResp)
+	if locResp["vehicle_status"] != "virtual" || locResp["vehicle_code"] != "4050" {
+		t.Fatalf("expected virtual status with vehicle_code=4050, got %+v", locResp)
+	}
+	vehMap, _ := locResp["vehicle"].(map[string]any)
+	vehProps, _ := vehMap["properties"].(map[string]any)
+	if vehProps["vehicle_code"] != "4050" {
+		t.Fatalf("expected vehicle.properties.vehicle_code=4050, got %+v", vehProps)
+	}
+
+	// 3. Locate future Gdynia trip -> not_started at origin terminus
+	reqFut := httptest.NewRequest(http.MethodGet, "/api/live/transit/trip?feed=gdynia&trip_id=10165_11_future", nil)
+	recFut := httptest.NewRecorder()
+	svc.HandleTransitTrip(recFut, reqFut)
+	if recFut.Code != http.StatusOK {
+		t.Fatalf("locate future HTTP %d: %s", recFut.Code, recFut.Body.String())
+	}
+	var futResp map[string]any
+	_ = json.Unmarshal(recFut.Body.Bytes(), &futResp)
+	if futResp["vehicle_status"] != "not_started" || futResp["origin_stop"] != "Pętla Start" {
+		t.Fatalf("expected not_started at Pętla Start, got %+v", futResp)
+	}
+
+	// 4. Locate Gdańsk live GPS bus by vehicle_code=2910 (even without GTFS trip_id match)
+	reqGd := httptest.NewRequest(http.MethodGet, "/api/live/transit/trip?feed=gdansk&trip_id=22&vehicle_code=2910&line=100", nil)
+	recGd := httptest.NewRecorder()
+	svc.HandleTransitTrip(recGd, reqGd)
+	if recGd.Code != http.StatusOK {
+		t.Fatalf("locate gdansk GPS HTTP %d: %s", recGd.Code, recGd.Body.String())
+	}
+	var gdResp map[string]any
+	_ = json.Unmarshal(recGd.Body.Bytes(), &gdResp)
+	if gdResp["vehicle_status"] != "gps" || gdResp["vehicle_code"] != "2910" {
+		t.Fatalf("expected gdansk gps status with vehicle_code=2910, got %+v", gdResp)
+	}
+}
+
+func TestHandleTransitTripOSRMRoadFallbackWhenNoShapes(t *testing.T) {
+	now := warsawNow()
+	if now.Hour() == 0 && now.Minute() < 15 {
+		now = now.Add(30 * time.Minute)
+	}
+	dep1 := now.Add(-5 * time.Minute).Format("15:04:05")
+	arr2 := now.Add(10 * time.Minute).Format("15:04:05")
+
+	// Bus GTFS feed WITHOUT shapes.txt
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name, content string) {
+		f, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write([]byte(content))
+	}
+	add("agency.txt", "agency_id,agency_name\nZKM,ZKM Elbląg\n")
+	add("calendar.txt", "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nALL,1,1,1,1,1,1,1,20200101,20301231\n")
+	add("stops.txt", "stop_id,stop_code,stop_name,stop_lat,stop_lon\nS1,1,Start,54.1560,19.4000\nS2,2,Koniec,54.1600,19.4100\n")
+	add("routes.txt", "route_id,agency_id,route_short_name,route_long_name,route_type\nR10,ZKM,10,Linia 10,3\n")
+	add("trips.txt", "route_id,service_id,trip_id,trip_headsign\nR10,ALL,T_ELB_10,Koniec\n")
+	add("stop_times.txt", "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"+
+		"T_ELB_10,"+dep1+","+dep1+",S1,1\n"+
+		"T_ELB_10,"+arr2+","+arr2+",S2,2\n")
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := gtfsFeedSpec{
+		ID: "elblag", Name: "ZKM Elbląg", City: "Elbląg",
+		Kind: "urban", BBox: BBox{19.25, 54.08, 19.58, 54.26},
+	}
+	loaded, err := parseGTFSZip(buf.Bytes(), spec, now)
+	if err != nil {
+		t.Fatalf("parseGTFSZip: %v", err)
+	}
+
+	osrmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":"Ok","waypoints":[{"distance":5},{"distance":8}],"routes":[{"geometry":{"type":"LineString","coordinates":[[19.4000,54.1560],[19.4030,54.1565],[19.4060,54.1580],[19.4085,54.1592],[19.4100,54.1600]]}}]}`))
+	}))
+	defer osrmSrv.Close()
+
+	svc := NewService(nil, Options{CacheDir: t.TempDir(), OSRMURL: osrmSrv.URL})
+	svc.osrmFallbackURL = ""
+	svc.gtfs.mu.Lock()
+	svc.gtfs.feeds["elblag"] = loaded
+	svc.gtfs.mu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/live/transit/trip?feed=elblag&trip_id=T_ELB_10", nil)
+	rec := httptest.NewRecorder()
+	svc.HandleTransitTrip(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	coords, _ := resp["coordinates"].([]any)
+	if len(coords) != 5 {
+		t.Fatalf("expected 5 OSRM road-curved coordinates, got %d", len(coords))
+	}
+}

@@ -38,7 +38,7 @@ var BaselineSeedDevices = []SeedDevice{
 		ExternalID: "canard-seed:opp:pomorskie-rekowo-gorne-reda", Category: "average_speed", Subtype: "section",
 		Name: "OPP Rekowo Górne – Reda", Locality: "Rekowo Górne – Reda", Voivodeship: "pomorskie",
 		RoadRef: "DW216", Maxspeed: "70", DeviceModel: "UnicamVELOCITY", Direction: "dwukierunkowy",
-		Coords: [][2]float64{{18.3688, 54.6214}, {18.3824, 54.6448}},
+		Coords: [][2]float64{{18.341736, 54.619386}, {18.338606, 54.622046}, {18.341731, 54.626412}, {18.344571, 54.629901}, {18.344667, 54.633179}},
 	},
 	{
 		ExternalID: "canard-seed:opp:pomorskie-a1-pelplin-swarozyn", Category: "average_speed", Subtype: "section",

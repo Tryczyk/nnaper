@@ -1,7 +1,7 @@
 import maplibregl from 'maplibre-gl';
 import { absoluteApiUrl, apiUrl } from '../../core/api.js';
 import { events, EVENTS } from '../../core/events.js';
-import { formatRadarTime } from './live-helpers.js';
+import { advanceScheduledFeatures, formatRadarTime } from './live-helpers.js';
 import { ensureLiveIcons } from './live-icons.js';
 import {
   buildAircraftPopup,
@@ -10,6 +10,7 @@ import {
   buildCameraPopup,
   buildIncidentPopup,
   buildPortPopup,
+  buildScheduledTripStatusPopup,
   buildShipPopup,
   buildStopDeparturePopup,
   buildTransitPopup,
@@ -21,9 +22,10 @@ const LIVE_LAYERS = {
   airports:  { sourceId: 'live-airports-src',  layerId: 'live-airports-layer',  label: 'Lotniska',     refreshMs: 0 },
   ships:     { sourceId: 'live-ships-src',     layerId: 'live-ships-layer',     label: 'Statki',       refreshMs: 30000 },
   ports:     { sourceId: 'live-ports-src',     layerId: 'live-ports-layer',     label: 'Porty',        refreshMs: 0 },
-  rail:      { sourceId: 'live-rail-src',      layerId: 'live-rail-layer',      label: 'Kolej PKP',    refreshMs: 15000 },
-  transit:   { sourceId: 'live-transit-src',   layerId: 'live-transit-layer',   label: 'Komunikacja',  refreshMs: 15000 },
-  stops:     { sourceId: 'live-stops-src',     layerId: 'live-stops-layer',     label: 'Przystanki',   refreshMs: 0 },
+  rail:      { sourceId: 'live-rail-src',      layerId: 'live-rail-layer',      label: 'Kolej PKP',          refreshMs: 15000 },
+  transit:   { sourceId: 'live-transit-src',   layerId: 'live-transit-layer',   label: 'Komunikacja GPS',    refreshMs: 15000 },
+  virtual:   { sourceId: 'live-virtual-src',   layerId: 'live-virtual-layer',   label: 'Wirtualne autobusy', refreshMs: 15000 },
+  stops:     { sourceId: 'live-stops-src',     layerId: 'live-stops-layer',     label: 'Przystanki',         refreshMs: 0 },
   cameras:   { sourceId: 'live-cameras-src',   layerId: 'live-cameras-layer',   label: 'Kamery',       refreshMs: 180000 },
   incidents: { sourceId: 'live-incidents-src', layerId: 'live-incidents-layer', label: 'Utrudnienia',  refreshMs: 180000 },
   weather:   { sourceId: 'live-weather-src',   layerId: 'live-weather-layer',   label: 'Pogoda IMGW',  refreshMs: 300000 },
@@ -38,7 +40,8 @@ const OVERLAY_IDS = {
   shipTrailSrc:     'live-ship-track-src',
   shipDestSrc:      'live-ship-dest-src',
   transitTripSrc:   'live-transit-trip-src',
-  transitStopsSrc:  'live-transit-trip-stops-src'
+  transitStopsSrc:  'live-transit-trip-stops-src',
+  transitFocusSrc:  'live-transit-focus-src'
 };
 
 function emptyFC() {
@@ -70,6 +73,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     ports: false,
     rail: false,
     transit: false,
+    virtual: false,
     stops: false,
     cameras: false,
     incidents: false,
@@ -84,10 +88,11 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   const filters = {
     airportTypes: new Set(['large', 'medium', 'small']),
     shipType: 'all',
-    transitMode: 'all',
     transitOperator: 'all',
     transitLine: ''
   };
+
+  const GPS_OPERATORS = new Set(['all', 'gdansk', 'gdynia', 'krakow', 'poznan', 'szczecin', 'torun', 'legnica']);
 
   const timers = {};
   const aborters = {};
@@ -96,9 +101,17 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     rail: { gps: 0, sched: 0 },
     transit: { gps: 0, sched: 0 }
   };
+  const scheduledSnapshots = {
+    rail: null,
+    virtual: null
+  };
+  let scheduleAnimTimer = null;
+  let urbanRefreshTimer = null;
   let moveEndDebounce = null;
   let shipCountDebounce = null;
   let searchDebounce = null;
+  let searchAborter = null;
+  let styleReady = Boolean(map.style?._loaded) || map.isStyleLoaded();
   let radarTimeLabel = '';
   let radarFrames = [];
   let radarFrameIdx = 0;
@@ -173,12 +186,24 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     btnOpenFromSearch?.classList.add('active');
   }
 
+  function isMapStyleReady() {
+    if (styleReady || map.style?._loaded || map.isStyleLoaded()) {
+      styleReady = true;
+      return true;
+    }
+    return false;
+  }
+
   function closeLiveCenter() {
     if (!panelEl) return;
     panelEl.classList.remove('active');
     menuEl?.classList.remove('live-center-open');
     document.body.classList.remove('live-center-open');
     btnOpenFromSearch?.classList.remove('active');
+    if (searchAborter) {
+      try { searchAborter.abort(); } catch {}
+      searchAborter = null;
+    }
     searchResultsEl?.classList.remove('open');
   }
 
@@ -192,7 +217,16 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   btnClosePanel?.addEventListener('click', closeLiveCenter);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && panelEl?.classList.contains('active')) {
+      if (searchResultsEl?.classList.contains('open')) {
+        searchResultsEl.classList.remove('open');
+        return;
+      }
       closeLiveCenter();
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (searchResultsEl?.classList.contains('open') && !e.target.closest('.live-center-search-wrap')) {
+      searchResultsEl.classList.remove('open');
     }
   });
 
@@ -255,7 +289,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
 
   // ---- Dynamic Route / Trail Overlays (Flight, Ship, Transit Trip) ----
   function ensureTrailOverlays() {
-    if (!map.isStyleLoaded()) return;
+    if (!isMapStyleReady()) return;
+    ensureLiveIcons(map);
 
     // 1. Flight flown path (solid amber) + planned route (dashed sky-blue) + airport endpoints
     if (!map.getSource(OVERLAY_IDS.flightFlownSrc)) {
@@ -374,6 +409,40 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         }
       });
     }
+    if (!map.getSource(OVERLAY_IDS.transitFocusSrc)) {
+      map.addSource(OVERLAY_IDS.transitFocusSrc, { type: 'geojson', data: emptyFC() });
+      map.addLayer({
+        id: 'live-transit-focus-halo',
+        type: 'circle',
+        source: OVERLAY_IDS.transitFocusSrc,
+        paint: {
+          'circle-radius': 18,
+          'circle-color': ['case', ['==', ['get', 'data_source'], 'gps'], '#10b981', '#f59e0b'],
+          'circle-opacity': 0.24,
+          'circle-stroke-width': 2.5,
+          'circle-stroke-color': ['case', ['==', ['get', 'data_source'], 'gps'], '#34d399', '#fbbf24']
+        }
+      });
+      map.addLayer({
+        id: 'live-transit-focus-icon',
+        type: 'symbol',
+        source: OVERLAY_IDS.transitFocusSrc,
+        layout: {
+          'icon-image': ['case', ['==', ['get', 'data_source'], 'gps'], 'icon-live-transit-gps', 'icon-live-transit-sched'],
+          'icon-size': 1.0,
+          'icon-rotate': ['coalesce', ['get', 'heading'], 0],
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+          'text-field': ['get', 'focus_label'],
+          'text-font': ['Open Sans Bold'],
+          'text-size': 11,
+          'text-offset': [0, 1.55],
+          'text-allow-overlap': true
+        },
+        paint: { 'text-color': '#ffffff', 'text-halo-color': '#090d16', 'text-halo-width': 2 }
+      });
+    }
   }
 
   function clearFlightTrack() {
@@ -467,34 +536,87 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     activeTransitTripKey = null;
     setGeoJSON(OVERLAY_IDS.transitTripSrc, emptyFC());
     setGeoJSON(OVERLAY_IDS.transitStopsSrc, emptyFC());
+    setGeoJSON(OVERLAY_IDS.transitFocusSrc, emptyFC());
   }
 
-  async function showTransitTrip(feedId, tripId) {
+  async function showTransitTrip(feedId, tripId, opts = {}) {
     ensureTrailOverlays();
-    const qs = new URLSearchParams({ feed: feedId, trip_id: tripId });
+    const qs = new URLSearchParams({ feed: feedId || '' });
+    if (tripId) qs.set('trip_id', tripId);
+    if (opts.vehicleCode) qs.set('vehicle_code', opts.vehicleCode);
+    if (opts.line) qs.set('line', opts.line);
+    if (opts.headsign) qs.set('headsign', opts.headsign);
+    if (opts.delaySec != null && Number.isFinite(Number(opts.delaySec))) qs.set('delay_sec', String(opts.delaySec));
+    if (Array.isArray(opts.stopCoords) && opts.stopCoords.length >= 2) {
+      qs.set('stop_lon', String(opts.stopCoords[0]));
+      qs.set('stop_lat', String(opts.stopCoords[1]));
+    }
     const res = await fetch(apiUrl(`/api/live/transit/trip?${qs.toString()}`), { credentials: 'same-origin' });
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const data = await res.json();
-    if (!Array.isArray(data.coordinates) || data.coordinates.length < 2) return false;
+    const hasCoords = Array.isArray(data.coordinates) && data.coordinates.length >= 2;
+    const hasFocus = Array.isArray(data.focus_coords) && data.focus_coords.length >= 2;
+    if (!hasCoords && !hasFocus) return null;
 
-    activeTransitTripKey = `${feedId}:${tripId}`;
-    setGeoJSON(OVERLAY_IDS.transitTripSrc, {
+    activeTransitTripKey = `${feedId}:${tripId || opts.vehicleCode || opts.line || ''}`;
+    setGeoJSON(OVERLAY_IDS.transitTripSrc, hasCoords ? {
       type: 'FeatureCollection',
       features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: data.coordinates }, properties: {} }]
-    });
+    } : emptyFC());
     const stopFeats = (data.stops || []).map((st) => ({
       type: 'Feature',
       geometry: { type: 'Point', coordinates: [st.lon, st.lat] },
       properties: { name: st.name, time: st.time }
     }));
     setGeoJSON(OVERLAY_IDS.transitStopsSrc, { type: 'FeatureCollection', features: stopFeats });
+    return data;
+  }
+
+  async function locateTransitTrip(dep, stopCoords) {
+    const data = await showTransitTrip(dep.feed_id, dep.trip_id, {
+      vehicleCode: dep.vehicle_code,
+      line: dep.line,
+      headsign: dep.headsign,
+      delaySec: dep.delay_sec,
+      stopCoords
+    });
+    if (!data) return false;
+
+    const focusCoords = data.vehicle?.geometry?.coordinates || data.focus_coords;
+    if (Array.isArray(focusCoords) && focusCoords.length >= 2 && Number.isFinite(focusCoords[0]) && Number.isFinite(focusCoords[1])) {
+      ensureTrailOverlays();
+      const vProps = data.vehicle?.properties || {};
+      const route = vProps.route || data.route || dep.line || '';
+      const vCode = vProps.vehicle_code || data.vehicle_code || dep.vehicle_code || '';
+      const focusLabel = vCode ? `${route} #${vCode}` : route;
+      setGeoJSON(OVERLAY_IDS.transitFocusSrc, {
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: focusCoords },
+          properties: {
+            data_source: vProps.data_source || (data.vehicle_status === 'gps' ? 'gps' : 'schedule'),
+            heading: vProps.heading || 0,
+            focus_label: focusLabel
+          }
+        }]
+      });
+
+      map.flyTo({ center: focusCoords, zoom: Math.max(map.getZoom(), 15), duration: 850 });
+      const carrier = vProps.carrier || data.carrier || dep.carrier || '';
+      const dom = data.vehicle
+        ? buildTransitPopup({ ...vProps, vehicle_code: vCode, carrier }, focusCoords, popupHooks)
+        : buildScheduledTripStatusPopup({ ...data, vehicle_code: vCode, carrier }, popupHooks);
+      events.emit(EVENTS.MAP_POPUP_OPENED, 'live');
+      popup.setLngLat(focusCoords).setDOMContent(dom).addTo(map);
+    }
     return true;
   }
 
   // ---- Ensure Core MapLibre Layers ----
   function ensurePointLayer(key) {
     const cfg = LIVE_LAYERS[key];
-    if (!cfg || !map.isStyleLoaded()) return false;
+    if (!cfg || !isMapStyleReady()) return false;
     ensureLiveIcons(map);
 
     if (key === 'ships') {
@@ -610,8 +732,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         type: 'symbol',
         source: cfg.sourceId,
         layout: {
-          'icon-image': ['case', ['==', ['get', 'data_source'], 'gps'], 'icon-live-transit-gps', 'icon-live-transit-sched'],
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 9, 0.52, 13, 0.8, 16, 1.0],
+          'icon-image': 'icon-live-transit-gps',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 8, 0.45, 11, 0.68, 13, 0.85, 16, 1.0],
           'icon-rotate': ['coalesce', ['get', 'heading'], 0],
           'icon-rotation-alignment': 'map',
           'icon-allow-overlap': true,
@@ -622,7 +744,27 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
           'text-offset': [0, 1.3],
           'text-optional': true
         },
-        paint: { 'text-color': '#fde68a', 'text-halo-color': '#090d16', 'text-halo-width': 1.8 }
+        paint: { 'text-color': '#a7f3d0', 'text-halo-color': '#090d16', 'text-halo-width': 1.8 }
+      });
+    } else if (key === 'virtual') {
+      map.addLayer({
+        id: cfg.layerId,
+        type: 'symbol',
+        source: cfg.sourceId,
+        layout: {
+          'icon-image': 'icon-live-transit-sched',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 8, 0.45, 11, 0.68, 13, 0.85, 16, 1.0],
+          'icon-rotate': ['coalesce', ['get', 'heading'], 0],
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+          'text-field': ['get', 'route'],
+          'text-font': ['Open Sans Bold'],
+          'text-size': 10,
+          'text-offset': [0, 1.3],
+          'text-optional': true
+        },
+        paint: { 'icon-opacity': 0.92, 'text-color': '#fde68a', 'text-halo-color': '#090d16', 'text-halo-width': 1.8 }
       });
     } else if (key === 'stops') {
       map.addLayer({
@@ -729,7 +871,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   }
 
   function applyRadarFrame(index) {
-    if (!state.radar || radarFrames.length === 0) return;
+    if (!state.radar || radarFrames.length === 0 || !isMapStyleReady()) return;
     const clamped = ((index % radarFrames.length) + radarFrames.length) % radarFrames.length;
     radarFrameIdx = clamped;
     const frame = radarFrames[clamped];
@@ -787,9 +929,141 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   btnRadarPlay?.addEventListener('click', toggleRadarPlay);
   radarSlider?.addEventListener('input', () => { stopRadarAnimation(); applyRadarFrame(Number(radarSlider.value)); });
 
+  // ---- Smooth 1s Client-Side Animation for Virtual Buses & PKP Rail ----
+  function syncScheduleAnimTimer() {
+    const needAnim = Boolean(state.virtual || state.rail);
+    if (!needAnim) {
+      if (scheduleAnimTimer) {
+        clearInterval(scheduleAnimTimer);
+        scheduleAnimTimer = null;
+      }
+      return;
+    }
+    if (scheduleAnimTimer) return;
+    scheduleAnimTimer = setInterval(() => {
+      if (document.hidden || !isMapStyleReady()) return;
+      const nowMs = performance.now();
+      for (const key of ['virtual', 'rail']) {
+        const snap = scheduledSnapshots[key];
+        if (!state[key] || !snap || !snap.features?.length) continue;
+        const elapsedSec = (nowMs - snap.fetchedAtMs) / 1000;
+        const moved = advanceScheduledFeatures(snap.features, elapsedSec);
+        setGeoJSON(LIVE_LAYERS[key].sourceId, { type: 'FeatureCollection', features: moved });
+      }
+    }, 1000);
+  }
+
+  function syncUrbanRefreshTimer() {
+    const needUrban = Boolean(state.transit || state.virtual);
+    if (!needUrban) {
+      if (urbanRefreshTimer) {
+        clearInterval(urbanRefreshTimer);
+        urbanRefreshTimer = null;
+      }
+      return;
+    }
+    if (urbanRefreshTimer) return;
+    urbanRefreshTimer = setInterval(() => {
+      if ((state.transit || state.virtual) && !document.hidden) {
+        fetchUrbanTransit();
+      }
+    }, LIVE_LAYERS.transit.refreshMs);
+  }
+
+  function updateTransitLoadingHint(key, loading) {
+    const hintEl = document.getElementById('live-transit-loading-hint');
+    clearTimeout(loadingRetryTimers[key]);
+    loadingRetryTimers[key] = null;
+    if (!hintEl) return;
+    if (loading.length > 0) {
+      hintEl.style.display = 'block';
+      hintEl.textContent = `Pobieranie rozkładów GTFS w tle (${loading.slice(0, 6).join(', ')}${loading.length > 6 ? ` +${loading.length - 6}` : ''}) — odświeży się automatycznie...`;
+      loadingRetryTimers[key] = setTimeout(() => {
+        if (key === 'urban') {
+          if (state.transit || state.virtual) fetchUrbanTransit();
+        } else if (state[key]) {
+          fetchLayer(key);
+        }
+        if (state.stops) fetchLayer('stops');
+      }, 4500);
+    } else if (!loadingRetryTimers.urban && !loadingRetryTimers.rail) {
+      hintEl.style.display = 'none';
+    }
+  }
+
+  // ---- Shared Deduplicated Fetch for Urban GPS + Virtual Timetable Buses ----
+  async function fetchUrbanTransit() {
+    if (!state.transit && !state.virtual) return;
+    if (aborters.urban) {
+      try { aborters.urban.abort(); } catch {}
+    }
+    const controller = new AbortController();
+    aborters.urban = controller;
+
+    const mode = state.transit && state.virtual ? 'all' : (state.transit ? 'gps' : 'schedule');
+    const qs = new URLSearchParams({
+      bbox: getBBoxParam(),
+      kind: 'urban',
+      mode,
+      operator: filters.transitOperator,
+      line: filters.transitLine
+    });
+
+    try {
+      const res = await fetch(apiUrl(`/api/live/transit?${qs.toString()}`), {
+        credentials: 'same-origin',
+        signal: controller.signal
+      });
+      if (!res.ok) return;
+      const geojson = await res.json();
+      if (controller.signal.aborted || (!state.transit && !state.virtual)) return;
+
+      const allFeats = Array.isArray(geojson.features) ? geojson.features : [];
+      const gpsFeats = [];
+      const virtualFeats = [];
+      for (const f of allFeats) {
+        if (f?.properties?.data_source === 'gps') gpsFeats.push(f);
+        else virtualFeats.push(f);
+      }
+
+      if (state.transit) {
+        ensurePointLayer('transit');
+        setGeoJSON(LIVE_LAYERS.transit.sourceId, { type: 'FeatureCollection', features: gpsFeats });
+        counts.transit = gpsFeats.length;
+        updateCountUI('transit');
+      }
+      if (state.virtual) {
+        ensurePointLayer('virtual');
+        scheduledSnapshots.virtual = { fetchedAtMs: performance.now(), features: virtualFeats };
+        const renderedVirtual = advanceScheduledFeatures(virtualFeats, 0);
+        setGeoJSON(LIVE_LAYERS.virtual.sourceId, { type: 'FeatureCollection', features: renderedVirtual });
+        counts.virtual = virtualFeats.length;
+        updateCountUI('virtual');
+        syncScheduleAnimTimer();
+      }
+
+      telemetryByLayer.transit = {
+        gps: state.transit ? gpsFeats.length : 0,
+        sched: state.virtual ? virtualFeats.length : 0
+      };
+      updateTransitTelemetryUI();
+      updateStatusPill();
+
+      const loading = Array.isArray(geojson.loading_feeds) ? geojson.loading_feeds : [];
+      updateTransitLoadingHint('urban', loading);
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.warn('Live layer (urban transit) fetch warning:', err?.message || err);
+      }
+    }
+  }
+
   // ---- Fetch Layer Data ----
   async function fetchLayer(key) {
     if (!state[key]) return;
+    if (key === 'transit' || key === 'virtual') {
+      return fetchUrbanTransit();
+    }
     if (aborters[key]) {
       try { aborters[key].abort(); } catch {}
     }
@@ -831,17 +1105,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
       } else if (key === 'rail') {
         const qs = new URLSearchParams({ bbox, kind: 'rail', mode: 'all', line: filters.transitLine });
         endpoint = `/api/live/transit?${qs.toString()}`;
-      } else if (key === 'transit') {
-        const qs = new URLSearchParams({
-          bbox,
-          kind: 'urban',
-          mode: filters.transitMode,
-          operator: filters.transitOperator,
-          line: filters.transitLine
-        });
-        endpoint = `/api/live/transit?${qs.toString()}`;
       } else if (key === 'stops') {
-        const stopKind = state.rail && !state.transit ? 'rail' : 'all';
+        const stopKind = state.rail && !state.transit && !state.virtual ? 'rail' : 'all';
         endpoint = `/api/live/transit/stops?bbox=${bbox}&kind=${stopKind}`;
       } else if (key === 'cameras') {
         endpoint = `/api/live/cameras?bbox=${bbox}`;
@@ -859,34 +1124,30 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
       if (!state[key]) return;
 
       ensurePointLayer(key);
-      setGeoJSON(LIVE_LAYERS[key].sourceId, geojson);
+      if (key === 'rail') {
+        const railFeats = Array.isArray(geojson.features) ? geojson.features : [];
+        scheduledSnapshots.rail = { fetchedAtMs: performance.now(), features: railFeats };
+        setGeoJSON(LIVE_LAYERS.rail.sourceId, {
+          type: 'FeatureCollection',
+          features: advanceScheduledFeatures(railFeats, 0)
+        });
+        syncScheduleAnimTimer();
+      } else {
+        setGeoJSON(LIVE_LAYERS[key].sourceId, geojson);
+      }
       counts[key] = Number(geojson.count ?? geojson.features?.length ?? 0);
       updateCountUI(key);
       updateStatusPill();
 
-      // Update transit GPS vs GTFS telemetry counters & background-loading status
-      if (key === 'transit' || key === 'rail') {
-        telemetryByLayer[key] = {
+      // Update rail GPS vs GTFS telemetry counters & background-loading status
+      if (key === 'rail') {
+        telemetryByLayer.rail = {
           gps: Number(geojson.gps_count || 0),
           sched: Number(geojson.schedule_count || 0)
         };
         updateTransitTelemetryUI();
-        const hintEl = document.getElementById('live-transit-loading-hint');
         const loading = Array.isArray(geojson.loading_feeds) ? geojson.loading_feeds : [];
-        clearTimeout(loadingRetryTimers[key]);
-        loadingRetryTimers[key] = null;
-        if (hintEl) {
-          if (loading.length > 0) {
-            hintEl.style.display = 'block';
-            hintEl.textContent = `Pobieranie rozkładów GTFS w tle (${loading.slice(0, 6).join(', ')}${loading.length > 6 ? ` +${loading.length - 6}` : ''}) — odświeży się automatycznie...`;
-            loadingRetryTimers[key] = setTimeout(() => {
-              if (state[key]) fetchLayer(key);
-              if (state.stops) fetchLayer('stops');
-            }, 4500);
-          } else {
-            hintEl.style.display = 'none';
-          }
-        }
+        updateTransitLoadingHint('rail', loading);
       }
     } catch (err) {
       if (err?.name !== 'AbortError') {
@@ -899,7 +1160,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     const gpsEl = document.getElementById('live-telemetry-gps');
     const schedEl = document.getElementById('live-telemetry-sched');
     const totalGps = (state.transit ? telemetryByLayer.transit.gps : 0) + (state.rail ? telemetryByLayer.rail.gps : 0);
-    const totalSched = (state.transit ? telemetryByLayer.transit.sched : 0) + (state.rail ? telemetryByLayer.rail.sched : 0);
+    const totalSched = (state.virtual ? telemetryByLayer.transit.sched : 0) + (state.rail ? telemetryByLayer.rail.sched : 0);
     if (gpsEl) gpsEl.textContent = String(totalGps);
     if (schedEl) schedEl.textContent = String(totalSched);
   }
@@ -933,13 +1194,33 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     }
     if (key === 'ships') clearShipTrack();
     if (key === 'aircraft') clearFlightTrack();
-    if (key === 'transit' || key === 'rail') {
-      clearTransitTrip();
-      telemetryByLayer[key] = { gps: 0, sched: 0 };
-      updateTransitTelemetryUI();
-      if (!state.transit && !state.rail) {
+    if (key === 'transit' || key === 'virtual' || key === 'rail') {
+      if (key === 'virtual') {
+        scheduledSnapshots.virtual = null;
+        telemetryByLayer.transit.sched = 0;
+        syncScheduleAnimTimer();
+      } else if (key === 'transit') {
+        telemetryByLayer.transit.gps = 0;
+      } else if (key === 'rail') {
+        scheduledSnapshots.rail = null;
+        telemetryByLayer.rail = { gps: 0, sched: 0 };
+        syncScheduleAnimTimer();
+      }
+      if (key === 'transit' || key === 'virtual') {
+        syncUrbanRefreshTimer();
+      }
+      if (!state.transit && !state.virtual && !state.rail) {
+        clearTransitTrip();
+        clearTimeout(loadingRetryTimers.urban);
+        loadingRetryTimers.urban = null;
         const hintEl = document.getElementById('live-transit-loading-hint');
         if (hintEl) hintEl.style.display = 'none';
+      }
+      updateTransitTelemetryUI();
+      // If GPS was just turned off while virtual buses remain on, re-fetch in schedule-only mode
+      // so buses previously deduplicated against GPS now appear as virtual vehicles.
+      if (key === 'transit' && state.virtual) {
+        fetchUrbanTransit();
       }
     }
     updateStatusPill();
@@ -955,6 +1236,11 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     syncButton(key);
     updateStatusPill();
     fetchLayer(key);
+    if (key === 'transit' || key === 'virtual') {
+      syncUrbanRefreshTimer();
+      syncScheduleAnimTimer();
+      return;
+    }
     clearInterval(timers[key]);
     const ms = LIVE_LAYERS[key].refreshMs;
     if (ms > 0) {
@@ -1005,15 +1291,6 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     }
   });
 
-  document.getElementById('live-transit-mode-chips')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-transit-mode]');
-    if (!btn) return;
-    filters.transitMode = btn.getAttribute('data-transit-mode') || 'all';
-    document.querySelectorAll('#live-transit-mode-chips .live-chip').forEach((c) => c.classList.remove('active'));
-    btn.classList.add('active');
-    if (state.transit) fetchLayer('transit');
-  });
-
   const operatorSelect = document.getElementById('live-transit-operator');
   operatorSelect?.addEventListener('change', () => {
     filters.transitOperator = operatorSelect.value || 'all';
@@ -1025,8 +1302,22 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         map.flyTo({ center: [lon, lat], zoom: zoom || 12, duration: 900 });
       }
     }
-    if (!state.transit) toggleLayer('transit', true);
-    else fetchLayer('transit');
+    const hasGps = GPS_OPERATORS.has(filters.transitOperator);
+    if (!hasGps) {
+      if (!state.virtual) toggleLayer('virtual', true);
+      else fetchUrbanTransit();
+    } else if (!state.transit && !state.virtual) {
+      state.transit = true;
+      state.virtual = true;
+      syncButton('transit');
+      syncButton('virtual');
+      syncUrbanRefreshTimer();
+      syncScheduleAnimTimer();
+      updateStatusPill();
+      fetchUrbanTransit();
+    } else {
+      fetchUrbanTransit();
+    }
   });
 
   const lineFilterInput = document.getElementById('live-transit-line-filter');
@@ -1035,7 +1326,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     clearTimeout(lineFilterDebounce);
     lineFilterDebounce = setTimeout(() => {
       filters.transitLine = (lineFilterInput.value || '').trim();
-      if (state.transit) fetchLayer('transit');
+      if (state.transit || state.virtual) fetchUrbanTransit();
       if (state.rail) fetchLayer('rail');
     }, 350);
   });
@@ -1043,18 +1334,25 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   // ---- Instant Live Search (Airports, Seaports, PKP Stations & Stops) ----
   searchInput?.addEventListener('input', () => {
     clearTimeout(searchDebounce);
+    if (searchAborter) {
+      try { searchAborter.abort(); } catch {}
+      searchAborter = null;
+    }
     const q = (searchInput.value || '').trim();
     if (q.length < 2) {
       searchResultsEl?.classList.remove('open');
       return;
     }
     searchDebounce = setTimeout(async () => {
+      const controller = new AbortController();
+      searchAborter = controller;
       try {
         const [aRes, pRes, sRes] = await Promise.all([
-          fetch(apiUrl(`/api/live/airports?q=${encodeURIComponent(q)}`), { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch(apiUrl(`/api/live/ports?q=${encodeURIComponent(q)}`), { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch(apiUrl(`/api/live/transit/stops?q=${encodeURIComponent(q)}`), { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+          fetch(apiUrl(`/api/live/airports?q=${encodeURIComponent(q)}`), { credentials: 'same-origin', signal: controller.signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(apiUrl(`/api/live/ports?q=${encodeURIComponent(q)}`), { credentials: 'same-origin', signal: controller.signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(apiUrl(`/api/live/transit/stops?q=${encodeURIComponent(q)}`), { credentials: 'same-origin', signal: controller.signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
         ]);
+        if (controller.signal.aborted || (searchInput.value || '').trim() !== q) return;
         const items = [];
         (aRes?.features || []).slice(0, 5).forEach((f) => items.push({
           kind: 'Lotnisko',
@@ -1119,14 +1417,32 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     }, 320);
   });
 
-  // ---- Map Movement Refresh ----
+  // ---- Map Style Ready & Movement Refresh ----
+  function onStyleReady() {
+    styleReady = true;
+    let needUrban = false;
+    for (const k of Object.keys(LIVE_LAYERS)) {
+      if (state[k] && !map.getLayer(LIVE_LAYERS[k].layerId)) {
+        if (k === 'transit' || k === 'virtual') needUrban = true;
+        else fetchLayer(k);
+      }
+    }
+    if (needUrban) fetchUrbanTransit();
+  }
+  map.on('style.load', onStyleReady);
+  map.once('load', onStyleReady);
+
   map.on('moveend', () => {
     clearTimeout(moveEndDebounce);
     moveEndDebounce = setTimeout(() => {
-      for (const k of ['aircraft', 'airports', 'ports', 'rail', 'transit', 'stops', 'cameras', 'incidents']) {
+      for (const k of ['aircraft', 'airports', 'ports', 'rail', 'stops', 'cameras', 'incidents']) {
         if (state[k]) fetchLayer(k);
       }
-      if (state.ships) updateRenderedShipCount();
+      if (state.transit || state.virtual) fetchUrbanTransit();
+      if (state.ships) {
+        ensurePointLayer('ships');
+        updateRenderedShipCount();
+      }
     }, 650);
   });
 
@@ -1170,11 +1486,12 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     },
     getActiveTransitTripKey: () => activeTransitTripKey,
     clearTransitTrip,
-    showTransitTrip
+    showTransitTrip,
+    locateTransitTrip
   };
 
   const CLICK_PRIORITY = [
-    'aircraft', 'ships', 'rail', 'transit', 'stops',
+    'aircraft', 'ships', 'rail', 'transit', 'virtual', 'stops',
     'airports', 'ports', 'cameras', 'incidents', 'weather', 'aqi'
   ];
 
@@ -1206,7 +1523,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
       case LIVE_LAYERS.airports.layerId:  dom = buildAirportPopup(props, coords); break;
       case LIVE_LAYERS.ports.layerId:     dom = buildPortPopup(props, coords); break;
       case LIVE_LAYERS.rail.layerId:
-      case LIVE_LAYERS.transit.layerId:   dom = buildTransitPopup(props, coords, popupHooks); break;
+      case LIVE_LAYERS.transit.layerId:
+      case LIVE_LAYERS.virtual.layerId:   dom = buildTransitPopup(props, coords, popupHooks); break;
       case LIVE_LAYERS.stops.layerId:     dom = buildStopDeparturePopup(props, coords, popupHooks); break;
       case LIVE_LAYERS.cameras.layerId:   dom = buildCameraPopup(props, coords); break;
       case LIVE_LAYERS.incidents.layerId: dom = buildIncidentPopup(props, coords); break;
@@ -1234,6 +1552,18 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     clearTimeout(moveEndDebounce);
     clearTimeout(shipCountDebounce);
     clearTimeout(searchDebounce);
+    if (scheduleAnimTimer) {
+      clearInterval(scheduleAnimTimer);
+      scheduleAnimTimer = null;
+    }
+    if (urbanRefreshTimer) {
+      clearInterval(urbanRefreshTimer);
+      urbanRefreshTimer = null;
+    }
+    if (searchAborter) {
+      try { searchAborter.abort(); } catch {}
+      searchAborter = null;
+    }
     Object.values(timers).forEach((t) => clearInterval(t));
   });
 

@@ -73,7 +73,7 @@ export function buildAircraftPopup(props, coords, hooks) {
   const title = document.createElement('div');
   title.className = 'poi-click-title';
   const callsign = String(props.callsign || '').trim();
-  const icao24 = String(props.icao24 || '').trim().toLowerCase();
+  const icao24 = String(props.icao24 || props.icao || '').replace(/^~/, '').trim().toLowerCase();
   title.textContent = callsign || icao24.toUpperCase() || 'Statek powietrzny';
 
   const dynamicSlot = document.createElement('div');
@@ -103,6 +103,18 @@ export function buildAircraftPopup(props, coords, hooks) {
   if (isShown) trackBtn.classList.add('active');
 
   let cachedDetail = null;
+  let detailPromise = null;
+  const loadDetail = (forceFresh = false) => {
+    if (!forceFresh && cachedDetail) return Promise.resolve(cachedDetail);
+    if (!forceFresh && detailPromise) return detailPromise;
+    detailPromise = hooks.fetchAircraftDetail(icao24, callsign, coords)
+      .then((detail) => {
+        if (detail) cachedDetail = detail;
+        return detail;
+      })
+      .catch(() => null);
+    return detailPromise;
+  };
   const applyDetailToUI = (detail) => {
     cachedDetail = detail;
     dynamicSlot.innerHTML = '';
@@ -143,7 +155,8 @@ export function buildAircraftPopup(props, coords, hooks) {
     trackBtn.disabled = true;
     trackBtn.textContent = 'Ładowanie trasy i śladu...';
     try {
-      const detail = cachedDetail || await hooks.fetchAircraftDetail(icao24, callsign, coords);
+      const hasTrackOrRoute = Boolean(cachedDetail?.has_route || cachedDetail?.has_live_path);
+      const detail = await loadDetail(!hasTrackOrRoute && cachedDetail !== null);
       if (detail) {
         applyDetailToUI(detail);
         const drawn = hooks.showFlightTrack(key, detail);
@@ -165,7 +178,7 @@ export function buildAircraftPopup(props, coords, hooks) {
 
   // Enrich asynchronously (route Origin -> Dest + photo + real flown path preview)
   if (icao24 || callsign) {
-    hooks.fetchAircraftDetail(icao24, callsign, coords).then((detail) => {
+    loadDetail().then((detail) => {
       if (detail) applyDetailToUI(detail);
     }).catch(() => {});
   }
@@ -344,20 +357,37 @@ export function buildTransitPopup(props, coords, hooks) {
   const srcBadge = document.createElement('span');
   const isGps = props.data_source === 'gps';
   srcBadge.className = `live-src-tag ${isGps ? 'gps' : 'schedule'}`;
-  srcBadge.textContent = isGps ? 'GPS na żywo' : 'Wg rozkładu';
+  srcBadge.textContent = isGps ? 'GPS na żywo' : 'Wirtualny · wg rozkładu';
   headerRow.append(cat, srcBadge);
 
   const title = document.createElement('div');
   title.className = 'poi-click-title';
   title.textContent = `${props.route ? `Linia ${props.route}` : 'Kurs'} → ${props.headsign || 'Kierunek nieznany'}`;
 
-  box.append(headerRow, title, buildLiveTable([
+  box.append(headerRow, title);
+  if (!isGps) {
+    const notice = document.createElement('div');
+    notice.className = 'live-virtual-notice';
+    if (Number(props.dwell_rem_sec) > 0) {
+      notice.textContent = 'Postój na przystanku — pozycja wirtualna wg rozkładu jazdy GTFS.';
+    } else if (props.has_shape) {
+      notice.textContent = 'Pozycja wirtualna szacowana w czasie rzeczywistym po trasie rozkładu GTFS.';
+    } else {
+      notice.textContent = 'Pozycja wirtualna szacowana wg rozkładu jazdy GTFS między przystankami.';
+    }
+    box.appendChild(notice);
+  }
+
+  box.append(buildLiveTable([
+    ['Przewoźnik', props.carrier || props.operator],
+    ['Nr taborowy', props.vehicle_code ? `#${props.vehicle_code}` : ''],
+    ['Brygada', props.vehicle_service],
+    ['Model pojazdu', props.vehicle_model],
     ['Miasto / Sieć', props.city],
     ['Następny przystanek', props.next_stop ? `${props.next_stop}${props.next_arrival ? ` (${props.next_arrival})` : ''}` : ''],
     ['Poprzedni przystanek', props.prev_stop],
     ['Punktualność', props.delay_label],
     ['Prędkość', Number(props.speed_kmh) > 0 ? `${Math.round(Number(props.speed_kmh))} km/h` : ''],
-    ['Pojazd / Model', [props.vehicle_code, props.vehicle_model].filter(Boolean).join(' · ')],
     ['Kurs', formatHeading(props.heading)],
     ['Pozycja', formatLatLon(coords[1], coords[0], 5)],
     ['Źródło', props.source || 'GTFS / Open Data']
@@ -365,11 +395,11 @@ export function buildTransitPopup(props, coords, hooks) {
 
   const feedId = String(props.feed_id || '');
   const tripId = String(props.trip_id || '');
-  if (feedId && tripId) {
+  if (feedId && (tripId || props.vehicle_code || props.route)) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'live-ship-track-btn';
-    const activeKey = `${feedId}:${tripId}`;
+    const activeKey = `${feedId}:${tripId || props.vehicle_code || props.route}`;
     const isActive = hooks.getActiveTransitTripKey() === activeKey;
     btn.textContent = isActive ? 'Ukryj trasę kursu' : 'Pokaż trasę i przystanki';
     if (isActive) btn.classList.add('active');
@@ -384,7 +414,11 @@ export function buildTransitPopup(props, coords, hooks) {
       btn.disabled = true;
       btn.textContent = 'Ładowanie trasy kursu...';
       try {
-        const ok = await hooks.showTransitTrip(feedId, tripId);
+        const ok = await hooks.showTransitTrip(feedId, tripId, {
+          vehicleCode: props.vehicle_code,
+          line: props.route,
+          headsign: props.headsign
+        });
         if (ok) {
           btn.classList.add('active');
           btn.textContent = 'Ukryj trasę kursu';
@@ -397,6 +431,57 @@ export function buildTransitPopup(props, coords, hooks) {
     });
     box.appendChild(btn);
   }
+  return box;
+}
+
+export function buildScheduledTripStatusPopup(data, hooks) {
+  const box = document.createElement('div');
+  box.className = 'poi-click-card';
+
+  const headerRow = document.createElement('div');
+  headerRow.style.display = 'flex';
+  headerRow.style.alignItems = 'center';
+  headerRow.style.justifyContent = 'space-between';
+  headerRow.style.gap = '6px';
+  headerRow.style.paddingRight = '18px';
+
+  const cat = document.createElement('div');
+  cat.className = 'poi-click-cat';
+  cat.textContent = `${data.vehicle_kind || 'Pojazd'} · ${data.operator || 'Komunikacja'}`;
+
+  const srcBadge = document.createElement('span');
+  srcBadge.className = 'live-src-tag schedule';
+  srcBadge.textContent = data.vehicle_status === 'finished' ? 'Kurs zakończony' : 'Kurs planowany';
+  headerRow.append(cat, srcBadge);
+
+  const title = document.createElement('div');
+  title.className = 'poi-click-title';
+  title.textContent = `${data.route ? `Linia ${data.route}` : 'Kurs'} → ${data.headsign || 'Kierunek'}`;
+
+  const notice = document.createElement('div');
+  notice.className = 'live-virtual-notice';
+  if (data.vehicle_status === 'not_started') {
+    const mins = Number(data.starts_in_min) > 0 ? ` (za ${data.starts_in_min} min)` : '';
+    notice.textContent = `Kurs jeszcze nie wyruszył — planowy odjazd z pętli ${data.origin_stop || 'początkowej'} o ${data.departure_time || '--:--'}${mins}.`;
+  } else {
+    notice.textContent = 'Ten kurs zakończył już przejazd na pętli docelowej.';
+  }
+
+  box.append(headerRow, title, notice, buildLiveTable([
+    ['Nr taborowy', data.vehicle_code ? `#${data.vehicle_code}` : ''],
+    ['Przewoźnik', data.carrier || data.operator],
+    ['Przystanek początkowy', data.origin_stop],
+    ['Planowy odjazd', data.departure_time]
+  ]));
+
+  const clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.className = 'live-ship-track-btn active';
+  clearBtn.textContent = 'Ukryj trasę kursu';
+  clearBtn.addEventListener('click', () => {
+    hooks.clearTransitTrip?.();
+  });
+  box.appendChild(clearBtn);
   return box;
 }
 
@@ -464,19 +549,35 @@ export function buildStopDeparturePopup(props, coords, hooks) {
       }
 
       for (const d of deps) {
+        const canLocate = Boolean(d.feed_id && (d.trip_id || d.vehicle_code || d.line));
         const row = document.createElement('button');
         row.type = 'button';
-        row.className = d.trip_id ? 'led-row clickable' : 'led-row';
+        row.className = canLocate ? 'led-row clickable' : 'led-row';
 
+        const lineText = String(d.line || '?').trim() || '?';
         const lineEl = document.createElement('span');
         const kindLower = String(d.vehicle_kind || '').toLowerCase();
-        lineEl.className = `led-line-badge ${kindLower.includes('pociąg') ? 'rail' : kindLower.includes('tramwaj') ? 'tram' : ''}`;
-        lineEl.textContent = d.line || '?';
+        lineEl.className = `led-line-badge ${kindLower.includes('pociąg') ? 'rail' : kindLower.includes('tramwaj') ? 'tram' : ''}`.trim();
+        lineEl.textContent = lineText;
+        lineEl.title = lineText;
 
+        const destCol = document.createElement('span');
+        destCol.className = 'led-dest-col';
         const dirEl = document.createElement('span');
         dirEl.className = 'led-headsign';
         dirEl.textContent = d.headsign || 'Kierunek';
         dirEl.title = d.headsign || '';
+        destCol.appendChild(dirEl);
+        if (d.vehicle_code || d.carrier) {
+          const fleetEl = document.createElement('span');
+          fleetEl.className = 'led-fleet-tag';
+          const parts = [];
+          if (d.vehicle_code) parts.push(`Tabor #${d.vehicle_code}`);
+          if (d.carrier) parts.push(d.carrier);
+          if (d.vehicle_service) parts.push(`bryg. ${d.vehicle_service}`);
+          fleetEl.textContent = parts.join(' · ');
+          destCol.appendChild(fleetEl);
+        }
 
         const timeEl = document.createElement('span');
         timeEl.className = `led-time ${d.is_realtime ? 'rt' : 'sched'}`;
@@ -498,11 +599,24 @@ export function buildStopDeparturePopup(props, coords, hooks) {
           timeEl.appendChild(clk);
         }
 
-        row.append(lineEl, dirEl, timeEl);
-        if (d.trip_id && d.feed_id) {
-          row.title = 'Kliknij, aby pokazać trasę tego kursu na mapie';
-          row.addEventListener('click', () => {
-            hooks.showTransitTrip(d.feed_id, d.trip_id).catch(() => {});
+        row.append(lineEl, destCol, timeEl);
+        if (canLocate) {
+          const tripKey = `${d.feed_id}:${d.trip_id || d.vehicle_code || d.line}`;
+          if (hooks.getActiveTransitTripKey?.() === tripKey) {
+            row.classList.add('active');
+          }
+          row.title = 'Kliknij, aby przenieść mapę do tego pojazdu i zobaczyć jego trasę';
+          row.addEventListener('click', async () => {
+            row.classList.add('locating');
+            try {
+              const ok = await hooks.locateTransitTrip?.(d, coords);
+              if (ok) {
+                rowsBox.querySelectorAll('.led-row.active').forEach((el) => el.classList.remove('active'));
+                row.classList.add('active');
+              }
+            } finally {
+              row.classList.remove('locating');
+            }
           });
         }
         rowsBox.appendChild(row);
@@ -603,15 +717,17 @@ export function buildCameraPopup(props, coords) {
   const imgWrap = document.createElement('div');
   imgWrap.className = 'live-camera-preview';
 
+  const proxyPath = props.snapshot_url || props.image_proxy_url || '';
   const buildImageSrc = () => {
-    if (props.image_proxy_url) {
-      const sep = props.image_proxy_url.includes('?') ? '&' : '?';
-      return apiUrl(`${props.image_proxy_url}${sep}_t=${Date.now()}`);
+    if (proxyPath) {
+      const sep = proxyPath.includes('?') ? '&' : '?';
+      return apiUrl(`${proxyPath}${sep}_t=${Date.now()}`);
     }
     return '';
   };
 
   const imgSrc = buildImageSrc();
+  const embedUrl = sanitizeHttpUrl(props.embed_url);
   if (imgSrc) {
     const img = document.createElement('img');
     img.src = imgSrc;
@@ -635,6 +751,25 @@ export function buildCameraPopup(props, coords) {
       imgWrap.appendChild(img);
     });
     box.append(cat, title, imgWrap, refreshBtn);
+  } else if (embedUrl) {
+    const iframe = document.createElement('iframe');
+    iframe.src = embedUrl;
+    iframe.title = props.name || 'Podgląd kamery na żywo';
+    iframe.className = 'live-camera-iframe';
+    iframe.loading = 'eager';
+    iframe.allow = 'autoplay; fullscreen';
+    iframe.allowFullscreen = true;
+    iframe.referrerPolicy = 'no-referrer';
+    imgWrap.appendChild(iframe);
+
+    const reloadBtn = document.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.className = 'route-action-btn live-camera-refresh';
+    reloadBtn.textContent = 'Przeładuj stream';
+    reloadBtn.addEventListener('click', () => {
+      iframe.src = embedUrl;
+    });
+    box.append(cat, title, imgWrap, reloadBtn);
   } else {
     box.append(cat, title);
   }
@@ -645,7 +780,7 @@ export function buildCameraPopup(props, coords) {
     ['Pozycja', formatLatLon(coords[1], coords[0], 5)],
     ['Źródło', props.source || 'Open Data']
   ];
-  const safePage = sanitizeHttpUrl(props.page_url);
+  const safePage = sanitizeHttpUrl(props.external_url || props.page_url);
   if (safePage) {
     rows.push(['Podgląd zewnętrzny', { href: safePage, text: 'Otwórz kamerę ↗' }]);
   }

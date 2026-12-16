@@ -32,6 +32,12 @@ type shipTileEntry struct {
 	Empty   bool
 }
 
+type acTrailPoint struct {
+	Lon float64
+	Lat float64
+	At  time.Time
+}
+
 // GeoJSONFeatureCollection is a standard RFC 7946 FeatureCollection response.
 type GeoJSONFeatureCollection struct {
 	Type     string           `json:"type"`
@@ -71,6 +77,7 @@ func (b BBox) Center() (lon, lat float64) {
 type Options struct {
 	WindyWebcamsAPIKey string
 	CacheDir           string
+	OSRMURL            string
 }
 
 type Service struct {
@@ -100,8 +107,14 @@ type Service struct {
 	ztmGdanskGPSURL  string
 	gdanskStopsURL   string
 	gdanskDepBase    string
-	gdyniaStopsURL   string
-	szczecinVehURL   string
+	gdyniaStopsURL     string
+	gdyniaDelaysBase   string
+	gdyniaVPURL        string
+	gdyniaTUURL        string
+	gdyniaRoutesURL    string
+	gdyniaFleetBaseURL string
+	gdanskFleetURL     string
+	szczecinVehURL     string
 	szczecinStopsURL string
 	szczecinDepBase  string
 	poznanRTURL      string
@@ -116,6 +129,8 @@ type Service struct {
 	imgwWarningsURL  string
 	rainviewerURL    string
 	windyBase        string
+	osrmURL          string
+	osrmFallbackURL  string
 
 	gtfs *gtfsEngine
 
@@ -130,6 +145,7 @@ type Service struct {
 	weatherCache        *cache.LRU[[]byte]
 	airQualityCache     *cache.LRU[[]byte]
 	transitCache        *cache.LRU[[]byte]
+	tripRouteCache      *cache.LRU[[][]float64]
 	shipTileCache       *cache.LRU[shipTileEntry]
 	shipBBoxCache       *cache.LRU[[]byte]
 	shipDetailCache     *cache.LRU[[]byte]
@@ -144,6 +160,11 @@ type Service struct {
 	airportsLoadMu   sync.Mutex
 	airportsLoadedAt time.Time
 	airportsList     []airportEntry
+	airportsByICAO   map[string]airportEntry
+
+	acTrailsMu       sync.RWMutex
+	acTrails         map[string][]acTrailPoint
+	acTrailsPrunedAt time.Time
 
 	portsMu       sync.RWMutex
 	portsLoadMu   sync.Mutex
@@ -161,6 +182,21 @@ type Service struct {
 	camsCachedAt time.Time
 	camsList     []cameraEntry
 	camsByID     map[string]cameraEntry
+
+	fleetMu             sync.RWMutex
+	gdyniaFleet         map[string]fleetVehicleMeta
+	gdyniaFleetAt       time.Time
+	gdyniaFleetLoading  bool
+	gdyniaRoutes        map[string]gdyniaRouteInfo
+	gdyniaRoutesAt      time.Time
+	gdyniaRoutesLoading bool
+	gdanskFleet         map[string]fleetVehicleMeta
+	gdanskFleetAt       time.Time
+	gdanskFleetLoading  bool
+
+	gdyniaTUMu     sync.RWMutex
+	gdyniaTUDelays map[string]int32
+	gdyniaTUAt     time.Time
 }
 
 func NewService(pool *pgxpool.Pool, opts Options) *Service {
@@ -195,8 +231,14 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		ztmGdanskGPSURL:  "https://ckan2.multimediagdansk.pl/gpsPositions?v=2",
 		gdanskStopsURL:   defaultGdanskStopsURL,
 		gdanskDepBase:    defaultGdanskDepBase,
-		gdyniaStopsURL:   defaultGdyniaStopsURL,
-		szczecinVehURL:   defaultSzczecinVehURL,
+		gdyniaStopsURL:     defaultGdyniaStopsURL,
+		gdyniaDelaysBase:   defaultGdyniaDelaysBase,
+		gdyniaVPURL:        defaultGdyniaVPURL,
+		gdyniaTUURL:        defaultGdyniaTUURL,
+		gdyniaRoutesURL:    defaultGdyniaRoutesURL,
+		gdyniaFleetBaseURL: defaultGdyniaFleetBaseURL,
+		gdanskFleetURL:     defaultGdanskFleetURL,
+		szczecinVehURL:     defaultSzczecinVehURL,
 		szczecinStopsURL: defaultSzczecinStopsURL,
 		szczecinDepBase:  defaultSzczecinDepBase,
 		poznanRTURL:      defaultPoznanRTURL,
@@ -211,9 +253,12 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		imgwWarningsURL:  "https://danepubliczne.imgw.pl/api/data/warningsmeteo",
 		rainviewerURL:    "https://api.rainviewer.com/public/weather-maps.json",
 		windyBase:        "https://api.windy.com/webcams/api/v3",
+		osrmURL:          strings.TrimRight(strings.TrimSpace(opts.OSRMURL), "/"),
+		osrmFallbackURL:  "https://router.project-osrm.org",
 		gtfs:             newGTFSEngine(cacheDir, nil),
 		quickStops:       make(map[string][]simpleStopEntry),
 		quickStopsAt:     make(map[string]time.Time),
+		acTrails:         make(map[string][]acTrailPoint),
 		aircraftCache: cache.NewLRU[[]byte](256, 16<<20, 12*time.Second, func(b []byte) int64 {
 			return int64(len(b))
 		}),
@@ -235,6 +280,9 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		}),
 		transitCache: cache.NewLRU[[]byte](4, 4<<20, 12*time.Second, func(b []byte) int64 {
 			return int64(len(b))
+		}),
+		tripRouteCache: cache.NewLRU[[][]float64](256, 8<<20, 6*time.Hour, func(pts [][]float64) int64 {
+			return int64(len(pts)*32 + 64)
 		}),
 		shipTileCache: cache.NewLRU[shipTileEntry](512, 32<<20, 15*time.Second, func(e shipTileEntry) int64 {
 			return int64(len(e.Body)) + 64
@@ -336,6 +384,8 @@ var allowedCameraImageHosts = map[string]bool{
 	"eismoinfo.lt":              true,
 	"www.vegagerdin.is":         true,
 	"images-webcams.windy.com":  true,
+	"static.webcamera.pl":       true,
+	"g0.ipcamlive.com":          true,
 }
 
 // isAllowedCameraImageURL enforces a strict SSRF allowlist for proxied live camera snapshots.

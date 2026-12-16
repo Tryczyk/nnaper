@@ -77,6 +77,7 @@ func main() {
 	canardService := canard.NewService(database.Pool, cfg.CanardSyncBbox, nil)
 	liveService := live.NewService(database.Pool, live.Options{
 		WindyWebcamsAPIKey: cfg.WindyWebcamsAPIKey,
+		OSRMURL:            cfg.OSRMURL,
 	})
 
 	var bgWG sync.WaitGroup
