@@ -575,7 +575,10 @@ export function initParserManager() {
         if (inFlight) return;
         inFlight = true;
         try {
-          const job = await apiJson(`/api/parser/job/${encodeURIComponent(jobId)}`, { method: 'GET', cache: 'no-store' });
+          const data = await apiJson('/api/parser/jobs', { method: 'GET', cache: 'no-store' });
+          const jobsList = Array.isArray(data) ? data : (Array.isArray(data?.jobs) ? data.jobs : []);
+          const job = jobsList.find((j) => j.job_id === jobId);
+          if (!job) return;
           const srvPct = Math.max(0, Math.min(100, Number(job.percent) || 0));
           const actualPct = Math.min(100, Math.round(18 + srvPct * 0.82));
           const fileTotalBytes = combinedTotalBytes || job.total_bytes || itemList.reduce((acc, it) => acc + (it.size || 0), 0);
@@ -1017,8 +1020,11 @@ export function initParserManager() {
     if (!isAuthenticated() || isSyncingServerJobs || isProcessing) return;
     isSyncingServerJobs = true;
     try {
-      const jobs = await apiJson('/api/parser/jobs', { method: 'GET', cache: 'no-store' });
-      if (!Array.isArray(jobs)) return;
+      const data = await apiJson('/api/parser/jobs', { method: 'GET', cache: 'no-store' });
+      if (data?.history && typeof data.history === 'object') {
+        Object.assign(serverHistoryCache, data.history);
+      }
+      const jobs = Array.isArray(data) ? data : (Array.isArray(data?.jobs) ? data.jobs : []);
       jobs.forEach((j) => {
         if (j.status === 'done' && j.filename) {
           const key = `${j.profile_id || ''}::${j.filename}`;
