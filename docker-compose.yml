@@ -71,13 +71,17 @@ services:
        PBF=/data/$${OSM_FILE_NAME};
        BASE=$${PBF%.osm.pbf};
        if [ ! -f $${BASE}.osrm.mldgr ]; then
-         mkdir -p /data/tmp/osrm;
-         echo 'disk=/data/tmp/osrm/stxxl,24000,syscall' > /tmp/.stxxl;
+         mkdir -p /tmp/osrm;
+         echo 'disk=/tmp/osrm/stxxl,24000,syscall' > /tmp/.stxxl;
          export STXXLCFG=/tmp/.stxxl;
-         osrm-extract -p /opt/car.lua $${PBF};
-         osrm-partition $${BASE}.osrm;
-         osrm-customize $${BASE}.osrm;
-         rm -rf /data/tmp/osrm;
+         LOCAL_PBF=/tmp/osrm/$$(basename $${PBF});
+         LOCAL_BASE=$${LOCAL_PBF%.osm.pbf};
+         cp $${PBF} $${LOCAL_PBF};
+         osrm-extract -p /opt/car.lua $${LOCAL_PBF};
+         osrm-partition $${LOCAL_BASE}.osrm;
+         osrm-customize $${LOCAL_BASE}.osrm;
+         cp $${LOCAL_BASE}.osrm.* /data/;
+         rm -rf /tmp/osrm;
        fi;
        osrm-routed --algorithm mld $${BASE}.osrm"
     depends_on:
@@ -114,7 +118,7 @@ services:
       tiles-downloader:
         condition: service_completed_successfully
     environment:
-      - JAVA_OPTS=${PLANETILER_JAVA_OPTS:--Xmx4g}
+      - JAVA_OPTS=${PLANETILER_JAVA_OPTS:--Xmx3g}
       - OSM_FILE_NAME=${OSM_FILE_NAME:-poland.osm.pbf}
       - PMTILES_FILE=${PMTILES_FILE:-poland.pmtiles}
     volumes:
@@ -130,10 +134,11 @@ services:
          exit 0;
        fi;
        echo '[DOCKER] Brak poprawnego archiwum PMTiles. Uruchamiam Planetiler.';
-       mkdir -p /data/tmp/planetiler;
-       (java -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/data/$${PMTILES_FILE} --storage=mmap --nodemap-type=array --tmpdir=/data/tmp/planetiler ||
-       java -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/data/$${PMTILES_FILE} --storage=mmap --nodemap-type=array --tmpdir=/data/tmp/planetiler --download) &&
-       rm -rf /data/tmp/planetiler"
+       mkdir -p /tmp/planetiler;
+       (java $${JAVA_OPTS} -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/tmp/planetiler/out.pmtiles --storage=mmap --nodemap-type=sparsearray --tmpdir=/tmp/planetiler ||
+       java $${JAVA_OPTS} -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/tmp/planetiler/out.pmtiles --storage=mmap --nodemap-type=sparsearray --tmpdir=/tmp/planetiler --download) &&
+       cp /tmp/planetiler/out.pmtiles /data/$${PMTILES_FILE} &&
+       rm -rf /tmp/planetiler"
 
   tiles-server:
     build:
