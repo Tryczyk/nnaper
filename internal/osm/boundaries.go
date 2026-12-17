@@ -460,6 +460,9 @@ func linkLevelToParentsTx(ctx context.Context, tx pgx.Tx, childOrder int16, pare
 }
 
 func attributeEdgesAndBuildStreetsTx(ctx context.Context, tx pgx.Tx, wayERefs map[int64]string) error {
+	if _, err := tx.Exec(ctx, `SET LOCAL synchronous_commit = off; SET LOCAL work_mem = '64MB'; SET LOCAL maintenance_work_mem = '256MB';`); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `TRUNCATE TABLE osm_road_edge_admin, osm_streets RESTART IDENTITY CASCADE;`); err != nil {
 		return err
 	}
@@ -489,34 +492,55 @@ func attributeEdgesAndBuildStreetsTx(ctx context.Context, tx pgx.Tx, wayERefs ma
 			ANALYZE _subdiv_admin;`); err != nil {
 			return fmt.Errorf("przygotowanie podziału geometrii granic: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `
-			WITH sg AS (
-				SELECT EXISTS (SELECT 1 FROM _subdiv_admin WHERE level = 'voivodeship') AS has_voiv,
-					EXISTS (SELECT 1 FROM _subdiv_admin WHERE level IN ('county','commune','locality','country')) AS has_any_poly
-			),
-			ep AS (SELECT r.edge_id, ST_PointOnSurface(r.geom) AS pt FROM osm_road_edges r),
-			fe AS (
-				SELECT ep.edge_id, ep.pt FROM ep CROSS JOIN sg
-				WHERE (sg.has_voiv AND EXISTS (SELECT 1 FROM _subdiv_admin v WHERE v.level = 'voivodeship' AND v.geom && ep.pt AND ST_Covers(v.geom, ep.pt)))
-				   OR (NOT sg.has_voiv AND sg.has_any_poly AND EXISTS (SELECT 1 FROM _subdiv_admin a WHERE a.level IN ('county','commune','locality','country') AND a.geom && ep.pt AND ST_Covers(a.geom, ep.pt)))
-				   OR (NOT sg.has_voiv AND NOT sg.has_any_poly)
-			),
-			deepest AS (
-				SELECT DISTINCT ON (fe.edge_id) fe.edge_id, u.unit_id, u.level, u.world_id, u.continent_id,
-					u.country_id, u.voivodeship_id, u.county_id, u.commune_id, u.locality_id
-				FROM fe JOIN _subdiv_admin u ON u.geom && fe.pt AND ST_Covers(u.geom, fe.pt)
-				ORDER BY fe.edge_id, u.level_order DESC, u.unit_id ASC
-			)
-			INSERT INTO osm_road_edge_admin (edge_id, world_id, continent_id, country_id, voivodeship_id, county_id, commune_id, locality_id, district_id)
-			SELECT d.edge_id, d.world_id, d.continent_id,
-				CASE WHEN d.level = 'country' THEN d.unit_id ELSE d.country_id END,
-				CASE WHEN d.level = 'voivodeship' THEN d.unit_id ELSE d.voivodeship_id END,
-				CASE WHEN d.level = 'county' THEN d.unit_id ELSE d.county_id END,
-				CASE WHEN d.level = 'commune' THEN d.unit_id ELSE d.commune_id END,
-				CASE WHEN d.level = 'locality' THEN d.unit_id ELSE d.locality_id END,
-				CASE WHEN d.level = 'district' THEN d.unit_id ELSE NULL END
-			FROM deepest d;`); err != nil {
-			return fmt.Errorf("przypisanie krawędzi dróg: %w", err)
+
+		var hasVoiv, hasAnyPoly bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM _subdiv_admin WHERE level = 'voivodeship'),
+				EXISTS (SELECT 1 FROM _subdiv_admin WHERE level IN ('county','commune','locality','country'))
+		`).Scan(&hasVoiv, &hasAnyPoly); err != nil {
+			return fmt.Errorf("sprawdzanie warstw podziału granic: %w", err)
+		}
+
+		var minEdgeID, maxEdgeID int64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(MIN(edge_id), 0), COALESCE(MAX(edge_id), 0) FROM osm_road_edges`).Scan(&minEdgeID, &maxEdgeID); err != nil {
+			return fmt.Errorf("odczyt zakresu edge_id: %w", err)
+		}
+
+		const edgeBatchSpan int64 = 250_000
+		for startID := minEdgeID; maxEdgeID > 0 && startID <= maxEdgeID; startID += edgeBatchSpan {
+			endID := startID + edgeBatchSpan
+			if _, err := tx.Exec(ctx, `
+				WITH ep AS (
+					SELECT r.edge_id, ST_PointOnSurface(r.geom) AS pt
+					FROM osm_road_edges r
+					WHERE r.edge_id >= $1 AND r.edge_id < $2
+				),
+				fe AS (
+					SELECT ep.edge_id, ep.pt FROM ep
+					WHERE ($3::boolean AND EXISTS (SELECT 1 FROM _subdiv_admin v WHERE v.level = 'voivodeship' AND v.geom && ep.pt AND ST_Covers(v.geom, ep.pt)))
+					   OR (NOT $3::boolean AND $4::boolean AND EXISTS (SELECT 1 FROM _subdiv_admin a WHERE a.level IN ('county','commune','locality','country') AND a.geom && ep.pt AND ST_Covers(a.geom, ep.pt)))
+					   OR (NOT $3::boolean AND NOT $4::boolean)
+				),
+				deepest AS (
+					SELECT DISTINCT ON (fe.edge_id) fe.edge_id, u.unit_id, u.level, u.world_id, u.continent_id,
+						u.country_id, u.voivodeship_id, u.county_id, u.commune_id, u.locality_id
+					FROM fe JOIN _subdiv_admin u ON u.geom && fe.pt AND ST_Covers(u.geom, fe.pt)
+					ORDER BY fe.edge_id, u.level_order DESC, u.unit_id ASC
+				)
+				INSERT INTO osm_road_edge_admin (edge_id, world_id, continent_id, country_id, voivodeship_id, county_id, commune_id, locality_id, district_id)
+				SELECT d.edge_id, d.world_id, d.continent_id,
+					CASE WHEN d.level = 'country' THEN d.unit_id ELSE d.country_id END,
+					CASE WHEN d.level = 'voivodeship' THEN d.unit_id ELSE d.voivodeship_id END,
+					CASE WHEN d.level = 'county' THEN d.unit_id ELSE d.county_id END,
+					CASE WHEN d.level = 'commune' THEN d.unit_id ELSE d.commune_id END,
+					CASE WHEN d.level = 'locality' THEN d.unit_id ELSE d.locality_id END,
+					CASE WHEN d.level = 'district' THEN d.unit_id ELSE NULL END
+				FROM deepest d;`, startID, endID, hasVoiv, hasAnyPoly); err != nil {
+				return fmt.Errorf("przypisanie krawędzi dróg (%d..%d): %w", startID, endID, err)
+			}
+			if maxEdgeID-minEdgeID > edgeBatchSpan {
+				log.Printf("[OSM BOUNDARIES] Przypisano krawędzie do granic: %d / %d", min(endID-1, maxEdgeID), maxEdgeID)
+			}
 		}
 	}
 	if err := buildStreetsFromEdgesTx(ctx, tx, wayERefs); err != nil {

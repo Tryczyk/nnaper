@@ -56,7 +56,10 @@ func synthesizeMissingLocalitiesTx(ctx context.Context, tx pgx.Tx, placeWikidata
 	}
 
 	insertedTotal := 0
-	for _, cm := range communes {
+	for cmIdx, cm := range communes {
+		if len(communes) > 250 && (cmIdx+1)%250 == 0 {
+			log.Printf("[OSM BOUNDARIES] Synteza miejscowości w gminach: %d / %d (dodano %d)...", cmIdx+1, len(communes), insertedTotal)
+		}
 		existing := make(map[string]struct{})
 		eRows, err := tx.Query(ctx, `SELECT name_normalized FROM osm_admin_units WHERE parent_id = $1 AND level_order = 7`, cm.UnitID)
 		if err != nil {

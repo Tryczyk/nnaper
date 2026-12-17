@@ -211,7 +211,7 @@ func stitchWayRings(wayIDs []int64, wayNodes map[int64][]int64) ([][]int64, bool
 }
 
 type streetAgg struct {
-	streetKey, nameNorm, roadRef                                         string
+	streetKey, bestName, nameNorm, roadRef                               string
 	nameCounts                                                           map[string]int
 	refCounts                                                            map[string]int
 	worldID, continentID, countryID, voivodeship, countyID, communeID    *int64
@@ -574,32 +574,36 @@ func buildStreetsFromEdgesTx(ctx context.Context, tx pgx.Tx, wayERefs map[int64]
 				continue
 			}
 			agg.parentUnitID = *pID
+			agg.bestName = pickBestStreetName(agg.nameCounts)
 			agg.roadRef = pickBestRoadRef(agg.refCounts, agg.segmentsCnt)
+			agg.nameCounts = nil
+			agg.refCounts = nil
 			agg.streetKey = fmt.Sprintf("%d|%s|%d", agg.parentUnitID, norm, agg.minEdgeID)
 			aggs = append(aggs, agg)
 		}
+		delete(edgesByNorm, norm)
 	}
+	edgesByNorm = nil
 	if len(aggs) == 0 {
 		return nil
 	}
 
-	streetRows := make([][]any, 0, len(aggs))
-	for _, agg := range aggs {
-		streetRows = append(streetRows, []any{
-			agg.streetKey, pickBestStreetName(agg.nameCounts), agg.nameNorm, agg.roadRef,
-			agg.worldID, agg.continentID, agg.countryID, agg.voivodeship,
-			agg.countyID, agg.communeID, agg.locID, agg.districtID, agg.parentUnitID,
-			agg.totalLengthM, agg.segmentsCnt, agg.sumLonW / agg.sumW, agg.sumLatW / agg.sumW,
-			agg.minLon, agg.minLat, agg.maxLon, agg.maxLat,
-		})
-	}
 	cols := []string{
 		"street_key", "name", "name_normalized", "road_ref", "world_id", "continent_id", "country_id", "voivodeship_id",
 		"county_id", "commune_id", "locality_id", "district_id", "parent_unit_id",
 		"total_length_m", "segments_count", "centroid_lon", "centroid_lat",
 		"bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat",
 	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"osm_streets"}, cols, pgx.CopyFromRows(streetRows)); err != nil {
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"osm_streets"}, cols, pgx.CopyFromSlice(len(aggs), func(i int) ([]any, error) {
+		agg := aggs[i]
+		return []any{
+			agg.streetKey, agg.bestName, agg.nameNorm, agg.roadRef,
+			agg.worldID, agg.continentID, agg.countryID, agg.voivodeship,
+			agg.countyID, agg.communeID, agg.locID, agg.districtID, agg.parentUnitID,
+			agg.totalLengthM, agg.segmentsCnt, agg.sumLonW / agg.sumW, agg.sumLatW / agg.sumW,
+			agg.minLon, agg.minLat, agg.maxLon, agg.maxLat,
+		}, nil
+	})); err != nil {
 		return fmt.Errorf("wstawianie osm_streets: %w", err)
 	}
 
@@ -613,9 +617,6 @@ func buildStreetsFromEdgesTx(ctx context.Context, tx pgx.Tx, wayERefs map[int64]
 		var id int64
 		if err := idRows.Scan(&k, &id); err != nil {
 			idRows.Close()
-	if err := idRows.Err(); err != nil {
-		return fmt.Errorf("błąd iteracji street_id: %w", err)
-	}
 			return err
 		}
 		keyToID[k] = id
@@ -628,15 +629,34 @@ func buildStreetsFromEdgesTx(ctx context.Context, tx pgx.Tx, wayERefs map[int64]
 	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE tmp_edge_street (edge_id BIGINT, street_id BIGINT) ON COMMIT DROP;`); err != nil {
 		return err
 	}
-	linkRows := make([][]any, 0, len(aggs)*2)
-	for _, agg := range aggs {
-		if sid, ok := keyToID[agg.streetKey]; ok {
-			for _, eid := range agg.edgeIDs {
-				linkRows = append(linkRows, []any{eid, sid})
+	aggIdx, edgePos := 0, 0
+	var curSID int64
+	hasCurSID := false
+	linkSrc := pgx.CopyFromFunc(func() ([]any, error) {
+		for aggIdx < len(aggs) {
+			agg := aggs[aggIdx]
+			if !hasCurSID {
+				sid, ok := keyToID[agg.streetKey]
+				if !ok || len(agg.edgeIDs) == 0 {
+					aggIdx++
+					edgePos = 0
+					continue
+				}
+				curSID = sid
+				hasCurSID = true
 			}
+			if edgePos < len(agg.edgeIDs) {
+				eid := agg.edgeIDs[edgePos]
+				edgePos++
+				return []any{eid, curSID}, nil
+			}
+			aggIdx++
+			edgePos = 0
+			hasCurSID = false
 		}
-	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"tmp_edge_street"}, []string{"edge_id", "street_id"}, pgx.CopyFromRows(linkRows)); err != nil {
+		return nil, nil
+	})
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"tmp_edge_street"}, []string{"edge_id", "street_id"}, linkSrc); err != nil {
 		return fmt.Errorf("wstawianie tmp_edge_street: %w", err)
 	}
 	_, err = tx.Exec(ctx, `UPDATE osm_road_edge_admin a SET street_id = t.street_id FROM tmp_edge_street t WHERE a.edge_id = t.edge_id;`)
