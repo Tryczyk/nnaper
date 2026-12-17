@@ -2,12 +2,14 @@ package discovery
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -118,6 +120,7 @@ func TestHTTPAuthAndValidationWithoutDB(t *testing.T) {
 		protected.Get("/api/discovery/overview", svc.HandleOverview)
 		protected.Get("/api/discovery/units", svc.HandleUnits)
 		protected.Get("/api/discovery/search", svc.HandleSearch)
+		protected.Get("/api/discovery/export-segments", svc.HandleExportVisitedSegments)
 		protected.Post("/api/discovery/refresh", svc.HandleRefresh)
 	})
 
@@ -129,6 +132,7 @@ func TestHTTPAuthAndValidationWithoutDB(t *testing.T) {
 		{http.MethodGet, "/api/discovery/overview"},
 		{http.MethodGet, "/api/discovery/units"},
 		{http.MethodGet, "/api/discovery/search?q=gdansk"},
+		{http.MethodGet, "/api/discovery/export-segments?format=csv"},
 		{http.MethodPost, "/api/discovery/refresh"},
 	} {
 		req := httptest.NewRequest(ep.method, ep.path, nil)
@@ -150,6 +154,13 @@ func TestHTTPAuthAndValidationWithoutDB(t *testing.T) {
 	svc.HandleUnits(rec, withUser(httptest.NewRequest(http.MethodGet, "/api/discovery/units?level=galaxy", nil)))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("invalid level status = %d, want 400", rec.Code)
+	}
+
+	// Invalid export format -> 400
+	recFmt := httptest.NewRecorder()
+	svc.HandleExportVisitedSegments(recFmt, withUser(httptest.NewRequest(http.MethodGet, "/api/discovery/export-segments?format=xml", nil)))
+	if recFmt.Code != http.StatusBadRequest {
+		t.Errorf("invalid export format status = %d, want 400", recFmt.Code)
 	}
 
 	// Non-numeric parent_id -> 400
@@ -367,6 +378,8 @@ func TestDiscoveryCoverageAndAPI_DB(t *testing.T) {
 			svc.HandleUnits(rec, req)
 		case len(target) >= 21 && target[:21] == "/api/discovery/search":
 			svc.HandleSearch(rec, req)
+		case len(target) >= 30 && target[:30] == "/api/discovery/export-segments":
+			svc.HandleExportVisitedSegments(rec, req)
 		case len(target) >= 22 && target[:22] == "/api/discovery/refresh":
 			svc.HandleRefresh(rec, req)
 		}
@@ -516,5 +529,78 @@ func TestDiscoveryCoverageAndAPI_DB(t *testing.T) {
 	_ = pool.QueryRow(ctx, `SELECT is_dirty FROM profile_discovery_sync WHERE profile_id = $1::uuid;`, profA2).Scan(&isDirty)
 	if !isDirty {
 		t.Errorf("expected profA2 is_dirty = true after MarkUserCoverageDirty")
+	}
+
+	// 9. Visited OSM segments export (csv, json, geojson, unit_id scope, user isolation).
+	recExpCSV := reqAs(userAID, http.MethodGet, "/api/discovery/export-segments?format=csv")
+	if recExpCSV.Code != http.StatusOK {
+		t.Fatalf("export csv status = %d: %s", recExpCSV.Code, recExpCSV.Body.String())
+	}
+	csvRows, err := csv.NewReader(strings.NewReader(recExpCSV.Body.String())).ReadAll()
+	if err != nil {
+		t.Fatalf("parse export csv: %v", err)
+	}
+	if len(csvRows) != 2 {
+		t.Fatalf("expected 1 header + 1 visited edge in CSV for userA, got %d rows: %v", len(csvRows), csvRows)
+	}
+	if csvRows[1][0] != fmt.Sprintf("%d", edge1ID) {
+		t.Errorf("CSV first data edge_id = %s, want %d", csvRows[1][0], edge1ID)
+	}
+
+	recExpJSON := reqAs(userAID, http.MethodGet, fmt.Sprintf("/api/discovery/export-segments?format=json&unit_id=%d", dist1ID))
+	if recExpJSON.Code != http.StatusOK {
+		t.Fatalf("export json status = %d: %s", recExpJSON.Code, recExpJSON.Body.String())
+	}
+	var jsonOut struct {
+		Profile  string                     `json:"profile"`
+		Segments []VisitedSegmentExportItem `json:"segments"`
+	}
+	if err := json.Unmarshal(recExpJSON.Body.Bytes(), &jsonOut); err != nil {
+		t.Fatalf("unmarshal export json: %v", err)
+	}
+	if len(jsonOut.Segments) != 1 || jsonOut.Segments[0].EdgeID != edge1ID {
+		t.Errorf("unit-scoped export json = %+v, want 1 segment with edge_id=%d", jsonOut.Segments, edge1ID)
+	}
+
+	recExpEmptyScope := reqAs(userAID, http.MethodGet, fmt.Sprintf("/api/discovery/export-segments?format=json&unit_id=%d", dist2ID))
+	if recExpEmptyScope.Code != http.StatusOK {
+		t.Fatalf("export empty unit scope status = %d", recExpEmptyScope.Code)
+	}
+	var emptyScopeOut struct {
+		Segments []VisitedSegmentExportItem `json:"segments"`
+	}
+	_ = json.Unmarshal(recExpEmptyScope.Body.Bytes(), &emptyScopeOut)
+	if len(emptyScopeOut.Segments) != 0 {
+		t.Errorf("dist2ID unit scope should have 0 visited segments, got %d", len(emptyScopeOut.Segments))
+	}
+
+	recExpGeo := reqAs(userAID, http.MethodGet, "/api/discovery/export-segments?format=geojson")
+	if recExpGeo.Code != http.StatusOK {
+		t.Fatalf("export geojson status = %d: %s", recExpGeo.Code, recExpGeo.Body.String())
+	}
+	var geoOut struct {
+		Type     string `json:"type"`
+		Features []struct {
+			Type       string                   `json:"type"`
+			Properties VisitedSegmentExportItem `json:"properties"`
+		} `json:"features"`
+	}
+	if err := json.Unmarshal(recExpGeo.Body.Bytes(), &geoOut); err != nil {
+		t.Fatalf("unmarshal export geojson: %v", err)
+	}
+	if geoOut.Type != "FeatureCollection" || len(geoOut.Features) != 1 || geoOut.Features[0].Properties.EdgeID != edge1ID {
+		t.Errorf("export geojson = type=%s len=%d features=%+v, want FeatureCollection len=1 edge1ID=%d", geoOut.Type, len(geoOut.Features), geoOut.Features, edge1ID)
+	}
+
+	recExpB := reqAs(userBID, http.MethodGet, "/api/discovery/export-segments?format=json")
+	if recExpB.Code != http.StatusOK {
+		t.Fatalf("export userB status = %d", recExpB.Code)
+	}
+	var jsonOutB struct {
+		Segments []VisitedSegmentExportItem `json:"segments"`
+	}
+	_ = json.Unmarshal(recExpB.Body.Bytes(), &jsonOutB)
+	if len(jsonOutB.Segments) != 0 {
+		t.Errorf("userB export must contain 0 segments, got %d", len(jsonOutB.Segments))
 	}
 }

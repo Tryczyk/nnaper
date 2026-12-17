@@ -260,6 +260,7 @@ func main() {
 			protected.Get("/discovery/map-streets", discoveryService.HandleMapStreets)
 			protected.Get("/discovery/units", discoveryService.HandleUnits)
 			protected.Get("/discovery/search", discoveryService.HandleSearch)
+			protected.Get("/discovery/export-segments", discoveryService.HandleExportVisitedSegments)
 			protected.With(refreshLimiter.Middleware).Post("/discovery/refresh", discoveryService.HandleRefresh)
 		})
 	})
