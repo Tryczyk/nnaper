@@ -72,15 +72,13 @@ services:
        BASE=$${PBF%.osm.pbf};
        if [ ! -f $${BASE}.osrm.mldgr ]; then
          mkdir -p /tmp/osrm;
-         echo 'disk=/tmp/osrm/stxxl,24000,syscall' > /tmp/.stxxl;
-         export STXXLCFG=/tmp/.stxxl;
          LOCAL_PBF=/tmp/osrm/$$(basename $${PBF});
          LOCAL_BASE=$${LOCAL_PBF%.osm.pbf};
          cp $${PBF} $${LOCAL_PBF};
-         osrm-extract -p /opt/car.lua $${LOCAL_PBF};
-         osrm-partition $${LOCAL_BASE}.osrm;
-         osrm-customize $${LOCAL_BASE}.osrm;
-         cp $${LOCAL_BASE}.osrm.* /data/;
+         osrm-extract -t 2 -p /opt/car.lua $${LOCAL_PBF};
+         osrm-partition -t 2 $${LOCAL_BASE}.osrm;
+         osrm-customize -t 2 $${LOCAL_BASE}.osrm;
+         cp $${LOCAL_BASE}.osrm* /data/;
          rm -rf /tmp/osrm;
        fi;
        osrm-routed --algorithm mld $${BASE}.osrm"
