@@ -21,6 +21,8 @@
   .maplibregl-ctrl-bottom-left,
   #menu.collapsed ~ #map .maplibregl-ctrl-bottom-left,
   body:has(#route-planner-panel.active:not(.collapsed)) #map .maplibregl-ctrl-bottom-left,
+  body.live-center-open #menu ~ #map .maplibregl-ctrl-bottom-left,
+  body.live-center-open #menu.collapsed ~ #map .maplibregl-ctrl-bottom-left,
   body.live-center-open #map .maplibregl-ctrl-bottom-left {
     left: 10px !important;
   }

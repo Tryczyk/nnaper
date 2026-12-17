@@ -39,6 +39,8 @@ body:has(#route-planner-panel.active:not(.collapsed)) #map .maplibregl-ctrl-bott
   left: 294px !important;
 }
 
+body.live-center-open #menu ~ #map .maplibregl-ctrl-bottom-left,
+body.live-center-open #menu.collapsed ~ #map .maplibregl-ctrl-bottom-left,
 body.live-center-open #map .maplibregl-ctrl-bottom-left {
   left: 374px !important;
 }
@@ -335,6 +337,10 @@ body.playback-mode .maplibregl-ctrl-bottom-left {
   backdrop-filter: blur(8px);
   pointer-events: none;
   white-space: nowrap;
+  max-width: calc(100vw - 140px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-sizing: border-box;
 }
 
 .hidden,
