@@ -3,7 +3,6 @@ package routing
 import (
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,9 +14,7 @@ type Service struct {
 	pool           *pgxpool.Pool
 	osrmURL        string
 	httpClient     *http.Client
-	mu             sync.RWMutex
-	cachedEdges    []GraphEdge
-	cachedAt       time.Time
+	subgraphCache  *cache.LRU[[]GraphEdge]
 	traversedCache *cache.LRU[map[int64]bool]
 	sfGroup        singleflight.Group
 }
@@ -29,6 +26,9 @@ func NewService(pool *pgxpool.Pool, osrmURL string) *Service {
 		httpClient: &http.Client{
 			Timeout: 5 * time.Second,
 		},
+		subgraphCache: cache.NewLRU[[]GraphEdge](16, 64*1024*1024, 10*time.Minute, func(edges []GraphEdge) int64 {
+			return int64(len(edges))*256 + 64
+		}),
 		traversedCache: cache.NewLRU[map[int64]bool](128, 32*1024*1024, 2*time.Minute, func(m map[int64]bool) int64 {
 			return int64(len(m))*24 + 64
 		}),
@@ -37,10 +37,9 @@ func NewService(pool *pgxpool.Pool, osrmURL string) *Service {
 
 // InvalidateGraphCache clears cached road edges (e.g., after OSM PBF re-indexing).
 func (s *Service) InvalidateGraphCache() {
-	s.mu.Lock()
-	s.cachedEdges = nil
-	s.cachedAt = time.Time{}
-	s.mu.Unlock()
+	if s.subgraphCache != nil {
+		s.subgraphCache.Clear()
+	}
 }
 
 // InvalidateUserTraversed clears cached traversed-grid entries for a given user.

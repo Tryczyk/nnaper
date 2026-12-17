@@ -82,29 +82,30 @@ func (s *Service) getTraversedGrid(ctx context.Context, userID, profileID string
 	return grid
 }
 
-func (s *Service) ensureCachedEdges(ctx context.Context) ([]GraphEdge, error) {
-	s.mu.RLock()
-	if len(s.cachedEdges) > 0 && time.Since(s.cachedAt) < 15*time.Minute {
-		edges := s.cachedEdges
-		s.mu.RUnlock()
-		return edges, nil
-	}
-	s.mu.RUnlock()
+func (s *Service) loadEdgesInBBox(ctx context.Context, minLon, minLat, maxLon, maxLat float64) ([]GraphEdge, error) {
+	qMinLon := math.Floor(minLon*20.0) / 20.0
+	qMinLat := math.Floor(minLat*20.0) / 20.0
+	qMaxLon := math.Ceil(maxLon*20.0) / 20.0
+	qMaxLat := math.Ceil(maxLat*20.0) / 20.0
+	bboxKey := fmt.Sprintf("%.2f:%.2f:%.2f:%.2f", qMinLon, qMinLat, qMaxLon, qMaxLat)
 
-	ch := s.sfGroup.DoChan("ensureCachedEdges", func() (interface{}, error) {
-		s.mu.RLock()
-		if len(s.cachedEdges) > 0 && time.Since(s.cachedAt) < 15*time.Minute {
-			edges := s.cachedEdges
-			s.mu.RUnlock()
+	if s.subgraphCache != nil {
+		if edges, ok := s.subgraphCache.Get(bboxKey); ok {
 			return edges, nil
 		}
-		s.mu.RUnlock()
+	}
 
+	ch := s.sfGroup.DoChan(bboxKey, func() (interface{}, error) {
+		if s.subgraphCache != nil {
+			if edges, ok := s.subgraphCache.Get(bboxKey); ok {
+				return edges, nil
+			}
+		}
 		if s.pool == nil {
 			return nil, fmt.Errorf("brak połączenia z bazą")
 		}
 
-		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
 
 		rows, err := s.pool.Query(loadCtx, `
@@ -123,9 +124,10 @@ func (s *Service) ensureCachedEdges(ctx context.Context) ([]GraphEdge, error) {
 				r.crossings,
 				r.traffic_signals,
 				r.is_intersection,
-				ST_AsGeoJSON(r.geom)::text
+				ST_AsGeoJSON(r.geom, 6)::text
 			FROM osm_road_edges r
-		`)
+			WHERE r.geom && ST_MakeEnvelope($1, $2, $3, $4, 4326)
+		`, qMinLon, qMinLat, qMaxLon, qMaxLat)
 		if err != nil {
 			return nil, err
 		}
@@ -135,7 +137,7 @@ func (s *Service) ensureCachedEdges(ctx context.Context) ([]GraphEdge, error) {
 			Coordinates [][2]float64 `json:"coordinates"`
 		}
 
-		var allEdges []GraphEdge
+		var edges []GraphEdge
 		for rows.Next() {
 			var e GraphEdge
 			var geoStr string
@@ -150,19 +152,17 @@ func (s *Service) ensureCachedEdges(ctx context.Context) ([]GraphEdge, error) {
 			var gl geoLine
 			if json.Unmarshal([]byte(geoStr), &gl) == nil && len(gl.Coordinates) >= 2 {
 				e.Coords = gl.Coordinates
-				allEdges = append(allEdges, e)
+				edges = append(edges, e)
 			}
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
 
-		s.mu.Lock()
-		s.cachedEdges = allEdges
-		s.cachedAt = time.Now()
-		s.mu.Unlock()
-
-		return allEdges, nil
+		if s.subgraphCache != nil {
+			s.subgraphCache.Set(bboxKey, edges)
+		}
+		return edges, nil
 	})
 
 	select {
@@ -183,11 +183,6 @@ func (s *Service) loadSubgraphFromDB(
 ) (*Graph, error) {
 	if len(points) == 0 {
 		return nil, fmt.Errorf("brak punktów zakresu trasy")
-	}
-
-	allEdges, err := s.ensureCachedEdges(ctx)
-	if err != nil || len(allEdges) == 0 {
-		return nil, fmt.Errorf("brak krawędzi drogowych w bazie")
 	}
 
 	minLon, maxLon := points[0][0], points[0][0]
@@ -213,6 +208,11 @@ func (s *Service) loadSubgraphFromDB(
 	maxLon += padLon
 	minLat -= padLat
 	maxLat += padLat
+
+	allEdges, err := s.loadEdgesInBBox(ctx, minLon, minLat, maxLon, maxLat)
+	if err != nil || len(allEdges) == 0 {
+		return nil, fmt.Errorf("brak krawędzi drogowych w bazie")
+	}
 
 	travGrid := s.getTraversedGrid(ctx, userID, profileID)
 
