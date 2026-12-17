@@ -448,7 +448,10 @@ export function initParserManager() {
     renderQueueUI();
     if (dupPromptEl) dupPromptEl.style.display = 'none';
     if (progressSection) progressSection.style.display = 'none';
-    if (successBox) successBox.style.display = 'none';
+    if (successBox) {
+      successBox.style.display = 'none';
+      successBox.classList.remove('is-error', 'is-warn');
+    }
     if (btnViewMap) btnViewMap.style.display = 'none';
     if (dropzoneEl) dropzoneEl.style.display = 'block';
     const profBox = document.getElementById('parser-profile-box');
@@ -831,6 +834,10 @@ export function initParserManager() {
 
     if (successBox && successDetails) {
       successBox.style.display = 'block';
+      const isAllError = successfulFiles === 0 && failedFiles > 0;
+      const isPartialWarn = successfulFiles > 0 && failedFiles > 0;
+      successBox.classList.toggle('is-error', isAllError);
+      successBox.classList.toggle('is-warn', isPartialWarn);
       const iconEl = successBox.querySelector('.success-icon');
       const titleEl = successBox.querySelector('.success-title');
 
@@ -896,7 +903,10 @@ export function initParserManager() {
     if (btnAbort) btnAbort.style.display = 'inline-flex';
     if (btnClearQueue) btnClearQueue.disabled = true;
     if (btnViewMap) btnViewMap.style.display = 'none';
-    if (successBox) successBox.style.display = 'none';
+    if (successBox) {
+      successBox.style.display = 'none';
+      successBox.classList.remove('is-error', 'is-warn');
+    }
     if (progressSection) progressSection.style.display = 'block';
     if (dropzoneEl) dropzoneEl.style.display = 'none';
     const profBox = document.getElementById('parser-profile-box');
