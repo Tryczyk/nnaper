@@ -1,4 +1,4 @@
-import { apiJson } from '../../core/api.js';
+import { apiFetch, apiJson } from '../../core/api.js';
 import { BASEMAP_SOURCE_ID } from '../../core/config.js';
 import { setModalOpen, showToast } from '../../core/dom.js';
 import { events, EVENTS } from '../../core/events.js';
@@ -148,6 +148,7 @@ export function initDiscoveryManager(map) {
       });
       if (!state.isOpen) return;
       if (!state.isGlobalSearch) state.lastUnitsData = data;
+      updateExportButtonTooltip(els);
       renderLevelsBar(els.levelsBar, state.overviewLevels, state.level, state.isGlobalSearch);
       renderBreadcrumbs(els.breadcrumbs, els.btnBack, state, state.lastUnitsData);
       renderSummaryCard(els.summaryCard, state, data, state.overviewLevels);
@@ -326,6 +327,15 @@ export function initDiscoveryManager(map) {
     }
   }
 
+  function updateExportButtonTooltip(targetEls) {
+    if (!targetEls?.btnExport) return;
+    if (!state.isGlobalSearch && state.parentId !== null) {
+      targetEls.btnExport.title = 'Eksportuj odwiedzone segmenty OSM dla bieżącej jednostki';
+    } else {
+      targetEls.btnExport.title = 'Eksportuj wszystkie odwiedzone segmenty OSM';
+    }
+  }
+
   function resetUnauthState(els) {
     state.level = 'world';
     state.parentId = null;
@@ -362,6 +372,60 @@ export function initDiscoveryManager(map) {
       renderErrorBanner(els.errorBanner, `Odświeżanie nie powiodło się: ${err.message}`);
     } finally {
       els.btnRefresh.disabled = false;
+    }
+  });
+
+  els.btnExport?.addEventListener('click', async () => {
+    if (!isAuthenticated()) return;
+    const format = (els.exportFormatSelect?.value || 'csv').toLowerCase();
+    const params = new URLSearchParams({
+      profile_id: state.profileId || 'all',
+      format
+    });
+    if (!state.isGlobalSearch && state.parentId !== null) {
+      params.set('unit_id', String(state.parentId));
+    }
+
+    const origLabel = els.btnExport.textContent;
+    els.btnExport.disabled = true;
+    els.btnExport.textContent = 'Eksportowanie...';
+    renderErrorBanner(els.errorBanner, '');
+
+    try {
+      const res = await apiFetch(`/api/discovery/export-segments?${params.toString()}`, {
+        method: 'GET',
+        cache: 'no-store'
+      });
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try {
+          const errData = await res.json();
+          msg = errData.detail || errData.error || msg;
+        } catch {
+          // ignore non-JSON error body
+        }
+        throw new Error(msg);
+      }
+
+      const blob = await res.blob();
+      const disp = res.headers.get('Content-Disposition') || '';
+      const fnMatch = disp.match(/filename="([^"]+)"/i);
+      const filename = fnMatch ? fnMatch[1] : `nnaper_visited_osm_segments.${format}`;
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`Wyeksportowano odwiedzone segmenty OSM (${format.toUpperCase()}).`, 'success');
+    } catch (err) {
+      renderErrorBanner(els.errorBanner, `Eksport segmentów OSM nie powiódł się: ${err.message}`);
+    } finally {
+      els.btnExport.disabled = false;
+      els.btnExport.textContent = origLabel;
     }
   });
 

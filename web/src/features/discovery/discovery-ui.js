@@ -550,6 +550,8 @@ export function getDiscoveryEls() {
   return {
     modal: g('discovery-stats-modal'),
     profileSelect: g('discovery-profile-select'),
+    exportFormatSelect: g('discovery-export-format'),
+    btnExport: g('btn-discovery-export'),
     btnRefresh: g('btn-discovery-refresh'),
     btnClose: g('btn-close-discovery'),
     indexingBanner: g('discovery-indexing-banner'),

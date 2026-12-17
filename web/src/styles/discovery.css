@@ -630,3 +630,7 @@
   align-items: center;
   gap: 6px;
 }
+
+.discovery-export-select {
+  min-width: 82px;
+}
