@@ -90,7 +90,10 @@ func LoadConfig() *Config {
 		dataDir = "data"
 	}
 
-	uploadDir := filepath.Join(dataDir, "uploads")
+	uploadDir := strings.TrimSpace(os.Getenv("UPLOAD_DIR"))
+	if uploadDir == "" {
+		uploadDir = filepath.Join(dataDir, "uploads")
+	}
 	historyFile := filepath.Join(dataDir, "parsed_history.json")
 
 	maxSpeed := 1000.0
@@ -120,9 +123,7 @@ func LoadConfig() *Config {
 		}
 	}
 
-	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
-		log.Printf("[CONFIG WARNING] Nie udało się utworzyć katalogu uploadów %q: %v", uploadDir, err)
-	}
+	uploadDir = ensureWritableDir(uploadDir, filepath.Join(os.TempDir(), "nnaper-uploads"))
 
 	osmPbfPath := os.Getenv("OSM_PBF_PATH")
 	if osmPbfPath == "" {
@@ -262,4 +263,33 @@ func parseDotEnvValue(raw string) string {
 		return strings.TrimSpace(raw[:idx])
 	}
 	return raw
+}
+
+func ensureWritableDir(dir, fallback string) string {
+	if tryWritableDir(dir) {
+		return dir
+	}
+	if fallback != "" && fallback != dir && tryWritableDir(fallback) {
+		log.Printf("[CONFIG WARNING] Katalog %q nie jest zapisywalny, używam katalogu zastępczego %q", dir, fallback)
+		return fallback
+	}
+	log.Printf("[CONFIG WARNING] Katalog uploadów %q nie jest zapisywalny (brak działającego katalogu zastępczego %q)", dir, fallback)
+	return dir
+}
+
+func tryWritableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".nnaper-write-check-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
 }

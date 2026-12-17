@@ -66,3 +66,25 @@ func TestLoadDotEnvRespectsExplicitEmpty(t *testing.T) {
 		t.Fatalf("explicit empty env should not be overwritten, got %q", got)
 	}
 }
+
+func TestLoadConfigUploadDirOverrideAndFallback(t *testing.T) {
+	customDir := filepath.Join(t.TempDir(), "custom_uploads")
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("UPLOAD_DIR", customDir)
+
+	cfg := LoadConfig()
+	if cfg.UploadDir != customDir {
+		t.Fatalf("expected custom UploadDir %q, got %q", customDir, cfg.UploadDir)
+	}
+
+	blockerFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockerFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unwritable := filepath.Join(blockerFile, "uploads")
+	fallback := filepath.Join(t.TempDir(), "fallback_uploads")
+	got := ensureWritableDir(unwritable, fallback)
+	if got != fallback {
+		t.Fatalf("expected fallback UploadDir %q, got %q", fallback, got)
+	}
+}
