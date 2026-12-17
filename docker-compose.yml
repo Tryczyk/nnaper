@@ -2,7 +2,7 @@ services:
   db:
     image: postgis/postgis:16-3.4
     container_name: nnaper_db
-    shm_size: 256mb
+    shm_size: 1gb
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-nnaper}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-nnaper}
@@ -39,7 +39,7 @@ services:
       - SESSION_TTL_DAYS=${SESSION_TTL_DAYS:-30}
       - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-100}
       - OSRM_URL=http://osrm:5000
-      - OSM_PBF_PATH=/app/osm_data/${OSM_FILE_NAME:-pomorskie.osm.pbf}
+      - OSM_PBF_PATH=/app/osm_data/${OSM_FILE_NAME:-poland.osm.pbf}
       - OSM_AUTO_UPDATE_ENABLED=${OSM_AUTO_UPDATE_ENABLED:-true}
       - OSM_PREFERRED_HOUR=${OSM_PREFERRED_HOUR:-3}
       - OSM_RETRY_INTERVAL_MINUTES=${OSM_RETRY_INTERVAL_MINUTES:-15}
@@ -64,16 +64,20 @@ services:
     ports:
       - "127.0.0.1:${OSRM_PORT:-5000}:5000"
     environment:
-      - OSM_FILE_NAME=${OSM_FILE_NAME:-pomorskie.osm.pbf}
+      - OSM_FILE_NAME=${OSM_FILE_NAME:-poland.osm.pbf}
     entrypoint: ["/bin/sh", "-c"]
     command: >
       "set -e;
        PBF=/data/$${OSM_FILE_NAME};
        BASE=$${PBF%.osm.pbf};
        if [ ! -f $${BASE}.osrm.mldgr ]; then
+         mkdir -p /data/tmp/osrm;
+         echo 'disk=/data/tmp/osrm/stxxl,24000,syscall' > /tmp/.stxxl;
+         export STXXLCFG=/tmp/.stxxl;
          osrm-extract -p /opt/car.lua $${PBF};
          osrm-partition $${BASE}.osrm;
          osrm-customize $${BASE}.osrm;
+         rm -rf /data/tmp/osrm;
        fi;
        osrm-routed --algorithm mld $${BASE}.osrm"
     depends_on:
@@ -87,9 +91,9 @@ services:
     volumes:
       - ./osm_data:/data
     environment:
-      - OSM_FILE_NAME=${OSM_FILE_NAME:-pomorskie.osm.pbf}
-      - PMTILES_FILE=${PMTILES_FILE:-pomorskie.pmtiles}
-      - OSM_DOWNLOAD_BASE_URL=${OSM_DOWNLOAD_BASE_URL:-https://download.geofabrik.de/europe/poland}
+      - OSM_FILE_NAME=${OSM_FILE_NAME:-poland.osm.pbf}
+      - PMTILES_FILE=${PMTILES_FILE:-poland.pmtiles}
+      - OSM_DOWNLOAD_BASE_URL=${OSM_DOWNLOAD_BASE_URL:-https://download.geofabrik.de/europe}
     entrypoint: ["/bin/sh", "-c"]
     command: >
       "if [ -f /data/$${PMTILES_FILE} ] || [ -f /data/$${OSM_FILE_NAME} ]; then
@@ -111,8 +115,8 @@ services:
         condition: service_completed_successfully
     environment:
       - JAVA_OPTS=${PLANETILER_JAVA_OPTS:--Xmx4g}
-      - OSM_FILE_NAME=${OSM_FILE_NAME:-pomorskie.osm.pbf}
-      - PMTILES_FILE=${PMTILES_FILE:-pomorskie.pmtiles}
+      - OSM_FILE_NAME=${OSM_FILE_NAME:-poland.osm.pbf}
+      - PMTILES_FILE=${PMTILES_FILE:-poland.pmtiles}
     volumes:
       - ./osm_data:/data
     entrypoint: ["/bin/sh", "-c"]
@@ -126,8 +130,10 @@ services:
          exit 0;
        fi;
        echo '[DOCKER] Brak poprawnego archiwum PMTiles. Uruchamiam Planetiler.';
-       java -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/data/$${PMTILES_FILE} ||
-       java -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/data/$${PMTILES_FILE} --download"
+       mkdir -p /data/tmp/planetiler;
+       (java -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/data/$${PMTILES_FILE} --storage=mmap --nodemap-type=array --tmpdir=/data/tmp/planetiler ||
+       java -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/data/$${PMTILES_FILE} --storage=mmap --nodemap-type=array --tmpdir=/data/tmp/planetiler --download) &&
+       rm -rf /data/tmp/planetiler"
 
   tiles-server:
     build:
@@ -152,7 +158,7 @@ services:
       - PHOTON_URL=${PHOTON_URL:-/api/geocode}
       - PHOTON_BBOX=${PHOTON_BBOX:-}
       - PHOTON_SEARCH_LIMIT=${PHOTON_SEARCH_LIMIT:-50}
-      - PMTILES_FILE=${PMTILES_FILE:-pomorskie.pmtiles}
+      - PMTILES_FILE=${PMTILES_FILE:-poland.pmtiles}
     restart: unless-stopped
 
 volumes:

@@ -128,7 +128,7 @@ func LoadConfig() *Config {
 	if osmPbfPath == "" {
 		osmFileName := filepath.Base(strings.TrimSpace(os.Getenv("OSM_FILE_NAME")))
 		if osmFileName == "" || osmFileName == "." || osmFileName == string(filepath.Separator) {
-			osmFileName = "pomorskie.osm.pbf"
+			osmFileName = "poland.osm.pbf"
 		}
 		osmPbfPath = filepath.Join("osm_data", osmFileName)
 	}

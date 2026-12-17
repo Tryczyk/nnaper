@@ -46,7 +46,7 @@ window.NNAPER_CONFIG = Object.assign(window.NNAPER_CONFIG || {}, {
   PHOTON_URL: '{$PHOTON_URL:/api/geocode}',
   PHOTON_BBOX: '{$PHOTON_BBOX:}',
   PHOTON_SEARCH_LIMIT: {$PHOTON_SEARCH_LIMIT:50},
-  PMTILES_FILE: '{$PMTILES_FILE:pomorskie.pmtiles}'
+  PMTILES_FILE: '{$PMTILES_FILE:poland.pmtiles}'
 });
 EOF 200
     }

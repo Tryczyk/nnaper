@@ -27,7 +27,7 @@ function nnaperDevAssetsPlugin() {
               `  PHOTON_URL: '/api/geocode',\n` +
               `  PHOTON_BBOX: '',\n` +
               `  PHOTON_SEARCH_LIMIT: 50,\n` +
-              `  PMTILES_FILE: '${process.env.PMTILES_FILE || 'pomorskie.pmtiles'}'\n` +
+              `  PMTILES_FILE: '${process.env.PMTILES_FILE || 'poland.pmtiles'}'\n` +
               `});\n`
           );
           return;

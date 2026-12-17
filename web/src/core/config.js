@@ -7,7 +7,7 @@ const DEFAULT_CONFIG = Object.freeze({
   PHOTON_URL: '/api/geocode',
   PHOTON_BBOX: '',
   PHOTON_SEARCH_LIMIT: 50,
-  PMTILES_FILE: 'pomorskie.pmtiles',
+  PMTILES_FILE: 'poland.pmtiles',
   GLYPHS_URL: 'https://fonts.openmaptiles.org/{fontstack}/{range}.pbf',
   TERRAIN_TILES_URL: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
 });
