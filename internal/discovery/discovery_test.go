@@ -604,3 +604,159 @@ func TestDiscoveryCoverageAndAPI_DB(t *testing.T) {
 		t.Errorf("userB export must contain 0 segments, got %d", len(jsonOutB.Segments))
 	}
 }
+
+func TestDiscoveryMultiProfileUserRoadCoverageSync_DB(t *testing.T) {
+	pool := openTestPool(t)
+	ctx := context.Background()
+	suffix := fmt.Sprintf("mp_%d", time.Now().UnixNano())
+
+	var userAID, userBID, profA1, profA2, profB1 string
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash) VALUES ($1, 'h') RETURNING user_id::text;`, "disc_"+suffix+"_a").Scan(&userAID); err != nil {
+		t.Fatalf("insert userA: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash) VALUES ($1, 'h') RETURNING user_id::text;`, "disc_"+suffix+"_b").Scan(&userBID); err != nil {
+		t.Fatalf("insert userB: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO profiles (user_id, name) VALUES ($1::uuid, 'p1') RETURNING profile_id::text;`, userAID).Scan(&profA1); err != nil {
+		t.Fatalf("insert profA1: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO profiles (user_id, name) VALUES ($1::uuid, 'p2') RETURNING profile_id::text;`, userAID).Scan(&profA2); err != nil {
+		t.Fatalf("insert profA2: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO profiles (user_id, name) VALUES ($1::uuid, 'pb') RETURNING profile_id::text;`, userBID).Scan(&profB1); err != nil {
+		t.Fatalf("insert profB1: %v", err)
+	}
+
+	var commID, streetID, edge1ID, edge2ID int64
+	t.Cleanup(func() {
+		cCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = pool.Exec(cCtx, `DELETE FROM osm_road_edges WHERE edge_id = ANY($1::bigint[]);`, []int64{edge1ID, edge2ID})
+		_, _ = pool.Exec(cCtx, `DELETE FROM osm_streets WHERE street_id = $1;`, streetID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM osm_admin_units WHERE unit_id = $1;`, commID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM users WHERE user_id = ANY($1::uuid[]);`, []string{userAID, userBID})
+	})
+
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO osm_admin_units (
+			unit_key, osm_type, level, level_order, name, name_normalized, parent_id,
+			is_synthetic, has_full_osm_data, total_length_m, total_edges_count, total_streets_count, child_units_count
+		) VALUES ($1, 'synthetic', 'commune', 6, $2, $2, NULL, FALSE, TRUE, 200.0, 2, 1, 0)
+		RETURNING unit_id;
+	`, "mp_comm_"+suffix, "mpcomm_"+suffix).Scan(&commID); err != nil {
+		t.Fatalf("insert comm: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO osm_road_edges (osm_way_id, source_node, target_node, highway, name, length_m, speed_kmh, duration_s, geom)
+		VALUES (910001, 10, 11, 'residential', $1, 100.0, 50, 7.2, ST_GeomFromText('LINESTRING(11.0000 -70.0000, 11.00263 -70.0000)', 4326))
+		RETURNING edge_id;
+	`, "Ul. Multi "+suffix).Scan(&edge1ID); err != nil {
+		t.Fatalf("insert edge1: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO osm_road_edges (osm_way_id, source_node, target_node, highway, name, length_m, speed_kmh, duration_s, geom)
+		VALUES (910002, 11, 12, 'residential', $1, 100.0, 50, 7.2, ST_GeomFromText('LINESTRING(11.00263 -70.0000, 11.00526 -70.0000)', 4326))
+		RETURNING edge_id;
+	`, "Ul. Multi "+suffix).Scan(&edge2ID); err != nil {
+		t.Fatalf("insert edge2: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO osm_streets (street_key, name, name_normalized, commune_id, parent_unit_id, total_length_m, segments_count)
+		VALUES ($1, $2, $3, $4, $4, 200.0, 2)
+		RETURNING street_id;
+	`, "mp_st_"+suffix, "Ul. Multi "+suffix, "ul. multi "+suffix, commID).Scan(&streetID); err != nil {
+		t.Fatalf("insert street: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO osm_road_edge_admin (edge_id, commune_id, street_id) VALUES ($1, $3, $4), ($2, $3, $4);
+	`, edge1ID, edge2ID, commID, streetID); err != nil {
+		t.Fatalf("insert edge admin: %v", err)
+	}
+
+	// Prof A1 covers edge1 (~98m); Prof B1 (other user) has epochs on edge2.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO epochs (profile_id, timestamp, geom, geom_snapped, geom_line) VALUES
+		($1::uuid, NOW() - INTERVAL '23 seconds', ST_SetSRID(ST_MakePoint(11.0000, -70.0000), 4326), ST_SetSRID(ST_MakePoint(11.0000, -70.0000), 4326), ST_GeomFromText('LINESTRING(11.0000 -70.0000, 11.0008 -70.0000)', 4326)),
+		($1::uuid, NOW() - INTERVAL '22 seconds', ST_SetSRID(ST_MakePoint(11.0008, -70.0000), 4326), ST_SetSRID(ST_MakePoint(11.0016, -70.0000), 4326), ST_GeomFromText('LINESTRING(11.0008 -70.0000, 11.0016 -70.0000)', 4326)),
+		($1::uuid, NOW() - INTERVAL '21 seconds', ST_SetSRID(ST_MakePoint(11.0020, -70.0000), 4326), ST_SetSRID(ST_MakePoint(11.0020, -70.0000), 4326), ST_GeomFromText('LINESTRING(11.0016 -70.0000, 11.0020 -70.0000)', 4326)),
+		($2::uuid, NOW() - INTERVAL '15 seconds', ST_SetSRID(ST_MakePoint(11.00263, -70.0000), 4326), ST_SetSRID(ST_MakePoint(11.00263, -70.0000), 4326), ST_GeomFromText('LINESTRING(11.00263 -70.0000, 11.0034 -70.0000)', 4326)),
+		($2::uuid, NOW() - INTERVAL '14 seconds', ST_SetSRID(ST_MakePoint(11.0046, -70.0000), 4326), ST_SetSRID(ST_MakePoint(11.0046, -70.0000), 4326), ST_GeomFromText('LINESTRING(11.0034 -70.0000, 11.0046 -70.0000)', 4326));
+	`, profA1, profB1); err != nil {
+		t.Fatalf("insert initial epochs: %v", err)
+	}
+
+	svc := NewService(pool, "")
+	callUnits := func(userID, scope string) UnitsResponse {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/discovery/units?level=commune&q=%s&profile_id=%s", "mpcomm_"+suffix, scope), nil)
+		req = req.WithContext(context.WithValue(req.Context(), auth.UserContextKey, &auth.User{UserID: userID, Username: "u"}))
+		rec := httptest.NewRecorder()
+		svc.HandleUnits(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("HandleUnits(%s) = %d: %s", scope, rec.Code, rec.Body.String())
+		}
+		var resp UnitsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode units: %v", err)
+		}
+		return resp
+	}
+
+	// Verify initial all-profile coverage reflects only profA1 (~100m), completely isolated from userB (~100m on edge2).
+	uAll1 := callUnits(userAID, "all")
+	if len(uAll1.Items) != 1 || uAll1.Items[0].CoveredLengthM < 90 || uAll1.Items[0].CoveredLengthM > 100.5 {
+		t.Fatalf("expected userA initial all-profile coverage ~100m, got %+v", uAll1.Items)
+	}
+
+	// Insert epochs directly via SQL on profA2 covering edge2 -> DB trigger must mark user_discovery_sync dirty!
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO epochs (profile_id, timestamp, geom, geom_snapped, geom_line) VALUES
+		($1::uuid, NOW() - INTERVAL '10 seconds', ST_SetSRID(ST_MakePoint(11.00263, -70.0000), 4326), ST_SetSRID(ST_MakePoint(11.00263, -70.0000), 4326), ST_GeomFromText('LINESTRING(11.00263 -70.0000, 11.0034 -70.0000)', 4326)),
+		($1::uuid, NOW() - INTERVAL '9 seconds', ST_SetSRID(ST_MakePoint(11.0034, -70.0000), 4326), ST_SetSRID(ST_MakePoint(11.0042, -70.0000), 4326), ST_GeomFromText('LINESTRING(11.0034 -70.0000, 11.0042 -70.0000)', 4326)),
+		($1::uuid, NOW() - INTERVAL '8 seconds', ST_SetSRID(ST_MakePoint(11.0046, -70.0000), 4326), ST_SetSRID(ST_MakePoint(11.0046, -70.0000), 4326), ST_GeomFromText('LINESTRING(11.0042 -70.0000, 11.0046 -70.0000)', 4326));
+	`, profA2); err != nil {
+		t.Fatalf("insert profA2 epochs: %v", err)
+	}
+	var userDirty bool
+	if err := pool.QueryRow(ctx, `SELECT is_dirty FROM user_discovery_sync WHERE user_id = $1::uuid;`, userAID).Scan(&userDirty); err != nil || !userDirty {
+		t.Fatalf("expected trigger to set user_discovery_sync.is_dirty=true after epoch insert, err=%v dirty=%v", err, userDirty)
+	}
+
+	uAll2 := callUnits(userAID, "all")
+	if len(uAll2.Items) != 1 || uAll2.Items[0].CoveredLengthM < 190 || uAll2.Items[0].CoveredLengthM > 200.5 {
+		t.Fatalf("expected userA all-profile coverage ~200m after profA2 insert, got %+v", uAll2.Items)
+	}
+	// Verify equivalence with raw MAX(covered_m) union over profile_road_coverage.
+	var expectedUnionM float64
+	_ = pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(m), 0) FROM (
+			SELECT MAX(prc.covered_m) AS m
+			FROM profile_road_coverage prc
+			JOIN profiles p ON p.profile_id = prc.profile_id
+			WHERE p.user_id = $1::uuid
+			GROUP BY prc.edge_id
+		) q;
+	`, userAID).Scan(&expectedUnionM)
+	if math.Abs(uAll2.Items[0].CoveredLengthM-RoundMetric(expectedUnionM)) > 0.2 {
+		t.Fatalf("all-profile mismatch: got %v, want %v", uAll2.Items[0].CoveredLengthM, RoundMetric(expectedUnionM))
+	}
+
+	// Delete profA2 directly -> trigger on profiles must invalidate user_discovery_sync, shrinking all-profile back to ~100m.
+	if _, err := pool.Exec(ctx, `DELETE FROM profiles WHERE profile_id = $1::uuid;`, profA2); err != nil {
+		t.Fatalf("delete profA2: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT is_dirty FROM user_discovery_sync WHERE user_id = $1::uuid;`, userAID).Scan(&userDirty); err != nil || !userDirty {
+		t.Fatalf("expected trigger to set user_discovery_sync.is_dirty=true after profile delete, err=%v dirty=%v", err, userDirty)
+	}
+	uAll3 := callUnits(userAID, "all")
+	if len(uAll3.Items) != 1 || uAll3.Items[0].CoveredLengthM < 90 || uAll3.Items[0].CoveredLengthM > 100.5 {
+		t.Fatalf("expected userA all-profile coverage ~100m after profA2 delete, got %+v", uAll3.Items)
+	}
+
+	// Verify strict user isolation in user_road_coverage (userA has 1 row: edge1ID; userB still untouched with 0 user_road_coverage rows until queried).
+	var userACovRows, userBCovRows int64
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM user_road_coverage WHERE user_id = $1::uuid;`, userAID).Scan(&userACovRows)
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM user_road_coverage WHERE user_id = $1::uuid;`, userBID).Scan(&userBCovRows)
+	if userACovRows != 1 || userBCovRows != 0 {
+		t.Fatalf("isolation check: userACovRows=%d (want 1), userBCovRows=%d (want 0)", userACovRows, userBCovRows)
+	}
+}

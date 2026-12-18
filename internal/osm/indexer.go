@@ -234,7 +234,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 			SET LOCAL work_mem = '64MB';
 			SET LOCAL maintenance_work_mem = '256MB';
 			TRUNCATE TABLE osm_infrastructure, osm_pois, osm_addresses, osm_road_edges,
-			               osm_road_edge_admin, osm_streets, osm_admin_units, profile_road_coverage
+			               osm_road_edge_admin, osm_streets, osm_admin_units, profile_road_coverage, user_road_coverage
 			RESTART IDENTITY CASCADE;
 		`); err != nil {
 			return fmt.Errorf("błąd czyszczenia tabel OSM: %w", err)
@@ -244,6 +244,12 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 			SET is_dirty = TRUE, synced_epochs_cnt = 0, sync_version = sync_version + 1;
 		`); err != nil {
 			return fmt.Errorf("błąd resetowania profile_discovery_sync: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE user_discovery_sync
+			SET is_dirty = TRUE, sync_version = sync_version + 1;
+		`); err != nil {
+			return fmt.Errorf("błąd resetowania user_discovery_sync: %w", err)
 		}
 
 		stager, err := newOSMBatchStager(ctx, tx)

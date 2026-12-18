@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"nnaper/internal/osm"
@@ -29,17 +30,13 @@ type ancestorChain struct {
 
 func userEdgeCovCTE(profileID string) string {
 	if profileID != "" {
-		return `SELECT prc.edge_id, LEAST(r.length_m, prc.covered_m) AS covered_m
+		return `SELECT prc.edge_id, prc.covered_m
 			FROM profile_road_coverage prc
-			JOIN osm_road_edges r ON r.edge_id = prc.edge_id
 			WHERE prc.profile_id = $1::uuid`
 	}
-	return `SELECT prc.edge_id, LEAST(r.length_m, MAX(prc.covered_m)) AS covered_m
-		FROM profile_road_coverage prc
-		JOIN profiles p ON p.profile_id = prc.profile_id
-		JOIN osm_road_edges r ON r.edge_id = prc.edge_id
-		WHERE p.user_id = $1::uuid
-		GROUP BY prc.edge_id, r.length_m`
+	return `SELECT urc.edge_id, urc.covered_m
+		FROM user_road_coverage urc
+		WHERE urc.user_id = $1::uuid`
 }
 
 func scopeArg(userID, profileID string) string {
@@ -77,9 +74,28 @@ func (s *Service) indexingOverviewResponse(profileLabel string) *OverviewRespons
 	}
 }
 
-func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileLabel string) (*OverviewResponse, error) {
-	fileName := ""
-	_ = s.pool.QueryRow(ctx, `SELECT file_name FROM osm_import_meta ORDER BY imported_at DESC LIMIT 1;`).Scan(&fileName)
+func (s *Service) getOSMDatasetStats(ctx context.Context) (*osmDatasetStats, error) {
+	var fileName, importedAt string
+	var maxUnitID, maxStreetID, maxEdgeID int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE((SELECT file_name FROM osm_import_meta ORDER BY imported_at DESC LIMIT 1), ''),
+			COALESCE((SELECT imported_at::text FROM osm_import_meta ORDER BY imported_at DESC LIMIT 1), ''),
+			COALESCE((SELECT MAX(unit_id) FROM osm_admin_units), 0),
+			COALESCE((SELECT MAX(street_id) FROM osm_streets), 0),
+			COALESCE((SELECT MAX(edge_id) FROM osm_road_edges), 0);
+	`).Scan(&fileName, &importedAt, &maxUnitID, &maxStreetID, &maxEdgeID); err != nil {
+		return nil, err
+	}
+	sig := fmt.Sprintf("%s|%s|%d|%d|%d", fileName, importedAt, maxUnitID, maxStreetID, maxEdgeID)
+
+	s.osmStatsMu.RLock()
+	cached := s.osmStats
+	s.osmStatsMu.RUnlock()
+	if cached != nil && cached.Signature == sig && time.Since(cached.CachedAt) < 2*time.Minute {
+		return cached, nil
+	}
+
 	if strings.TrimSpace(fileName) == "" && strings.TrimSpace(s.pbfPath) != "" {
 		fileName = filepath.Base(s.pbfPath)
 	}
@@ -88,29 +104,20 @@ func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileL
 	}
 
 	var adminUnitsCnt, streetsCnt, edgesCnt int64
+	var streetsTotalLen float64
 	var hasRealUnits bool
 	if err := s.pool.QueryRow(ctx, `
 		SELECT
 			(SELECT count(*) FROM osm_admin_units),
 			(SELECT count(*) FROM osm_streets),
+			(SELECT COALESCE(SUM(total_length_m), 0) FROM osm_streets),
 			(SELECT count(*) FROM osm_road_edges),
 			EXISTS(SELECT 1 FROM osm_admin_units WHERE is_synthetic = FALSE);
-	`).Scan(&adminUnitsCnt, &streetsCnt, &edgesCnt, &hasRealUnits); err != nil {
+	`).Scan(&adminUnitsCnt, &streetsCnt, &streetsTotalLen, &edgesCnt, &hasRealUnits); err != nil {
 		return nil, err
 	}
 
-	levels := AllLevels()
-	overviewMap := make(map[int]*LevelOverview, len(levels))
-	outLevels := make([]LevelOverview, len(levels))
-	for i, li := range levels {
-		outLevels[i] = LevelOverview{
-			Level:      li.Level,
-			Label:      li.Label,
-			LevelOrder: li.Order,
-		}
-		overviewMap[li.Order] = &outLevels[i]
-	}
-
+	levelTotals := make(map[int]osmLevelTotals, 8)
 	rows, err := s.pool.Query(ctx, `
 		SELECT level_order, COUNT(*)::bigint, COALESCE(SUM(total_length_m), 0), COALESCE(BOOL_AND(has_full_osm_data), FALSE)
 		FROM osm_admin_units
@@ -124,18 +131,14 @@ func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileL
 		var totalUnits int64
 		var totalLen float64
 		var fullData bool
-		if err := rows.Scan(&order, &totalUnits, &totalLen, &fullData); err != nil {
+		if scanErr := rows.Scan(&order, &totalUnits, &totalLen, &fullData); scanErr != nil {
 			rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-			return nil, err
+			return nil, scanErr
 		}
-		if lo, ok := overviewMap[order]; ok {
-			lo.TotalUnits = totalUnits
-			lo.TotalLengthM = RoundMetric(totalLen)
-			lo.HasData = totalUnits > 0
-			lo.HasFullOSMData = totalUnits > 0 && fullData
+		levelTotals[order] = osmLevelTotals{
+			TotalUnits:     totalUnits,
+			TotalLengthM:   totalLen,
+			HasFullOSMData: fullData,
 		}
 	}
 	rows.Close()
@@ -143,26 +146,85 @@ func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileL
 		return nil, err
 	}
 
+	next := &osmDatasetStats{
+		Signature:       sig,
+		FileName:        fileName,
+		AdminUnitsCount: adminUnitsCnt,
+		StreetsCount:    streetsCnt,
+		EdgesCount:      edgesCnt,
+		HasRealUnits:    hasRealUnits,
+		StreetsTotalLen: streetsTotalLen,
+		LevelTotals:     levelTotals,
+		CachedAt:        time.Now(),
+	}
+	s.osmStatsMu.Lock()
+	s.osmStats = next
+	s.osmStatsMu.Unlock()
+	return next, nil
+}
+
+func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileLabel string) (*OverviewResponse, error) {
+	ds, err := s.getOSMDatasetStats(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	levels := AllLevels()
+	overviewMap := make(map[int]*LevelOverview, len(levels))
+	outLevels := make([]LevelOverview, len(levels))
+	for i, li := range levels {
+		outLevels[i] = LevelOverview{
+			Level:      li.Level,
+			Label:      li.Label,
+			LevelOrder: li.Order,
+		}
+		if lt, ok := ds.LevelTotals[li.Order]; ok {
+			outLevels[i].TotalUnits = lt.TotalUnits
+			outLevels[i].TotalLengthM = RoundMetric(lt.TotalLengthM)
+			outLevels[i].HasData = lt.TotalUnits > 0
+			outLevels[i].HasFullOSMData = lt.TotalUnits > 0 && lt.HasFullOSMData
+		}
+		overviewMap[li.Order] = &outLevels[i]
+	}
+
 	arg := scopeArg(userID, profileID)
 	covSQL := fmt.Sprintf(`
 		WITH user_edge_cov AS (%s),
-		unit_cov AS (
-			SELECT v.level_order, v.unit_id, SUM(uec.covered_m) AS cov_m
+		edge_admin AS MATERIALIZED (
+			SELECT a.world_id, a.continent_id, a.country_id, a.voivodeship_id,
+			       a.county_id, a.commune_id, a.locality_id, a.district_id, a.street_id,
+			       uec.covered_m
 			FROM user_edge_cov uec
 			JOIN osm_road_edge_admin a ON a.edge_id = uec.edge_id
+		),
+		unit_cov AS (
+			SELECT v.level_order, v.unit_id, SUM(ea.covered_m) AS cov_m
+			FROM edge_admin ea
 			CROSS JOIN LATERAL (
-				VALUES (1, a.world_id), (2, a.continent_id), (3, a.country_id), (4, a.voivodeship_id),
-				       (5, a.county_id), (6, a.commune_id), (7, a.locality_id), (8, a.district_id)
+				VALUES (1, ea.world_id), (2, ea.continent_id), (3, ea.country_id), (4, ea.voivodeship_id),
+				       (5, ea.county_id), (6, ea.commune_id), (7, ea.locality_id), (8, ea.district_id)
 			) AS v(level_order, unit_id)
 			WHERE v.unit_id IS NOT NULL
 			GROUP BY v.level_order, v.unit_id
+		),
+		street_cov AS (
+			SELECT ea.street_id, SUM(ea.covered_m) AS cov_m
+			FROM edge_admin ea
+			WHERE ea.street_id IS NOT NULL
+			GROUP BY ea.street_id
 		)
 		SELECT uc.level_order,
 			COUNT(*) FILTER (WHERE LEAST(u.total_length_m, uc.cov_m) > 0)::bigint,
 			COALESCE(SUM(LEAST(u.total_length_m, uc.cov_m)), 0)
 		FROM unit_cov uc
 		JOIN osm_admin_units u ON u.unit_id = uc.unit_id
-		GROUP BY uc.level_order;
+		GROUP BY uc.level_order
+		UNION ALL
+		SELECT 9,
+			COALESCE(COUNT(*) FILTER (WHERE LEAST(st.total_length_m, sc.cov_m) > 0)::bigint, 0),
+			COALESCE(SUM(LEAST(st.total_length_m, sc.cov_m)), 0)
+		FROM street_cov sc
+		JOIN osm_streets st ON st.street_id = sc.street_id;
 	`, userEdgeCovCTE(profileID))
 	covRows, err := s.pool.Query(ctx, covSQL, arg)
 	if err != nil {
@@ -174,13 +236,16 @@ func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileL
 		var covered float64
 		if err := covRows.Scan(&order, &visited, &covered); err != nil {
 			covRows.Close()
-	if err := covRows.Err(); err != nil {
-		return nil, err
-	}
 			return nil, err
 		}
 		if lo, ok := overviewMap[order]; ok {
 			lo.VisitedUnits = visited
+			if order == 9 {
+				lo.TotalUnits = ds.StreetsCount
+				lo.TotalLengthM = RoundMetric(ds.StreetsTotalLen)
+				lo.HasData = ds.StreetsCount > 0
+				lo.HasFullOSMData = ds.StreetsCount > 0 && ds.HasRealUnits
+			}
 			lo.CoveredLengthM = ClampCoveredLength(covered, lo.TotalLengthM)
 			lo.CoveragePercent = ClampCoveragePercent(lo.CoveredLengthM, lo.TotalLengthM)
 		}
@@ -190,45 +255,22 @@ func (s *Service) queryOverview(ctx context.Context, userID, profileID, profileL
 		return nil, err
 	}
 
-	var stTotalUnits, stVisited int64
-	var stTotalLen, stCovered float64
-	streetSQL := fmt.Sprintf(`
-		WITH user_edge_cov AS (%s),
-		street_cov AS (
-			SELECT a.street_id, SUM(uec.covered_m) AS cov_m
-			FROM user_edge_cov uec
-			JOIN osm_road_edge_admin a ON a.edge_id = uec.edge_id
-			WHERE a.street_id IS NOT NULL
-			GROUP BY a.street_id
-		)
-		SELECT
-			(SELECT COUNT(*)::bigint FROM osm_streets),
-			(SELECT COALESCE(SUM(total_length_m), 0) FROM osm_streets),
-			COALESCE((SELECT COUNT(*) FILTER (WHERE LEAST(s.total_length_m, sc.cov_m) > 0)::bigint FROM street_cov sc JOIN osm_streets s ON s.street_id = sc.street_id), 0),
-			COALESCE((SELECT SUM(LEAST(s.total_length_m, sc.cov_m)) FROM street_cov sc JOIN osm_streets s ON s.street_id = sc.street_id), 0);
-	`, userEdgeCovCTE(profileID))
-	if err := s.pool.QueryRow(ctx, streetSQL, arg).Scan(&stTotalUnits, &stTotalLen, &stVisited, &stCovered); err != nil {
-		return nil, err
-	}
-	if lo := overviewMap[9]; lo != nil {
-		lo.TotalUnits = stTotalUnits
-		lo.VisitedUnits = stVisited
-		lo.TotalLengthM = RoundMetric(stTotalLen)
-		lo.CoveredLengthM = ClampCoveredLength(stCovered, lo.TotalLengthM)
-		lo.CoveragePercent = ClampCoveragePercent(lo.CoveredLengthM, lo.TotalLengthM)
-		lo.HasData = stTotalUnits > 0
-		lo.HasFullOSMData = stTotalUnits > 0 && hasRealUnits
+	if lo := overviewMap[9]; lo != nil && lo.TotalUnits == 0 && ds.StreetsCount > 0 {
+		lo.TotalUnits = ds.StreetsCount
+		lo.TotalLengthM = RoundMetric(ds.StreetsTotalLen)
+		lo.HasData = true
+		lo.HasFullOSMData = ds.HasRealUnits
 	}
 
 	return &OverviewResponse{
 		ProfileID: profileLabel,
 		OSMDataset: OSMDatasetInfo{
-			FileName:           fileName,
-			Indexed:            adminUnitsCnt > 0,
+			FileName:           ds.FileName,
+			Indexed:            ds.AdminUnitsCount > 0,
 			IndexingInProgress: osm.IsBoundariesIndexing(),
-			AdminUnitsCount:    adminUnitsCnt,
-			StreetsCount:       streetsCnt,
-			EdgesCount:         edgesCnt,
+			AdminUnitsCount:    ds.AdminUnitsCount,
+			StreetsCount:       ds.StreetsCount,
+			EdgesCount:         ds.EdgesCount,
 		},
 		Levels: outLevels,
 	}, nil

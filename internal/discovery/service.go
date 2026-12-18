@@ -5,16 +5,38 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"nnaper/internal/auth"
 	"nnaper/internal/osm"
 )
 
+type osmLevelTotals struct {
+	TotalUnits     int64
+	TotalLengthM   float64
+	HasFullOSMData bool
+}
+
+type osmDatasetStats struct {
+	Signature       string
+	FileName        string
+	AdminUnitsCount int64
+	StreetsCount    int64
+	EdgesCount      int64
+	HasRealUnits    bool
+	StreetsTotalLen float64
+	LevelTotals     map[int]osmLevelTotals
+	CachedAt        time.Time
+}
+
 // Service provides 9-level discovery coverage calculation and HTTP endpoints.
 type Service struct {
-	pool    *pgxpool.Pool
-	pbfPath string
+	pool       *pgxpool.Pool
+	pbfPath    string
+	osmStatsMu sync.RWMutex
+	osmStats   *osmDatasetStats
 }
 
 // NewService constructs a discovery Service backed by pool and optional pbfPath metadata.

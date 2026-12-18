@@ -10,7 +10,10 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-var rebuildSF singleflight.Group
+var (
+	rebuildSF     singleflight.Group
+	userRebuildSF singleflight.Group
+)
 
 // MarkProfileCoverageDirty flags a single profile for coverage recomputation on next discovery read.
 func MarkProfileCoverageDirty(ctx context.Context, pool *pgxpool.Pool, profileID string) error {
@@ -32,6 +35,19 @@ func MarkProfileCoverageDirty(ctx context.Context, pool *pgxpool.Pool, profileID
 	`, pID)
 	if err != nil {
 		return fmt.Errorf("mark profile coverage dirty (%s): %w", pID, err)
+	}
+	_, err = pool.Exec(ctx, `
+		INSERT INTO user_discovery_sync (user_id, is_dirty, sync_version)
+		SELECT p.user_id, TRUE, 1
+		FROM profiles p
+		JOIN users u ON u.user_id = p.user_id
+		WHERE p.profile_id = $1::uuid AND p.user_id IS NOT NULL
+		ON CONFLICT (user_id) DO UPDATE SET
+			is_dirty = TRUE,
+			sync_version = user_discovery_sync.sync_version + 1;
+	`, pID)
+	if err != nil {
+		return fmt.Errorf("mark user sync dirty for profile (%s): %w", pID, err)
 	}
 	return nil
 }
@@ -56,6 +72,18 @@ func MarkUserCoverageDirty(ctx context.Context, pool *pgxpool.Pool, userID strin
 	`, uID)
 	if err != nil {
 		return fmt.Errorf("mark user coverage dirty (%s): %w", uID, err)
+	}
+	_, err = pool.Exec(ctx, `
+		INSERT INTO user_discovery_sync (user_id, is_dirty, sync_version)
+		SELECT u.user_id, TRUE, 1
+		FROM users u
+		WHERE u.user_id = $1::uuid
+		ON CONFLICT (user_id) DO UPDATE SET
+			is_dirty = TRUE,
+			sync_version = user_discovery_sync.sync_version + 1;
+	`, uID)
+	if err != nil {
+		return fmt.Errorf("mark user discovery sync dirty (%s): %w", uID, err)
 	}
 	return nil
 }
@@ -217,10 +245,103 @@ func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID
 		return fmt.Errorf("update profile_discovery_sync (%s): %w", profileID, err)
 	}
 
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO user_discovery_sync (user_id, is_dirty, sync_version)
+		SELECT p.user_id, TRUE, 1
+		FROM profiles p
+		JOIN users u ON u.user_id = p.user_id
+		WHERE p.profile_id = $1::uuid AND p.user_id IS NOT NULL
+		ON CONFLICT (user_id) DO UPDATE SET
+			is_dirty = TRUE,
+			sync_version = user_discovery_sync.sync_version + 1;
+	`, profileID); err != nil {
+		return fmt.Errorf("mark user_discovery_sync dirty after profile rebuild (%s): %w", profileID, err)
+	}
+
 	return tx.Commit(ctx)
 }
 
-// EnsureUserCoverageFresh rebuilds any missing, dirty, or epoch-count-mismatched profiles in scope.
+// RebuildUserCoverage materializes user_road_coverage as the union MAX(covered_m) across user profiles.
+func RebuildUserCoverage(ctx context.Context, pool *pgxpool.Pool, userID string) error {
+	if pool == nil {
+		return fmt.Errorf("rebuild user coverage: pool is nil")
+	}
+	uID := strings.TrimSpace(userID)
+	if !isValidUUID(uID) {
+		return fmt.Errorf("rebuild user coverage: invalid user_id %q", userID)
+	}
+
+	ch := userRebuildSF.DoChan(uID, func() (any, error) {
+		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		defer cancel()
+		return nil, rebuildUserCoverageTx(runCtx, pool, uID)
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
+}
+
+func rebuildUserCoverageTx(ctx context.Context, pool *pgxpool.Pool, userID string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin user coverage rebuild tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('user_cov:' || $1));`, userID); err != nil {
+		return fmt.Errorf("advisory lock for user %s: %w", userID, err)
+	}
+
+	var userExists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE user_id = $1::uuid);`, userID).Scan(&userExists); err != nil {
+		return fmt.Errorf("check user existence %s: %w", userID, err)
+	}
+	if !userExists {
+		return tx.Commit(ctx)
+	}
+
+	var versionBefore int64
+	_ = tx.QueryRow(ctx, `SELECT COALESCE(sync_version, 0) FROM user_discovery_sync WHERE user_id = $1::uuid;`, userID).Scan(&versionBefore)
+
+	if _, err := tx.Exec(ctx, `DELETE FROM user_road_coverage WHERE user_id = $1::uuid;`, userID); err != nil {
+		return fmt.Errorf("delete old user coverage (%s): %w", userID, err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO user_road_coverage (user_id, edge_id, covered_m)
+		SELECT $1::uuid, prc.edge_id, MAX(prc.covered_m)
+		FROM profile_road_coverage prc
+		JOIN profiles p ON p.profile_id = prc.profile_id
+		WHERE p.user_id = $1::uuid
+		GROUP BY prc.edge_id;
+	`, userID); err != nil {
+		return fmt.Errorf("insert user_road_coverage (%s): %w", userID, err)
+	}
+
+	var versionAfter int64
+	_ = tx.QueryRow(ctx, `SELECT COALESCE(sync_version, 0) FROM user_discovery_sync WHERE user_id = $1::uuid;`, userID).Scan(&versionAfter)
+
+	stillDirty := versionAfter != versionBefore
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO user_discovery_sync (user_id, is_dirty, sync_version, last_synced_at)
+		VALUES ($1::uuid, $2, $3, CURRENT_TIMESTAMP)
+		ON CONFLICT (user_id) DO UPDATE SET
+			is_dirty = CASE
+				WHEN user_discovery_sync.sync_version != $3 THEN TRUE
+				ELSE EXCLUDED.is_dirty
+			END,
+			last_synced_at = EXCLUDED.last_synced_at;
+	`, userID, stillDirty, versionBefore); err != nil {
+		return fmt.Errorf("update user_discovery_sync (%s): %w", userID, err)
+	}
+
+	return tx.Commit(ctx)
+}
+
+// EnsureUserCoverageFresh rebuilds any missing or dirty profile coverage (and user union when profileID == "").
 func EnsureUserCoverageFresh(ctx context.Context, pool *pgxpool.Pool, userID, profileID string) error {
 	if pool == nil {
 		return fmt.Errorf("ensure coverage fresh: pool is nil")
@@ -231,8 +352,6 @@ func EnsureUserCoverageFresh(ctx context.Context, pool *pgxpool.Pool, userID, pr
 	if profileID != "" {
 		query = `
 			SELECT p.profile_id::text,
-				COALESCE((SELECT count(*) FROM epochs e WHERE e.profile_id = p.profile_id), 0) AS cur_cnt,
-				s.synced_epochs_cnt,
 				COALESCE(s.is_dirty, TRUE) AS is_dirty
 			FROM profiles p
 			LEFT JOIN profile_discovery_sync s ON s.profile_id = p.profile_id
@@ -242,8 +361,6 @@ func EnsureUserCoverageFresh(ctx context.Context, pool *pgxpool.Pool, userID, pr
 	} else {
 		query = `
 			SELECT p.profile_id::text,
-				COALESCE((SELECT count(*) FROM epochs e WHERE e.profile_id = p.profile_id), 0) AS cur_cnt,
-				s.synced_epochs_cnt,
 				COALESCE(s.is_dirty, TRUE) AS is_dirty
 			FROM profiles p
 			LEFT JOIN profile_discovery_sync s ON s.profile_id = p.profile_id
@@ -262,13 +379,11 @@ func EnsureUserCoverageFresh(ctx context.Context, pool *pgxpool.Pool, userID, pr
 	var staleProfiles []string
 	for rows.Next() {
 		var pID string
-		var curCnt int64
-		var syncedCnt *int64
 		var isDirty bool
-		if err := rows.Scan(&pID, &curCnt, &syncedCnt, &isDirty); err != nil {
+		if err := rows.Scan(&pID, &isDirty); err != nil {
 			return fmt.Errorf("scan profile sync state: %w", err)
 		}
-		if syncedCnt == nil || isDirty || *syncedCnt != curCnt {
+		if isDirty {
 			staleProfiles = append(staleProfiles, pID)
 		}
 	}
@@ -279,6 +394,16 @@ func EnsureUserCoverageFresh(ctx context.Context, pool *pgxpool.Pool, userID, pr
 	for _, pID := range staleProfiles {
 		if err := RebuildProfileCoverage(ctx, pool, pID); err != nil {
 			return err
+		}
+	}
+
+	if profileID == "" {
+		var userDirty bool
+		err := pool.QueryRow(ctx, `SELECT COALESCE(is_dirty, TRUE) FROM user_discovery_sync WHERE user_id = $1::uuid;`, userID).Scan(&userDirty)
+		if err != nil || userDirty || len(staleProfiles) > 0 {
+			if err := RebuildUserCoverage(ctx, pool, userID); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -320,6 +445,11 @@ func RefreshUserCoverage(ctx context.Context, pool *pgxpool.Pool, userID, profil
 
 	for _, pID := range profileIDs {
 		if err := RebuildProfileCoverage(ctx, pool, pID); err != nil {
+			return 0, err
+		}
+	}
+	if profileID == "" {
+		if err := RebuildUserCoverage(ctx, pool, userID); err != nil {
 			return 0, err
 		}
 	}

@@ -38,24 +38,36 @@ func (s *Service) queryUnitsAdmin(
 
 	baseCTE := fmt.Sprintf(`
 		WITH user_edge_cov AS (%s),
-		unit_cov AS (
-			SELECT a.%s AS unit_id,
-				SUM(uec.covered_m) AS cov_m,
-				COUNT(DISTINCT a.street_id) FILTER (WHERE a.street_id IS NOT NULL)::bigint AS visited_streets_count
+		edge_admin AS MATERIALIZED (
+			SELECT a.edge_id, a.street_id, a.world_id, a.continent_id, a.country_id,
+			       a.voivodeship_id, a.county_id, a.commune_id, a.locality_id, a.district_id,
+			       uec.covered_m
 			FROM user_edge_cov uec
 			JOIN osm_road_edge_admin a ON a.edge_id = uec.edge_id
-			WHERE a.%s IS NOT NULL
-			GROUP BY a.%s
+		),
+		unit_cov AS (
+			SELECT ea.%s AS unit_id,
+				SUM(ea.covered_m) AS cov_m,
+				COUNT(DISTINCT ea.street_id) FILTER (WHERE ea.street_id IS NOT NULL)::bigint AS visited_streets_count
+			FROM edge_admin ea
+			WHERE ea.%s IS NOT NULL
+			GROUP BY ea.%s
 		),
 		visited_units_set AS (
 			SELECT DISTINCT v.unit_id
-			FROM user_edge_cov uec
-			JOIN osm_road_edge_admin a ON a.edge_id = uec.edge_id
+			FROM edge_admin ea
 			CROSS JOIN LATERAL (
-				VALUES (a.world_id),(a.continent_id),(a.country_id),(a.voivodeship_id),
-				       (a.county_id),(a.commune_id),(a.locality_id),(a.district_id)
+				VALUES (ea.world_id),(ea.continent_id),(ea.country_id),(ea.voivodeship_id),
+				       (ea.county_id),(ea.commune_id),(ea.locality_id),(ea.district_id)
 			) AS v(unit_id)
 			WHERE v.unit_id IS NOT NULL
+		),
+		visited_children AS (
+			SELECT c.parent_id, COUNT(*)::bigint AS cnt
+			FROM osm_admin_units c
+			JOIN visited_units_set vu ON vu.unit_id = c.unit_id
+			WHERE c.parent_id IS NOT NULL
+			GROUP BY c.parent_id
 		),
 		scoped AS (
 			SELECT
@@ -76,12 +88,7 @@ func (s *Service) queryUnitsAdmin(
 				u.total_streets_count::bigint AS total_streets_count,
 				COALESCE(uc.visited_streets_count, 0)::bigint AS visited_streets_count,
 				u.child_units_count::bigint AS child_units_count,
-				COALESCE((
-					SELECT COUNT(*)::bigint
-					FROM osm_admin_units c
-					JOIN visited_units_set vu ON vu.unit_id = c.unit_id
-					WHERE c.parent_id = u.unit_id
-				), 0) AS visited_child_units_count,
+				COALESCE(vc.cnt, 0)::bigint AS visited_child_units_count,
 				u.is_synthetic,
 				u.has_full_osm_data,
 				COALESCE(u.wikidata, '') AS wikidata,
@@ -90,6 +97,7 @@ func (s *Service) queryUnitsAdmin(
 			FROM osm_admin_units u
 			LEFT JOIN osm_admin_units pu ON pu.unit_id = u.parent_id
 			LEFT JOIN unit_cov uc ON uc.unit_id = u.unit_id
+			LEFT JOIN visited_children vc ON vc.parent_id = u.unit_id
 			WHERE u.level = $2%s
 		)
 	`, userEdgeCovCTE(profileID), targetCol, targetCol, targetCol, parentCond)
