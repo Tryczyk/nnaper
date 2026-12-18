@@ -5,6 +5,11 @@ import { events, EVENTS } from '../../core/events.js';
 import { formatCoord } from '../../core/geo.js';
 import { readJSON, writeJSON } from '../../core/storage.js';
 import {
+  getServerUrlOverride,
+  isNativePlatform,
+  setServerUrlOverride
+} from '../../mobile/native-bridge.js';
+import {
   clearProfilesCache,
   createUserProfile,
   deleteUserAvatar,
@@ -179,12 +184,44 @@ function buildLegalFooterEl() {
   const footer = document.createElement('div');
   footer.className = 'auth-legal-footer';
   footer.innerHTML = `
-    <a href="/web/legal/terms.html" target="_blank" rel="noopener noreferrer">Regulamin</a>
-    <a href="/web/legal/privacy.html" target="_blank" rel="noopener noreferrer">Prywatność</a>
-    <a href="/web/legal/cookies.html" target="_blank" rel="noopener noreferrer">Cookies</a>
-    <a href="/web/legal/attributions.html" target="_blank" rel="noopener noreferrer">Źródła OSM</a>
+    <a href="legal/terms.html" target="_blank" rel="noopener noreferrer">Regulamin</a>
+    <a href="legal/privacy.html" target="_blank" rel="noopener noreferrer">Prywatność</a>
+    <a href="legal/cookies.html" target="_blank" rel="noopener noreferrer">Cookies</a>
+    <a href="legal/attributions.html" target="_blank" rel="noopener noreferrer">Źródła OSM</a>
   `;
   return footer;
+}
+
+function buildNativeServerBoxEl() {
+  const box = document.createElement('div');
+  box.className = 'auth-native-server-box';
+  box.innerHTML = `
+    <label for="native-server-url-input" class="auth-native-server-label">Adres serwera NNAPER</label>
+    <div class="auth-native-server-row">
+      <input type="url" id="native-server-url-input" class="settings-dark-input" placeholder="https://nnaper.example.com" autocomplete="url" />
+      <button type="button" id="btn-save-native-server-url" class="auth-btn-save-server">Zapisz</button>
+    </div>
+    <div id="native-server-url-feedback" class="auth-native-server-feedback"></div>
+  `;
+  const input = box.querySelector('#native-server-url-input');
+  const btn = box.querySelector('#btn-save-native-server-url');
+  const feedback = box.querySelector('#native-server-url-feedback');
+  if (input) input.value = getServerUrlOverride();
+  btn?.addEventListener('click', async () => {
+    try {
+      const saved = await setServerUrlOverride(input?.value || '');
+      if (feedback) {
+        feedback.textContent = saved ? `Zapisano: ${saved}` : 'Wyczyszczono adres serwera.';
+        feedback.classList.remove('is-error');
+      }
+    } catch (err) {
+      if (feedback) {
+        feedback.textContent = err.message || 'Nieprawidłowy adres URL.';
+        feedback.classList.add('is-error');
+      }
+    }
+  });
+  return box;
 }
 
 export function initAuthPanel(map, containerId = 'auth-panel-container') {
@@ -689,6 +726,10 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
     const card = document.createElement('div');
     card.className = 'auth-card auth-guest-card';
 
+    if (isNativePlatform()) {
+      card.appendChild(buildNativeServerBoxEl());
+    }
+
     const previewWrapper = document.createElement('div');
     previewWrapper.className = 'auth-avatar-wrapper preview-only';
     previewWrapper.innerHTML = `<div class="auth-avatar-box">${getDefaultAvatarSvg()}</div>`;
@@ -793,7 +834,7 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
         </div>
         <label class="auth-terms-label" for="auth-input-reg-terms">
           <input type="checkbox" id="auth-input-reg-terms" name="terms_accepted" required />
-          <span>Akceptuję <a href="/web/legal/terms.html" target="_blank" rel="noopener noreferrer">Regulamin</a> i <a href="/web/legal/privacy.html" target="_blank" rel="noopener noreferrer">Politykę Prywatności (RODO)</a>.</span>
+          <span>Akceptuję <a href="legal/terms.html" target="_blank" rel="noopener noreferrer">Regulamin</a> i <a href="legal/privacy.html" target="_blank" rel="noopener noreferrer">Politykę Prywatności (RODO)</a>.</span>
         </label>
       `;
       form.appendChild(errorBox);

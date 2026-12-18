@@ -1,6 +1,13 @@
 import { apiJson } from '../../core/api.js';
 import { events, EVENTS } from '../../core/events.js';
 import { readJSON, readString, removeKey, writeJSON, writeString } from '../../core/storage.js';
+import {
+  clearNativeAuthToken,
+  getDeviceName,
+  getNativePlatform,
+  isNativePlatform,
+  setNativeAuthToken
+} from '../../mobile/native-bridge.js';
 
 const ACTIVE_PROFILE_KEY = 'nnaper_active_profile_id';
 const PROFILES_CACHE_PREFIX = 'nnaper_user_profiles_cache_';
@@ -149,9 +156,17 @@ export async function verifySession() {
 export async function login(username, password) {
   const data = await apiJson('/api/auth/login', {
     method: 'POST',
-    json: { username, password },
+    json: {
+      username,
+      password,
+      platform: getNativePlatform(),
+      device_name: getDeviceName()
+    },
     skipAuthEvent: true
   });
+  if (isNativePlatform() && data?.token) {
+    await setNativeAuthToken(data.token);
+  }
   sessionChecked = true;
   setCurrentUserInternal(data.user, { notifyTabs: true });
   return data.user;
@@ -164,10 +179,15 @@ export async function register(username, password, opts = {}) {
       username,
       password,
       terms_accepted: Boolean(opts?.termsAccepted),
-      terms_version: opts?.termsVersion || '2026-12-18'
+      terms_version: opts?.termsVersion || '2026-12-18',
+      platform: getNativePlatform(),
+      device_name: getDeviceName()
     },
     skipAuthEvent: true
   });
+  if (isNativePlatform() && data?.token) {
+    await setNativeAuthToken(data.token);
+  }
   sessionChecked = true;
   setCurrentUserInternal(data.user, { notifyTabs: true });
   return data.user;
@@ -179,6 +199,7 @@ export async function logout() {
   } catch {
     // Clear local state regardless of network failure
   }
+  await clearNativeAuthToken().catch(() => {});
   clearProfilesCache();
   setActiveProfileId('', { silent: true });
   setCurrentUserInternal(null, { notifyTabs: true });
@@ -255,10 +276,22 @@ export async function updateAccountSettings(payload) {
 export async function deleteUserAccount() {
   if (!isAuthenticated()) throw new Error('Wymagane logowanie');
   const data = await apiJson('/api/auth/account', { method: 'DELETE' });
+  await clearNativeAuthToken().catch(() => {});
   clearProfilesCache();
   setActiveProfileId('', { silent: true });
   setCurrentUserInternal(null, { notifyTabs: true });
   return data;
+}
+
+export async function fetchActiveSessions() {
+  if (!isAuthenticated()) return [];
+  const data = await apiJson('/api/auth/sessions', { method: 'GET', cache: 'no-store' });
+  return Array.isArray(data?.sessions) ? data.sessions : [];
+}
+
+export async function revokeSession(sessionId) {
+  if (!isAuthenticated()) throw new Error('Wymagane logowanie');
+  return apiJson(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
 }
 
 events.on(EVENTS.AUTH_UNAUTHORIZED, () => {

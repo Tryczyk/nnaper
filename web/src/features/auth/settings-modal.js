@@ -2,9 +2,16 @@ import { apiFetch } from '../../core/api.js';
 import { setModalOpen } from '../../core/dom.js';
 import { events, EVENTS } from '../../core/events.js';
 import {
+  getServerUrlOverride,
+  isNativePlatform,
+  setServerUrlOverride
+} from '../../mobile/native-bridge.js';
+import {
   deleteUserAccount,
+  fetchActiveSessions,
   getCurrentUser,
   isAuthenticated,
+  revokeSession,
   updateAccountSettings
 } from './session.js';
 
@@ -61,9 +68,26 @@ export function initSettingsModal() {
             </p>
             <div class="settings-privacy-actions">
               <button type="button" id="btn-export-account-data" class="export-btn-primary settings-save-btn">Pobierz kopię danych (JSON)</button>
-              <a href="/web/legal/privacy.html" target="_blank" rel="noopener noreferrer" class="settings-legal-link">Polityka Prywatności</a>
-              <a href="/web/legal/attributions.html" target="_blank" rel="noopener noreferrer" class="settings-legal-link">Źródła OSM</a>
+              <a href="legal/privacy.html" target="_blank" rel="noopener noreferrer" class="settings-legal-link">Polityka Prywatności</a>
+              <a href="legal/attributions.html" target="_blank" rel="noopener noreferrer" class="settings-legal-link">Źródła OSM</a>
             </div>
+          </div>
+
+          <div class="settings-card-section" id="settings-sessions-section">
+            <div class="settings-sessions-header">
+              <div class="settings-section-heading">Aktywne sesje urządzeń</div>
+              <button type="button" id="btn-refresh-sessions" class="settings-btn-inline">Odśwież</button>
+            </div>
+            <div id="settings-sessions-list" class="settings-sessions-list"></div>
+          </div>
+
+          <div class="settings-card-section" id="settings-native-server-section" style="display: none;">
+            <div class="settings-section-heading">Serwer NNAPER (Aplikacja mobilna)</div>
+            <div class="auth-native-server-row">
+              <input type="url" id="settings-native-server-url" class="settings-dark-input" placeholder="https://nnaper.example.com" autocomplete="url" />
+              <button type="button" id="btn-settings-save-server" class="export-btn-primary settings-save-btn">Zapisz URL</button>
+            </div>
+            <div id="settings-native-server-feedback" class="auth-native-server-feedback"></div>
           </div>
 
           <div class="settings-card-section settings-danger-section">
@@ -83,6 +107,72 @@ export function initSettingsModal() {
     document.body.appendChild(modal);
   }
 
+  const loadSessions = async () => {
+    const listEl = modal.querySelector('#settings-sessions-list');
+    if (!listEl) return;
+    if (!isAuthenticated()) {
+      listEl.innerHTML = '<div class="settings-sessions-empty">Zaloguj się, aby zobaczyć sesje.</div>';
+      return;
+    }
+    listEl.innerHTML = '<div class="settings-sessions-empty">Ładowanie sesji...</div>';
+    try {
+      const sessions = await fetchActiveSessions();
+      listEl.innerHTML = '';
+      if (!sessions.length) {
+        listEl.innerHTML = '<div class="settings-sessions-empty">Brak aktywnych sesji.</div>';
+        return;
+      }
+      sessions.forEach((sess) => {
+        const row = document.createElement('div');
+        row.className = 'settings-session-row';
+        const info = document.createElement('div');
+        info.className = 'settings-session-info';
+
+        const title = document.createElement('div');
+        title.className = 'settings-session-title';
+        title.textContent = sess.device_name || `Urządzenie (${sess.platform || 'web'})`;
+        if (sess.current) {
+          const badge = document.createElement('span');
+          badge.className = 'settings-session-current';
+          badge.textContent = 'Bieżąca';
+          title.appendChild(badge);
+        }
+
+        const meta = document.createElement('div');
+        meta.className = 'settings-session-meta';
+        const seen = sess.last_seen_at ? new Date(sess.last_seen_at).toLocaleString('pl-PL') : '--';
+        meta.textContent = `Platforma: ${sess.platform || 'web'} | Ostatnio: ${seen}`;
+
+        info.appendChild(title);
+        info.appendChild(meta);
+        row.appendChild(info);
+
+        if (!sess.current) {
+          const revokeBtn = document.createElement('button');
+          revokeBtn.type = 'button';
+          revokeBtn.className = 'settings-session-revoke-btn';
+          revokeBtn.textContent = 'Wyloguj';
+          revokeBtn.addEventListener('click', async () => {
+            revokeBtn.disabled = true;
+            revokeBtn.textContent = '...';
+            try {
+              await revokeSession(sess.session_id);
+              await loadSessions();
+            } catch (err) {
+              revokeBtn.disabled = false;
+              revokeBtn.textContent = 'Wyloguj';
+              window.alert(`Nie udało się unieważnić sesji: ${err.message}`);
+            }
+          });
+          row.appendChild(revokeBtn);
+        }
+        listEl.appendChild(row);
+      });
+    } catch (err) {
+      listEl.textContent = `Błąd ładowania sesji: ${err.message || 'nieznany błąd'}`;
+    }
+  };
+
   const close = () => setModalOpen(modal, false);
 
   const open = () => {
@@ -92,15 +182,42 @@ export function initSettingsModal() {
     const curPass = modal.querySelector('#settings-current-password');
     const newPass = modal.querySelector('#settings-new-password');
     const feedback = modal.querySelector('#settings-save-feedback');
+    const nativeSec = modal.querySelector('#settings-native-server-section');
+    const nativeInput = modal.querySelector('#settings-native-server-url');
+    const nativeFeedback = modal.querySelector('#settings-native-server-feedback');
 
     if (uInput) uInput.value = user?.username || '';
     if (eInput) eInput.value = user?.email || '';
     if (curPass) curPass.value = '';
     if (newPass) newPass.value = '';
     if (feedback) feedback.textContent = '';
+    if (nativeSec) {
+      nativeSec.style.display = isNativePlatform() ? 'block' : 'none';
+    }
+    if (nativeInput) nativeInput.value = getServerUrlOverride();
+    if (nativeFeedback) nativeFeedback.textContent = '';
 
     setModalOpen(modal, true, uInput);
+    loadSessions();
   };
+
+  modal.querySelector('#btn-refresh-sessions')?.addEventListener('click', loadSessions);
+  modal.querySelector('#btn-settings-save-server')?.addEventListener('click', async () => {
+    const nativeInput = modal.querySelector('#settings-native-server-url');
+    const nativeFeedback = modal.querySelector('#settings-native-server-feedback');
+    try {
+      const saved = await setServerUrlOverride(nativeInput?.value || '');
+      if (nativeFeedback) {
+        nativeFeedback.textContent = saved ? `Zapisano: ${saved}` : 'Wyczyszczono adres serwera.';
+        nativeFeedback.classList.remove('is-error');
+      }
+    } catch (err) {
+      if (nativeFeedback) {
+        nativeFeedback.textContent = err.message || 'Nieprawidłowy adres URL.';
+        nativeFeedback.classList.add('is-error');
+      }
+    }
+  });
 
   modal.querySelector('#btn-close-settings-modal')?.addEventListener('click', close);
   modal.addEventListener('click', (e) => {

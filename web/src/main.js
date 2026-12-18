@@ -25,10 +25,30 @@ import { initMobileNav } from './map/mobile-nav.js';
 import { initPoiInspector } from './map/poi-popup.js';
 import { initSearchBar } from './map/search-bar.js';
 import { createStyleStudioController } from './map/style-studio.js';
+import { hydrateNativeBridge, isNativePlatform } from './mobile/native-bridge.js';
 
-function bootstrap() {
-  // Remove any legacy localStorage auth tokens from older builds (auth is now HttpOnly cookie-based).
+async function bootstrap() {
+  // Remove any legacy localStorage auth tokens from older builds (web uses HttpOnly cookie, native uses Preferences).
   purgeLegacyTokens();
+
+  let mobileNav = null;
+  await hydrateNativeBridge({
+    onBackButton: () => {
+      const openBackdrop = Array.from(document.querySelectorAll('.export-modal-backdrop, #discovery-modal')).find(
+        (el) => el.style.display && el.style.display !== 'none'
+      );
+      if (openBackdrop) {
+        openBackdrop.querySelector('.export-close-btn, .discovery-close-btn, [aria-label="Zamknij"]')?.click();
+        return true;
+      }
+      if (mobileNav?.isAnyOverlayOpen?.()) {
+        mobileNav.closeAllDrawers();
+        mobileNav.syncUI();
+        return true;
+      }
+      return false;
+    }
+  });
 
   let styleStudio = null;
   let measureManager = null;
@@ -90,7 +110,7 @@ function bootstrap() {
 
   initDiscoveryManager(map);
   measureManager = initMeasureManager(map);
-  initMobileNav({ drawers });
+  mobileNav = initMobileNav({ drawers });
 
   const initMapTree = () => {
     layerTree.autoBuildTree();
@@ -116,7 +136,7 @@ function bootstrap() {
     })
     .catch(() => {});
 
-  if ('serviceWorker' in navigator && window.isSecureContext) {
+  if (!isNativePlatform() && 'serviceWorker' in navigator && window.isSecureContext) {
     window.addEventListener(
       'load',
       () => {

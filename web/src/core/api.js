@@ -1,5 +1,6 @@
 import { getApiBaseUrl, isCrossOriginApi } from './config.js';
 import { events, EVENTS } from './events.js';
+import { clearNativeAuthToken, getNativeAuthToken } from '../mobile/native-bridge.js';
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 
@@ -86,6 +87,11 @@ export async function apiFetch(path, options = {}) {
     }
   }
 
+  const nativeToken = getNativeAuthToken();
+  if (nativeToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${nativeToken}`);
+  }
+
   const res = await fetch(apiUrl(path), {
     ...rest,
     method,
@@ -94,6 +100,9 @@ export async function apiFetch(path, options = {}) {
   });
 
   if (res.status === 401) {
+    if (getNativeAuthToken()) {
+      clearNativeAuthToken().catch(() => {});
+    }
     if (!skipAuthEvent) {
       events.emit(EVENTS.AUTH_UNAUTHORIZED, { path });
     }

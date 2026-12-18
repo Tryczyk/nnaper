@@ -1,3 +1,5 @@
+import { getServerUrlOverride } from '../mobile/native-bridge.js';
+
 export const BASEMAP_SOURCE_ID = 'basemap-tiles';
 
 const DEFAULT_CONFIG = Object.freeze({
@@ -24,6 +26,8 @@ export function getRuntimeConfig() {
 }
 
 export function getApiBaseUrl() {
+  const override = getServerUrlOverride();
+  if (override) return override;
   const raw = trimTrailingSlash(getRuntimeConfig().API_BASE_URL);
   if (!raw) return '';
   if (typeof window !== 'undefined' && window.location && raw === window.location.origin) {
@@ -44,6 +48,8 @@ export function isCrossOriginApi() {
 }
 
 export function getTilesBaseUrl() {
+  const override = getServerUrlOverride();
+  if (override) return override;
   const raw = trimTrailingSlash(getRuntimeConfig().TILES_BASE_URL);
   if (raw) return raw;
   if (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') {
@@ -61,8 +67,13 @@ export function getPmtilesUrl() {
 export function getPhotonUrl() {
   const raw = trimTrailingSlash(getRuntimeConfig().PHOTON_URL);
   if (!raw) return `${getApiBaseUrl()}/api/geocode`;
+  if (raw.startsWith('/')) {
+    return `${getApiBaseUrl()}${raw}`;
+  }
   if (typeof window !== 'undefined' && window.location && raw.startsWith(window.location.origin + '/')) {
-    return raw.slice(window.location.origin.length);
+    const rel = raw.slice(window.location.origin.length);
+    const apiBase = getApiBaseUrl();
+    return apiBase ? `${apiBase}${rel}` : rel;
   }
   return raw;
 }
