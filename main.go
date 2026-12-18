@@ -211,7 +211,7 @@ func main() {
 		api.With(geocodeLimiter.Middleware).Get("/geocode/search", osmService.HandleGeocodeSearch)
 		api.With(geocodeLimiter.Middleware).Get("/geocode/reverse", osmService.HandleGeocodeReverse)
 
-		// Heatmapa oraz Routing (gość może planować trasy bez dostępu do śladów innych użytkowników)
+		// Warstwy analityczne i chronione kafelki
 		api.Get("/heatmap/tiles/{z}/{x}/{y}.png", featuresService.HandleGetHeatmapTile)
 		api.Get("/heatmap/tiles/{z}/{x}/{y}.pbf", featuresService.HandleGetHeatmapVectorTile)
 		api.Get("/heatmap/grid", featuresService.HandleGetHeatmapGrid)
@@ -221,6 +221,8 @@ func main() {
 		// Trasy chronione — wymagające aktywnej sesji (HttpOnly cookie + CSRF lub Authorization: Bearer)
 		api.Group(func(protected chi.Router) {
 			protected.Use(auth.RequireAuth(database.Pool))
+
+			protected.Get("/fog/tiles/{z}/{x}/{y}.png", featuresService.HandleGetFogTile)
 
 			// Profil i ustawienia konta
 			protected.Get("/auth/me", authService.HandleMe)

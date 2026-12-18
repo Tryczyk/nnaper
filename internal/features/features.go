@@ -63,6 +63,25 @@ func validTileCoords(z, x, y int) bool {
 	return x < limit && y < limit
 }
 
+// normalizedEffectiveMax skaluje próg nasycenia heatmapy logarytmicznie wg zoomu,
+// zapobiegając przepalaniu gęsto odwiedzanych węzłów przy niskich i średnich powiększeniach.
+func normalizedEffectiveMax(z int, userMax float64) float64 {
+	if userMax > 0 {
+		return userMax
+	}
+	if z <= 8 {
+		return 180.0
+	}
+	if z >= 16 {
+		return 14.0
+	}
+	scaled := 180.0 * math.Pow(0.68, float64(z-8))
+	if scaled < 14.0 {
+		return 14.0
+	}
+	return math.Round(scaled*10) / 10
+}
+
 // heatmapColorForDensity maps smoothed density values onto a logarithmic thermal palette.
 func heatmapColorForDensity(val, maxVal float64) color.NRGBA {
 	if val <= 0.04 {
@@ -338,12 +357,13 @@ func (s *Service) HandleGetHeatmapTile(w http.ResponseWriter, r *http.Request) {
 		activeGeom = "COALESCE(e.geom_snapped, e.geom)"
 	}
 
-	effectiveMax := 20.0
+	var userMax float64
 	if gMaxStr := r.URL.Query().Get("max_count"); gMaxStr != "" {
 		if gm, parseErr := strconv.ParseFloat(gMaxStr, 64); parseErr == nil && !math.IsNaN(gm) && !math.IsInf(gm, 0) && gm > 0 && gm <= 100000 {
-			effectiveMax = gm
+			userMax = gm
 		}
 	}
+	effectiveMax := normalizedEffectiveMax(z, userMax)
 
 	profileID := strings.TrimSpace(r.URL.Query().Get("profile_id"))
 	days := strings.TrimSpace(r.URL.Query().Get("days"))
@@ -398,16 +418,24 @@ func (s *Service) HandleGetHeatmapTile(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	var grid [paddedRes][paddedRes]float64
+	var peakCell float64
 	hasData := false
 	for rows.Next() {
 		var bx, by int
 		var cnt int64
 		if err := rows.Scan(&bx, &by, &cnt); err == nil {
 			if bx >= 1 && bx <= paddedRes && by >= 1 && by <= paddedRes && cnt > 0 {
-				grid[by-1][bx-1] = float64(cnt)
+				v := float64(cnt)
+				grid[by-1][bx-1] = v
+				if v > peakCell {
+					peakCell = v
+				}
 				hasData = true
 			}
 		}
+	}
+	if userMax <= 0 && peakCell > effectiveMax {
+		effectiveMax = math.Sqrt(effectiveMax * peakCell)
 	}
 	if err := rows.Err(); err != nil {
 		log.Printf("[HEATMAP PNG ROWS ERROR] z=%d x=%d y=%d: %v", z, x, y, err)

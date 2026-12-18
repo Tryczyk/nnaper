@@ -2,14 +2,17 @@ import { absoluteApiUrl } from '../core/api.js';
 import { events, EVENTS } from '../core/events.js';
 import { getActiveProfileId } from '../features/auth/session.js';
 
-export function createHeatmapController(map, { onHeatmapDisabled } = {}) {
+export function createHeatmapController(map, { onHeatmapDisabled, getActiveSelectedDays } = {}) {
   let active = false;
   let version = Date.now();
+  let refreshTimer = null;
 
   function buildHeatmapUrl() {
     const profileId = getActiveProfileId();
+    const selectedDays = typeof getActiveSelectedDays === 'function' ? getActiveSelectedDays() : [];
+    const daysParam = Array.isArray(selectedDays) && selectedDays.length > 0 ? selectedDays.join(',') : 'all';
     const params = new URLSearchParams({
-      days: 'all',
+      days: daysParam,
       filter_stops: 'true',
       v: String(version)
     });
@@ -92,7 +95,11 @@ export function createHeatmapController(map, { onHeatmapDisabled } = {}) {
   }
 
   const refreshIfActive = () => {
-    if (active) toggle(true);
+    if (!active) return;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      if (active) toggle(true);
+    }, 50);
   };
 
   events.on(EVENTS.AUTH_CHANGED, refreshIfActive);

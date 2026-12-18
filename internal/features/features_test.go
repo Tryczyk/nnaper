@@ -79,3 +79,18 @@ func TestHeatmapCacheUserInvalidation(t *testing.T) {
 		t.Fatal("u2 cache entry should remain intact")
 	}
 }
+
+func TestNormalizedEffectiveMaxByZoom(t *testing.T) {
+	if got := normalizedEffectiveMax(12, 42.0); got != 42.0 {
+		t.Fatalf("explicit userMax must be preserved, got %v", got)
+	}
+	lowZ := normalizedEffectiveMax(7, 0)
+	midZ := normalizedEffectiveMax(12, 0)
+	highZ := normalizedEffectiveMax(17, 0)
+	if !(lowZ > midZ && midZ > highZ) {
+		t.Fatalf("expected strictly decreasing effectiveMax with zoom: z7=%v z12=%v z17=%v", lowZ, midZ, highZ)
+	}
+	if highZ < 10.0 {
+		t.Fatalf("high zoom effectiveMax too small: %v", highZ)
+	}
+}

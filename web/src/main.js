@@ -14,6 +14,7 @@ import { initParserManager } from './features/parser/parser-manager.js';
 import { initPlaybackManager } from './features/playback/playback-manager.js';
 import { initRouteManager } from './features/routing/route-manager.js';
 import { createGeolocationController } from './map/geolocation.js';
+import { createFogOfWarController } from './map/fog-of-war.js';
 import { createHeatmapController } from './map/heatmap.js';
 import {
   setBaseStyleRef,
@@ -80,7 +81,12 @@ async function bootstrap() {
   const geolocation = createGeolocationController(map);
 
   const heatmap = createHeatmapController(map, {
-    onHeatmapDisabled: () => layerTree?.updateTrackFilters()
+    onHeatmapDisabled: () => layerTree?.updateTrackFilters(),
+    getActiveSelectedDays: () => layerTree?.getActiveSelectedDays() || []
+  });
+
+  createFogOfWarController(map, {
+    getActiveSelectedDays: () => layerTree?.getActiveSelectedDays() || []
   });
 
   layerTree = createLayerTreeController(map, {
