@@ -149,7 +149,25 @@ func ComputeEdgeCost(e GraphEdge, avoidPoints []AvoidPoint, avoidMode string, pr
 		}
 	}
 
-	// 3. Unikanie przebytych już dróg
+	// 3. Unikanie / faworyzowanie nieodkrytych dróg (Discovery Route)
+	if prefs.PreferUnvisited && !prefs.AutoExploratory {
+		bias := prefs.DiscoveryBias
+		if bias <= 0 {
+			bias = 0.45
+		}
+		if bias < 0.05 {
+			bias = 0.05
+		}
+		if bias > 1.0 {
+			bias = 1.0
+		}
+		if !isTraversed {
+			cost *= 1.0 - math.Min(bias, 0.70)*0.65
+		} else {
+			cost *= 1.0 + bias*1.10
+		}
+	}
+
 	if (prefs.AvoidTraversed || prefs.AversionTraversed > 0) && isTraversed {
 		if prefs.AversionTraversed > 0 {
 			cost += (cost*2.5 + 35.0) * prefs.AversionTraversed
@@ -522,5 +540,6 @@ func (g *Graph) routeAllLegs(points [][2]float64, avoidPoints []AvoidPoint, avoi
 		Steps:        routeSteps,
 		Obstacles:    totalObs,
 		AvoidedCount: totalAvoided,
+		NewRoadsM:    math.Round(newLen*10) / 10,
 	}, true
 }

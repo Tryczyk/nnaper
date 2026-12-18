@@ -23,6 +23,7 @@ type Service struct {
 	globalHTTPClient *http.Client
 	subgraphCache    *cache.LRU[[]GraphEdge]
 	traversedCache   *cache.LRU[map[int64]bool]
+	coveredCache     *cache.LRU[map[int64]bool]
 	sfGroup          singleflight.Group
 }
 
@@ -39,6 +40,9 @@ func NewService(pool *pgxpool.Pool, osrmURL string) *Service {
 		traversedCache: cache.NewLRU[map[int64]bool](128, 32*1024*1024, 2*time.Minute, func(m map[int64]bool) int64 {
 			return int64(len(m))*24 + 64
 		}),
+		coveredCache: cache.NewLRU[map[int64]bool](128, 32*1024*1024, 2*time.Minute, func(m map[int64]bool) int64 {
+			return int64(len(m))*24 + 64
+		}),
 	}
 }
 
@@ -52,10 +56,20 @@ func (s *Service) InvalidateGraphCache() {
 // InvalidateUserTraversed clears cached traversed-grid entries for a given user.
 func (s *Service) InvalidateUserTraversed(userID string) {
 	if userID == "" {
-		s.traversedCache.Clear()
+		if s.traversedCache != nil {
+			s.traversedCache.Clear()
+		}
+		if s.coveredCache != nil {
+			s.coveredCache.Clear()
+		}
 		return
 	}
-	s.traversedCache.InvalidatePrefix(userID + "|")
+	if s.traversedCache != nil {
+		s.traversedCache.InvalidatePrefix(userID + "|")
+	}
+	if s.coveredCache != nil {
+		s.coveredCache.InvalidatePrefix(userID + "|")
+	}
 }
 
 // CacheMetrics przechowuje statystyki rozmiaru pojedynczej pamięci podręcznej LRU.
@@ -126,6 +140,8 @@ type RoutePreferences struct {
 	AvoidTraversed         bool    `json:"avoid_traversed"`
 	AvoidHighways          bool    `json:"avoid_highways"`
 	AutoExploratory        bool    `json:"auto_exploratory"`
+	PreferUnvisited        bool    `json:"prefer_unvisited"`
+	DiscoveryBias          float64 `json:"discovery_bias"`
 }
 
 type RoutePlanRequest struct {
@@ -138,6 +154,7 @@ type RoutePlanRequest struct {
 	TargetMinutes float64          `json:"target_minutes"`
 	ReturnToStart bool             `json:"return_to_start"`
 	ProfileID     string           `json:"profile_id"`
+	Alternatives  bool             `json:"alternatives"`
 }
 
 type RouteObstacleSummary struct {
@@ -161,6 +178,20 @@ type RouteStep struct {
 	CoordIndex    int        `json:"coord_index"`
 }
 
+type RouteAlternative struct {
+	ID                string               `json:"id"`
+	Label             string               `json:"label"`
+	DistanceM         float64              `json:"distance_m"`
+	DurationS         float64              `json:"duration_s"`
+	Coordinates       [][2]float64         `json:"coordinates"`
+	Legs              []RouteLegSummary    `json:"legs"`
+	Steps             []RouteStep          `json:"steps,omitempty"`
+	Obstacles         RouteObstacleSummary `json:"obstacles"`
+	NewRoadsM         float64              `json:"new_roads_m"`
+	NewRoadsPercent   float64              `json:"new_roads_percent"`
+	SpeedCamerasCount int                  `json:"speed_cameras_count"`
+}
+
 type RoutePlanResponse struct {
 	Status       string               `json:"status"`
 	Source       string               `json:"source,omitempty"`
@@ -172,6 +203,8 @@ type RoutePlanResponse struct {
 	Steps        []RouteStep          `json:"steps,omitempty"`
 	Obstacles    RouteObstacleSummary `json:"obstacles"`
 	AvoidedCount int                  `json:"avoided_count"`
+	NewRoadsM    float64              `json:"new_roads_m"`
+	Alternatives []RouteAlternative   `json:"alternatives,omitempty"`
 }
 
 type RouteLegSummary struct {

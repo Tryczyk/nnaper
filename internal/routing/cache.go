@@ -82,6 +82,66 @@ func (s *Service) getTraversedGrid(ctx context.Context, userID, profileID string
 	return grid
 }
 
+// getCoveredEdgeIDs ładuje dokładny zbiór edge_id odkrytych przez profil lub całe konto
+// ze zmaterializowanych tabel profile_road_coverage / user_road_coverage.
+func (s *Service) getCoveredEdgeIDs(ctx context.Context, userID, profileID string) map[int64]bool {
+	if userID == "" || s.pool == nil {
+		return map[int64]bool{}
+	}
+	normProfile := ""
+	if httpx.IsValidUUID(profileID) {
+		normProfile = profileID
+	}
+	cacheKey := userID + "|" + normProfile
+	if s.coveredCache != nil {
+		if cached, ok := s.coveredCache.Get(cacheKey); ok {
+			return cached
+		}
+	}
+
+	var rowsQuery string
+	var args []any
+	if normProfile != "" {
+		rowsQuery = `
+			SELECT prc.edge_id
+			FROM profile_road_coverage prc
+			JOIN profiles p ON p.profile_id = prc.profile_id
+			WHERE prc.profile_id = $1::uuid AND p.user_id = $2::uuid
+		`
+		args = []any{normProfile, userID}
+	} else {
+		rowsQuery = `
+			SELECT edge_id
+			FROM user_road_coverage
+			WHERE user_id = $1::uuid
+		`
+		args = []any{userID}
+	}
+
+	covered := make(map[int64]bool)
+	rows, err := s.pool.Query(ctx, rowsQuery, args...)
+	if err != nil {
+		return covered
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var eid int64
+		if err := rows.Scan(&eid); err != nil {
+			return covered
+		}
+		covered[eid] = true
+	}
+	if err := rows.Err(); err != nil {
+		return covered
+	}
+
+	if s.coveredCache != nil {
+		s.coveredCache.Set(cacheKey, covered)
+	}
+	return covered
+}
+
 func (s *Service) loadEdgesInBBox(ctx context.Context, minLon, minLat, maxLon, maxLat float64) ([]GraphEdge, error) {
 	qMinLon := math.Floor(minLon*20.0) / 20.0
 	qMinLat := math.Floor(minLat*20.0) / 20.0
@@ -215,6 +275,7 @@ func (s *Service) loadSubgraphFromDB(
 	}
 
 	travGrid := s.getTraversedGrid(ctx, userID, profileID)
+	coveredEdges := s.getCoveredEdgeIDs(ctx, userID, profileID)
 
 	g := NewGraph()
 	for _, e := range allEdges {
@@ -228,7 +289,8 @@ func (s *Service) loadSubgraphFromDB(
 		}
 
 		mid := e.Coords[len(e.Coords)/2]
-		e.Traversed = travGrid[gridCellKey(c0[0], c0[1])] ||
+		e.Traversed = coveredEdges[e.EdgeID] ||
+			travGrid[gridCellKey(c0[0], c0[1])] ||
 			travGrid[gridCellKey(mid[0], mid[1])] ||
 			travGrid[gridCellKey(c1[0], c1[1])]
 		e.InitiallyTraversed = e.Traversed

@@ -68,6 +68,10 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator profile_id")
 		return
 	}
+	if math.IsNaN(req.Preferences.DiscoveryBias) || math.IsInf(req.Preferences.DiscoveryBias, 0) || req.Preferences.DiscoveryBias < 0 || req.Preferences.DiscoveryBias > 1 {
+		httpx.WriteError(w, http.StatusBadRequest, "Parametr discovery_bias musi mieścić się w zakresie 0..1")
+		return
+	}
 
 	if req.AutoGenerate && len(req.Points) >= 1 {
 		req.Preferences.AutoExploratory = true
@@ -119,6 +123,9 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 		if err == nil && len(g.Edges) > 0 {
 			if resp, ok := g.routeAllLegs(req.Points, req.AvoidPoints, req.AvoidMode, req.Preferences); ok {
 				resp.Source = "local_graph"
+				if req.Alternatives {
+					resp.Alternatives = buildAlternativeRoutes(ctx, s.pool, g, req, userID, resp)
+				}
 				httpx.WriteJSON(w, http.StatusOK, resp)
 				return
 			}

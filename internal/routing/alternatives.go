@@ -1,0 +1,199 @@
+package routing
+
+import (
+	"context"
+	"fmt"
+	"math"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type speedCameraCoord struct {
+	lon float64
+	lat float64
+}
+
+func loadCamerasInRouteBBox(ctx context.Context, pool *pgxpool.Pool, coords [][2]float64) []speedCameraCoord {
+	if pool == nil || len(coords) < 2 {
+		return nil
+	}
+	minLon, maxLon := coords[0][0], coords[0][0]
+	minLat, maxLat := coords[0][1], coords[0][1]
+	for _, c := range coords {
+		if c[0] < minLon {
+			minLon = c[0]
+		}
+		if c[0] > maxLon {
+			maxLon = c[0]
+		}
+		if c[1] < minLat {
+			minLat = c[1]
+		}
+		if c[1] > maxLat {
+			maxLat = c[1]
+		}
+	}
+	pad := 0.002
+	rows, err := pool.Query(ctx, `
+		SELECT ST_X(ST_Centroid(geom)), ST_Y(ST_Centroid(geom))
+		FROM osm_infrastructure
+		WHERE category IN ('speed_camera', 'average_speed', 'average_speed_point', 'red_light')
+		  AND geom && ST_MakeEnvelope($1, $2, $3, $4, 4326)
+	`, minLon-pad, minLat-pad, maxLon+pad, maxLat+pad)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	out := make([]speedCameraCoord, 0, 16)
+	for rows.Next() {
+		var cam speedCameraCoord
+		if err := rows.Scan(&cam.lon, &cam.lat); err == nil {
+			out = append(out, cam)
+		}
+	}
+	return out
+}
+
+func countCamerasNearRoute(coords [][2]float64, cams []speedCameraCoord) int {
+	if len(coords) < 2 || len(cams) == 0 {
+		return 0
+	}
+	cnt := 0
+	for _, cam := range cams {
+		if minDistPolylineToPointM(coords, cam.lat, cam.lon) <= 45.0 {
+			cnt++
+		}
+	}
+	return cnt
+}
+
+func alternativeSignature(resp RoutePlanResponse) string {
+	return fmt.Sprintf("%d:%d", int(math.Round(resp.DistanceM/25.0)), int(math.Round(resp.DurationS/15.0)))
+}
+
+func toAlternativeVariant(id, label string, resp RoutePlanResponse, cams []speedCameraCoord) RouteAlternative {
+	return RouteAlternative{
+		ID:                id,
+		Label:             label,
+		DistanceM:         resp.DistanceM,
+		DurationS:         resp.DurationS,
+		Coordinates:       resp.Coordinates,
+		Legs:              resp.Legs,
+		Steps:             resp.Steps,
+		Obstacles:         resp.Obstacles,
+		NewRoadsM:         resp.NewRoadsM,
+		NewRoadsPercent:   resp.Obstacles.NewRoadsPercent,
+		SpeedCamerasCount: countCamerasNearRoute(resp.Coordinates, cams),
+	}
+}
+
+// buildAlternativeRoutes computes up to 3 distinct route variants on the loaded subgraph
+// (fastest, obstacle-avoiding calm route, and discovery route favoring unvisited roads).
+func buildAlternativeRoutes(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	g *Graph,
+	req RoutePlanRequest,
+	userID string,
+	primary RoutePlanResponse,
+) []RouteAlternative {
+	if g == nil || len(req.Points) < 2 {
+		return nil
+	}
+
+	cams := loadCamerasInRouteBBox(ctx, pool, primary.Coordinates)
+	seen := make(map[string]bool)
+	variants := make([]RouteAlternative, 0, 3)
+
+	primaryID := "custom"
+	primaryLabel := "Wybrana"
+	if req.Preferences.PreferUnvisited {
+		primaryID = "discovery"
+		primaryLabel = "Odkrywcza"
+	} else if !hasActiveAversions(req.Preferences) {
+		primaryID = "fastest"
+		primaryLabel = "Najszybsza"
+	}
+	seen[alternativeSignature(primary)] = true
+	variants = append(variants, toAlternativeVariant(primaryID, primaryLabel, primary, cams))
+
+	candidates := []struct {
+		id    string
+		label string
+		prefs RoutePreferences
+	}{
+		{
+			id:    "fastest",
+			label: "Najszybsza",
+			prefs: RoutePreferences{
+				AvoidHighways:     req.Preferences.AvoidHighways,
+				AversionHighways:  req.Preferences.AversionHighways,
+				AvoidBelowSpeedKMH: req.Preferences.AvoidBelowSpeedKMH,
+				AvoidAboveSpeedKMH: req.Preferences.AvoidAboveSpeedKMH,
+			},
+		},
+		{
+			id:    "calm",
+			label: "Bez przeszkód",
+			prefs: withCalmObstacleWeights(req.Preferences),
+		},
+	}
+	if userID != "" {
+		disc := req.Preferences
+		disc.PreferUnvisited = true
+		if disc.DiscoveryBias <= 0 {
+			disc.DiscoveryBias = 0.55
+		}
+		candidates = append(candidates, struct {
+			id    string
+			label string
+			prefs RoutePreferences
+		}{id: "discovery", label: "Odkrywcza", prefs: disc})
+	}
+
+	for _, cand := range candidates {
+		if len(variants) >= 3 {
+			break
+		}
+		if cand.id == primaryID {
+			continue
+		}
+		altResp, ok := g.routeAllLegs(req.Points, req.AvoidPoints, req.AvoidMode, cand.prefs)
+		if !ok || len(altResp.Coordinates) < 2 {
+			continue
+		}
+		sig := alternativeSignature(altResp)
+		if seen[sig] {
+			continue
+		}
+		seen[sig] = true
+		allCams := cams
+		if len(allCams) == 0 && pool != nil {
+			allCams = loadCamerasInRouteBBox(ctx, pool, altResp.Coordinates)
+		}
+		variants = append(variants, toAlternativeVariant(cand.id, cand.label, altResp, allCams))
+	}
+
+	return variants
+}
+
+func hasActiveAversions(p RoutePreferences) bool {
+	return p.AversionSpeedBumps > 0 || p.AversionCrossings > 0 || p.AversionTrafficSignals > 0 ||
+		p.AversionRoundabouts > 0 || p.AversionIntersections > 0 || p.AversionTraversed > 0 ||
+		p.AvoidTraversed || p.AvoidHighways || p.AversionHighways > 0
+}
+
+func withCalmObstacleWeights(p RoutePreferences) RoutePreferences {
+	p.PreferUnvisited = false
+	if p.AversionSpeedBumps < 5 {
+		p.AversionSpeedBumps = 5
+	}
+	if p.AversionTrafficSignals < 4 {
+		p.AversionTrafficSignals = 4
+	}
+	if p.AversionCrossings < 4 {
+		p.AversionCrossings = 4
+	}
+	return p
+}
