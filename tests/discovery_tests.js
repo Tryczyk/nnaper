@@ -125,7 +125,7 @@ export async function runDiscoveryLiveTests({ API_BASE, httpRequest, runSuite, c
 
     await runSuite('Discovery API: świeży użytkownik B ma 0% na wszystkich 9 poziomach', async () => {
       const unameB = `disc_user_b_${Date.now()}`;
-      const regB = await httpRequest('POST', '/api/auth/register', { username: unameB, password: 'TestPassword123!', email: `${unameB}@example.com` });
+      const regB = await httpRequest('POST', '/api/auth/register', { username: unameB, password: 'TestPassword123!', email: `${unameB}@example.com`, terms_accepted: true });
       userBToken = regB.json?.token || '';
       countAssert((regB.status === 200 || regB.status === 201) && Boolean(userBToken), `Rejestracja userB nie powiodła się: ${regB.status} ${regB.text}`);
 
@@ -171,7 +171,7 @@ export async function runDiscoveryLiveTests({ API_BASE, httpRequest, runSuite, c
       }
 
       const unameC = `disc_user_c_${Date.now()}`;
-      const regC = await httpRequest('POST', '/api/auth/register', { username: unameC, password: 'TestPassword123!', email: `${unameC}@example.com` });
+      const regC = await httpRequest('POST', '/api/auth/register', { username: unameC, password: 'TestPassword123!', email: `${unameC}@example.com`, terms_accepted: true });
       userCToken = regC.json?.token || '';
       countAssert((regC.status === 200 || regC.status === 201) && Boolean(userCToken), 'Rejestracja userC nie powiodła się');
 
