@@ -30,7 +30,7 @@
     "nmea"
   ],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "bugs": {
     "url": "https://github.com/Tryczyk/nnaper/issues"
   },
@@ -43,7 +43,7 @@
     "@capacitor/network": "^9.0.2",
     "@capacitor/preferences": "^9.0.2",
     "@capacitor/status-bar": "^9.0.2",
-    "maplibre-gl": "^4.7.1",
+    "maplibre-gl": "^5.24.2",
     "pmtiles": "^3.2.0"
   },
   "devDependencies": {
@@ -56,6 +56,6 @@
     "jsdom": "^26.1.0",
     "typescript": "^7.1.2",
     "vite": "^8.3.8",
-    "vitest": "^3.1.2"
+    "vitest": "^5.1.2"
   }
 }

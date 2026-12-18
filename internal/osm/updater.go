@@ -383,6 +383,15 @@ func (u *Updater) StartScheduler(ctx context.Context) {
 	u.lifecycleCtx = ctx
 	u.mu.Unlock()
 
+	if u.cfg == nil || !u.cfg.OSMAutoUpdate {
+		log.Println("[OSM UPDATER] Automatyczne aktualizacje PBF są wyłączone (OSM_AUTO_UPDATE=false).")
+		return
+	}
+	if u.tool == "none" {
+		log.Println("[OSM UPDATER] Pomijanie automatycznego harmonogramu PBF (brak osmupdate/pyosmium-up-to-date w PATH).")
+		return
+	}
+
 	u.wg.Add(1)
 	go func() {
 		defer u.wg.Done()

@@ -173,8 +173,12 @@ func LoadConfig() *Config {
 		osmPbfPath = filepath.Join("osm_data", osmFileName)
 	}
 
-	osmAutoUpdate := true
-	if auStr := os.Getenv("OSM_AUTO_UPDATE_ENABLED"); auStr != "" {
+	osmAutoUpdate := false
+	if auStr := os.Getenv("OSM_AUTO_UPDATE"); auStr != "" {
+		if val, err := strconv.ParseBool(auStr); err == nil {
+			osmAutoUpdate = val
+		}
+	} else if auStr := os.Getenv("OSM_AUTO_UPDATE_ENABLED"); auStr != "" {
 		if val, err := strconv.ParseBool(auStr); err == nil {
 			osmAutoUpdate = val
 		}
