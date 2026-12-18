@@ -24,6 +24,15 @@ android {
     }
     buildTypes {
         release {
+            def releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (releaseKeystorePath != null && !releaseKeystorePath.trim().isEmpty() && file(releaseKeystorePath).exists()) {
+                signingConfig signingConfigs.create("release") {
+                    storeFile file(releaseKeystorePath)
+                    storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                    keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                    keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                }
+            }
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

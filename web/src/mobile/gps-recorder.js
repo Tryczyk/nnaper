@@ -1,7 +1,10 @@
+import { registerPlugin } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 import { haversineMeters } from '../core/geo.js';
 import { getNetworkOnline, isNativePlatform, onNetworkStatusChange } from './native-bridge.js';
 import { createOfflineTelemetryQueue } from './offline-queue.js';
+
+const BackgroundGeolocation = registerPlugin('BackgroundGeolocation');
 
 const MAX_ACCURACY_M = 100;
 const MAX_TELEPORT_KMH = 300;
@@ -9,8 +12,8 @@ const CHUNK_FLUSH_SIZE = 10;
 const AUTO_SYNC_INTERVAL_MS = 30000;
 
 export function filterAndNormalizeFix(rawFix, prevAccepted = null) {
-  const lat = Number(rawFix?.lat ?? rawFix?.coords?.latitude);
-  const lon = Number(rawFix?.lon ?? rawFix?.coords?.longitude);
+  const lat = Number(rawFix?.lat ?? rawFix?.coords?.latitude ?? rawFix?.latitude);
+  const lon = Number(rawFix?.lon ?? rawFix?.coords?.longitude ?? rawFix?.longitude);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
     return { accepted: false, reason: 'non_finite' };
   }
@@ -23,7 +26,9 @@ export function filterAndNormalizeFix(rawFix, prevAccepted = null) {
     return { accepted: false, reason: 'low_accuracy' };
   }
 
-  const tsMs = Number.isFinite(rawFix?.timestamp) ? rawFix.timestamp : Date.now();
+  const tsMs = Number.isFinite(rawFix?.timestamp)
+    ? rawFix.timestamp
+    : (Number.isFinite(rawFix?.time) ? rawFix.time : Date.now());
   const point = {
     timestamp: new Date(tsMs).toISOString(),
     lat: Math.round(lat * 1e6) / 1e6,
@@ -66,10 +71,17 @@ export function filterAndNormalizeFix(rawFix, prevAccepted = null) {
   };
 }
 
-export function createGpsRecorder({ queue = createOfflineTelemetryQueue(), onStateChange } = {}) {
+export function createGpsRecorder({
+  queue = createOfflineTelemetryQueue(),
+  onStateChange,
+  backgroundPlugin = BackgroundGeolocation,
+  geolocationPlugin = Geolocation,
+  nativeCheck = isNativePlatform
+} = {}) {
   let status = 'idle'; // 'idle' | 'recording' | 'paused'
   let activeProfileId = '';
   let watchId = null;
+  let watchBackend = null; // 'background' | 'geolocation' | 'web' | null
   let syncTimer = null;
   let unsubscribeNetwork = null;
   let chunk = [];
@@ -157,14 +169,35 @@ export function createGpsRecorder({ queue = createOfflineTelemetryQueue(), onSta
   }
 
   async function startWatch() {
-    if (isNativePlatform()) {
-      await Geolocation.requestPermissions();
-      watchId = await Geolocation.watchPosition(
+    if (nativeCheck()) {
+      if (backgroundPlugin && typeof backgroundPlugin.addWatcher === 'function') {
+        try {
+          watchId = await backgroundPlugin.addWatcher(
+            {
+              backgroundMessage: 'NNAPER rejestruje Twój ślad GPS w tle.',
+              backgroundTitle: 'Nagrywanie trasy NNAPER',
+              requestPermissions: true,
+              stale: false,
+              distanceFilter: 5
+            },
+            (location, error) => {
+              handleFix(location, error);
+            }
+          );
+          watchBackend = 'background';
+          return;
+        } catch {
+          // Fallback to foreground @capacitor/geolocation
+        }
+      }
+      await geolocationPlugin.requestPermissions();
+      watchId = await geolocationPlugin.watchPosition(
         { enableHighAccuracy: true, timeout: 10000, maximumAge: 2000 },
         (pos, err) => {
           handleFix(pos, err);
         }
       );
+      watchBackend = 'geolocation';
       return;
     }
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -175,14 +208,19 @@ export function createGpsRecorder({ queue = createOfflineTelemetryQueue(), onSta
       (err) => handleFix(null, err),
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 2000 }
     );
+    watchBackend = 'web';
   }
 
   async function stopWatch() {
     if (watchId === null) return;
     const id = watchId;
+    const backend = watchBackend;
     watchId = null;
-    if (isNativePlatform()) {
-      await Geolocation.clearWatch({ id: String(id) }).catch(() => {});
+    watchBackend = null;
+    if (backend === 'background' && backgroundPlugin && typeof backgroundPlugin.removeWatcher === 'function') {
+      await backgroundPlugin.removeWatcher({ id: String(id) }).catch(() => {});
+    } else if (backend === 'geolocation' || (backend === null && nativeCheck())) {
+      await geolocationPlugin.clearWatch({ id: String(id) }).catch(() => {});
     } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.clearWatch(id);
     }

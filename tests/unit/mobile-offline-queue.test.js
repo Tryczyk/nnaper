@@ -108,4 +108,49 @@ describe('mobile/gps-recorder filterAndNormalizeFix', () => {
     expect(rec.isExternalMode()).toBe(false);
     expect(rec.getState().pendingCount).toBe(0);
   });
+
+  it('normalizes background-geolocation fixes and removes native watcher on stop', async () => {
+    const t0 = Date.UTC(2026, 11, 18, 14, 0, 0);
+    const bgNorm = filterAndNormalizeFix({
+      latitude: 54.3555,
+      longitude: 18.6444,
+      accuracy: 4,
+      altitude: 12.3,
+      speed: 10,
+      time: t0
+    });
+    expect(bgNorm.accepted).toBe(true);
+    expect(bgNorm.point.altitude_m).toBe(12.3);
+    expect(bgNorm.point.speed_kmh).toBe(36);
+    expect(bgNorm.tsMs).toBe(t0);
+
+    let removedId = null;
+    let cbRef = null;
+    const queue = createOfflineTelemetryQueue({
+      maxBatchSize: 10,
+      sendBatch: async (batch) => ({ duplicate: false, inserted: batch.points.length })
+    });
+    const rec = createGpsRecorder({
+      queue,
+      nativeCheck: () => true,
+      backgroundPlugin: {
+        addWatcher: async (_opts, cb) => {
+          cbRef = cb;
+          return 'bg-watch-42';
+        },
+        removeWatcher: async ({ id }) => {
+          removedId = id;
+        }
+      }
+    });
+
+    await rec.start('prof-bg-1');
+    cbRef({ latitude: 54.3555, longitude: 18.6444, accuracy: 5, time: t0 }, null);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(rec.getState().recordedCount).toBe(1);
+
+    await rec.stop();
+    expect(removedId).toBe('bg-watch-42');
+    expect(rec.getState().status).toBe('idle');
+  });
 });

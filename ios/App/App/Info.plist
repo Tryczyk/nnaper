@@ -54,6 +54,8 @@
 	<string>NNAPER używa lokalizacji GPS do rejestrowania śladów tras i obliczania odkrytych dróg OSM.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>NNAPER potrzebuje dostępu do lokalizacji w tle, aby kontynuować nagrywanie trasy przy zablokowanym ekranie.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>NNAPER może wykorzystywać czujniki ruchu do optymalizacji śledzenia GPS i oszczędzania baterii podczas jazdy w tle.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>

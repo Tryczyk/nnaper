@@ -47,10 +47,22 @@ npx cap open android
 
 ### Google Play (`android/app/src/main/AndroidManifest.xml`)
 - `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` — odczyt GPS podczas nagrywania trasy.
-- `ACCESS_BACKGROUND_LOCATION`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `POST_NOTIFICATIONS` — ciągłe nagrywanie śladu w tle.
+- `ACCESS_BACKGROUND_LOCATION`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `POST_NOTIFICATIONS`, `WAKE_LOCK` — ciągłe nagrywanie śladu w tle poprzez `@capacitor-community/background-geolocation` (z powiadomieniem Foreground Service i automatycznym fallbackiem do `@capacitor/geolocation`).
 - **Data Safety Form**: zadeklaruj precyzyjną lokalizację oraz konto użytkownika; zapewniono eksport RODO Art. 20 (`GET /api/auth/account/export`) i usunięcie konta (`DELETE /api/auth/account`).
 
 ### Apple App Store (`ios/App/App/Info.plist`)
-- `NSLocationWhenInUseUsageDescription` oraz `NSLocationAlwaysAndWhenInUseUsageDescription`.
+- `NSLocationWhenInUseUsageDescription`, `NSLocationAlwaysAndWhenInUseUsageDescription` oraz `NSMotionUsageDescription`.
 - `UIBackgroundModes`: `location`.
 - **App Privacy Details**: wskaż linki `legal/privacy.html` oraz `legal/terms.html` na domenie serwera.
+
+---
+
+## 5. Wydania produkcyjne Android (Signed Release CI)
+
+Workflow [`.github/workflows/mobile-build.yml`](../.github/workflows/mobile-build.yml) zawiera opcjonalny job `android-release` uruchamiany przy ręcznym `workflow_dispatch` lub tagu `v*`, gdy skonfigurowane są poniższe sekrety GitHub:
+- `ANDROID_KEYSTORE_BASE64` — zakodowany w Base64 plik `.jks` / `.keystore`,
+- `ANDROID_KEYSTORE_PASSWORD` — hasło do keystore,
+- `ANDROID_KEY_ALIAS` — alias klucza podpisywania,
+- `ANDROID_KEY_PASSWORD` — hasło klucza.
+
+W [`android/app/build.gradle`](../android/app/build.gradle) konfiguracja `release` automatycznie korzysta ze zmiennych `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, bezpiecznie pomijając podpisywanie, gdy zmienne nie są ustawione.
