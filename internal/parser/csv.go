@@ -27,6 +27,11 @@ func parseCSVFloat(raw string) (float64, bool) {
 // ParseCSVStream streams CSV files using encoding/csv with UTF-8 BOM stripping,
 // semicolon/comma delimiter autodetection, and strict coordinate validation.
 func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch func([]*Epoch) error, onProgress func(ProgressEvent)) error {
+	return ParseCSVStreamWithFilters(r, profileID, NMEAFilterOptions{}, totalBytes, onBatch, onProgress)
+}
+
+// ParseCSVStreamWithFilters streams CSV files with optional velocity/teleport filtering.
+func ParseCSVStreamWithFilters(r io.Reader, profileID string, filters NMEAFilterOptions, totalBytes int64, onBatch func([]*Epoch) error, onProgress func(ProgressEvent)) error {
 	br := bufio.NewReaderSize(r, 256*1024)
 
 	// Strip optional UTF-8 BOM (EF BB BF) before reading header.
@@ -95,6 +100,14 @@ func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 	startTime := time.Now()
 	lastYield := time.Now()
 
+	var hasPrev bool
+	var prevLat, prevLon float64
+	var prevTs time.Time
+
+	var hasPending bool
+	var pendLat, pendLon float64
+	var pendTs time.Time
+
 	for {
 		parts, readErr := cr.Read()
 		if errors.Is(readErr, io.EOF) {
@@ -112,7 +125,7 @@ func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 
 		lat, okLat := parseCSVFloat(parts[latIdx])
 		lon, okLon := parseCSVFloat(parts[lonIdx])
-		if !okLat || !okLon || !IsValidLatLon(lat, lon) {
+		if !okLat || !okLon || !IsValidLatLon(lat, lon) || (lat == 0 && lon == 0) {
 			continue
 		}
 
@@ -133,6 +146,51 @@ func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 						break
 					}
 				}
+			}
+		}
+
+		var speedKmh float64
+		if ts != nil {
+			if hasPrev {
+				dtSec := ts.Sub(prevTs).Seconds()
+				if dtSec > 0 && dtSec <= 60 {
+					distM := HaversineMeters(prevLat, prevLon, lat, lon)
+					calcSpeed := (distM / dtSec) * 3.6
+					if filters.EnableMaxSpeed && filters.MaxSpeedKmh > 0 && calcSpeed > filters.MaxSpeedKmh {
+						// Confirm genuine position re-lock only when two consecutive points agree within MaxSpeedKmh.
+						if hasPending {
+							dtPend := ts.Sub(pendTs).Seconds()
+							if dtPend > 0 && dtPend <= 60 {
+								distPend := HaversineMeters(pendLat, pendLon, lat, lon)
+								if ((distPend / dtPend) * 3.6) <= filters.MaxSpeedKmh {
+									speedKmh = (distPend / dtPend) * 3.6
+									prevLat, prevLon, prevTs = lat, lon, *ts
+									hasPending = false
+								} else {
+									pendLat, pendLon, pendTs = lat, lon, *ts
+									continue
+								}
+							} else {
+								pendLat, pendLon, pendTs = lat, lon, *ts
+								continue
+							}
+						} else {
+							pendLat, pendLon, pendTs = lat, lon, *ts
+							hasPending = true
+							continue
+						}
+					} else {
+						speedKmh = calcSpeed
+						prevLat, prevLon, prevTs = lat, lon, *ts
+						hasPending = false
+					}
+				} else {
+					prevLat, prevLon, prevTs = lat, lon, *ts
+					hasPending = false
+				}
+			} else {
+				prevLat, prevLon, prevTs = lat, lon, *ts
+				hasPrev = true
 			}
 		}
 
@@ -167,6 +225,7 @@ func ParseCSVStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 			Timestamp: ts,
 			Lat:       lat,
 			Lon:       lon,
+			SpeedKmh:  math.Round(speedKmh*100) / 100,
 			AltitudeM: alt,
 			GeomWKT:   p.WKT(),
 			GX:        gx,

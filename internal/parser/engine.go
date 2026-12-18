@@ -159,7 +159,7 @@ func (e *Engine) ParseFile(ctx context.Context, opts ParseOptions) (*ParseStats,
 		nmeaParser := NewNMEAParserWithFilters(opts.ProfileID, filters, nil, 0, 0, totalBytes)
 		err = nmeaParser.ParseStream(file, batchHandler, progressCallback)
 	case ext == ".csv" || isLikelyCSVSample(sampleStr):
-		err = ParseCSVStream(file, opts.ProfileID, totalBytes, batchHandler, progressCallback)
+		err = ParseCSVStreamWithFilters(file, opts.ProfileID, filters, totalBytes, batchHandler, progressCallback)
 	default:
 		nmeaParser := NewNMEAParserWithFilters(opts.ProfileID, filters, nil, 0, 0, totalBytes)
 		err = nmeaParser.ParseStream(file, batchHandler, progressCallback)
