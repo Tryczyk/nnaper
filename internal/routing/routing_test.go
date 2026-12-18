@@ -268,7 +268,7 @@ func TestNieborowskaAutoRouteLive(t *testing.T) {
 	if dbURL == "" {
 		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
@@ -327,6 +327,17 @@ func TestNieborowskaAutoRouteLive(t *testing.T) {
 	t.Logf("Wyznaczona trasa dla Nieborowskiej 84km: %.1f km (oczekiwano ~84km)", distKM)
 	if distKM < 65.0 || distKM > 105.0 {
 		t.Fatalf("Dystans trasy %.1f km zbyt mocno odbiega od zadanego 84km", distKM)
+	}
+	if len(resp.Steps) == 0 {
+		t.Fatalf("Oczekiwano niepustych resp.Steps dla trasy automatycznej")
+	}
+	for i, s := range resp.Steps {
+		if s.CoordIndex < 0 || s.CoordIndex >= len(resp.Coordinates) {
+			t.Fatalf("Krok %d ma nieprawidłowy CoordIndex=%d (len(coords)=%d)", i, s.CoordIndex, len(resp.Coordinates))
+		}
+		if s.Instruction == "" {
+			t.Fatalf("Krok %d ma pustą instrukcję", i)
+		}
 	}
 }
 

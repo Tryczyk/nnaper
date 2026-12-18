@@ -10,6 +10,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { runDiscoveryLiveTests, runDiscoveryStaticTests } from './discovery_tests.js';
+import { runNavigationMobileLiveTests } from './navigation_mobile_tests.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const API_BASE = process.env.NNAPER_TEST_API || 'http://localhost:8000';
@@ -175,6 +176,8 @@ function httpRequest(method, urlPath, body = null, headers = {}) {
   } else {
     let testToken = '';
     let testProfileId = '';
+    let testUsername = '';
+    const testPassword = 'TestPassword123!';
     try {
       await runSuite('API: /api/health, /api/presets, /api/dates-tree, /api/time-tree', async () => {
         const health = await httpRequest('GET', '/api/health');
@@ -198,9 +201,10 @@ function httpRequest(method, urlPath, body = null, headers = {}) {
 
       await runSuite('API: Rejestracja, logowanie, Bearer auth (bez ?token=), profile, epoka i eksport', async () => {
         const uname = `tester_e2e_${Date.now()}`;
+        testUsername = uname;
         const reg = await httpRequest('POST', '/api/auth/register', {
           username: uname,
-          password: 'TestPassword123!',
+          password: testPassword,
           email: `${uname}@example.com`,
           terms_accepted: true
         });
@@ -235,6 +239,16 @@ function httpRequest(method, urlPath, body = null, headers = {}) {
       });
 
       await runDiscoveryLiveTests({ API_BASE, httpRequest, runSuite, countAssert });
+      await runNavigationMobileLiveTests({
+        API_BASE,
+        httpRequest,
+        runSuite,
+        countAssert,
+        testToken,
+        testProfileId,
+        testUsername,
+        testPassword
+      });
     } finally {
       if (testToken) {
         try {
