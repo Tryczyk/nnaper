@@ -87,26 +87,26 @@ type Service struct {
 	cacheDir   string
 
 	// Upstream base URLs (overridable in unit tests)
-	adsbLolBase     string
-	adsbFiBase      string
-	openSkyBase     string
-	openSkyTrackURL string
-	adsbdbBase      string
-	hexdbBase       string
-	airportsCSVURL  string
-	portsJSONURL    string
-	giosBaseURL     string
-	openWatersBase  string
-	digitrafficAIS  string
-	digitrafficRoad string
-	tristarGdynia   string
-	eismoinfoURL    string
-	vegagerdinURL   string
-	autobahnBase     string
-	gdanskBskURL     string
-	ztmGdanskGPSURL  string
-	gdanskStopsURL   string
-	gdanskDepBase    string
+	adsbLolBase        string
+	adsbFiBase         string
+	openSkyBase        string
+	openSkyTrackURL    string
+	adsbdbBase         string
+	hexdbBase          string
+	airportsCSVURL     string
+	portsJSONURL       string
+	giosBaseURL        string
+	openWatersBase     string
+	digitrafficAIS     string
+	digitrafficRoad    string
+	tristarGdynia      string
+	eismoinfoURL       string
+	vegagerdinURL      string
+	autobahnBase       string
+	gdanskBskURL       string
+	ztmGdanskGPSURL    string
+	gdanskStopsURL     string
+	gdanskDepBase      string
 	gdyniaStopsURL     string
 	gdyniaDelaysBase   string
 	gdyniaVPURL        string
@@ -115,22 +115,22 @@ type Service struct {
 	gdyniaFleetBaseURL string
 	gdanskFleetURL     string
 	szczecinVehURL     string
-	szczecinStopsURL string
-	szczecinDepBase  string
-	poznanRTURL      string
-	krakowRTTramsURL string
-	krakowRTBusesURL string
-	krakowRTMobURL   string
-	krakowTUTramsURL string
-	krakowTUBusesURL string
-	torunRTURL       string
-	legnicaRTURL     string
-	imgwSynopURL     string
-	imgwWarningsURL  string
-	rainviewerURL    string
-	windyBase        string
-	osrmURL          string
-	osrmFallbackURL  string
+	szczecinStopsURL   string
+	szczecinDepBase    string
+	poznanRTURL        string
+	krakowRTTramsURL   string
+	krakowRTBusesURL   string
+	krakowRTMobURL     string
+	krakowTUTramsURL   string
+	krakowTUBusesURL   string
+	torunRTURL         string
+	legnicaRTURL       string
+	imgwSynopURL       string
+	imgwWarningsURL    string
+	rainviewerURL      string
+	windyBase          string
+	osrmURL            string
+	osrmFallbackURL    string
 
 	gtfs *gtfsEngine
 
@@ -172,11 +172,11 @@ type Service struct {
 	portsList     []portEntry
 	portsByKey    map[string]portEntry
 
-	shipsMu          sync.RWMutex
-	shipsCachedAt    time.Time
-	shipsLocations   []aisPosition
-	vesselsCachedAt  time.Time
-	vesselsMeta      map[int64]aisVesselMeta
+	shipsMu         sync.RWMutex
+	shipsCachedAt   time.Time
+	shipsLocations  []aisPosition
+	vesselsCachedAt time.Time
+	vesselsMeta     map[int64]aisVesselMeta
 
 	camsMu       sync.RWMutex
 	camsCachedAt time.Time
@@ -209,28 +209,28 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		httpClient: &http.Client{
 			Timeout: 12 * time.Second,
 		},
-		opts:            opts,
-		cacheDir:        cacheDir,
-		adsbLolBase:     "https://api.adsb.lol/v2",
-		adsbFiBase:      "https://opendata.adsb.fi/api/v2",
-		openSkyBase:     "https://opensky-network.org/api/states/all",
-		openSkyTrackURL: defaultOpenSkyTrack,
-		adsbdbBase:      defaultAdsbdbBase,
-		hexdbBase:       defaultHexdbBase,
-		airportsCSVURL:  defaultAirportsCSVURL,
-		portsJSONURL:    defaultPortsJSONURL,
-		giosBaseURL:     defaultGiosBaseURL,
-		openWatersBase:  "https://ais.openwaters.io",
-		digitrafficAIS:  "https://meri.digitraffic.fi/api/ais/v1",
-		digitrafficRoad: "https://tie.digitraffic.fi/api",
-		tristarGdynia:   "https://api.zdiz.gdynia.pl/ri",
-		eismoinfoURL:    "https://eismoinfo.lt/eismoinfo-backend/camera-info-table",
-		vegagerdinURL:   "https://gagnaveita.vegagerdin.is/api/vefmyndavelar2014_1",
-		autobahnBase:     "https://verkehr.autobahn.de/o/autobahn",
-		gdanskBskURL:     "https://files.cloudgdansk.pl/d/otwarte-dane/ztm/bsk.json",
-		ztmGdanskGPSURL:  "https://ckan2.multimediagdansk.pl/gpsPositions?v=2",
-		gdanskStopsURL:   defaultGdanskStopsURL,
-		gdanskDepBase:    defaultGdanskDepBase,
+		opts:               opts,
+		cacheDir:           cacheDir,
+		adsbLolBase:        "https://api.adsb.lol/v2",
+		adsbFiBase:         "https://opendata.adsb.fi/api/v2",
+		openSkyBase:        "https://opensky-network.org/api/states/all",
+		openSkyTrackURL:    defaultOpenSkyTrack,
+		adsbdbBase:         defaultAdsbdbBase,
+		hexdbBase:          defaultHexdbBase,
+		airportsCSVURL:     defaultAirportsCSVURL,
+		portsJSONURL:       defaultPortsJSONURL,
+		giosBaseURL:        defaultGiosBaseURL,
+		openWatersBase:     "https://ais.openwaters.io",
+		digitrafficAIS:     "https://meri.digitraffic.fi/api/ais/v1",
+		digitrafficRoad:    "https://tie.digitraffic.fi/api",
+		tristarGdynia:      "https://api.zdiz.gdynia.pl/ri",
+		eismoinfoURL:       "https://eismoinfo.lt/eismoinfo-backend/camera-info-table",
+		vegagerdinURL:      "https://gagnaveita.vegagerdin.is/api/vefmyndavelar2014_1",
+		autobahnBase:       "https://verkehr.autobahn.de/o/autobahn",
+		gdanskBskURL:       "https://files.cloudgdansk.pl/d/otwarte-dane/ztm/bsk.json",
+		ztmGdanskGPSURL:    "https://ckan2.multimediagdansk.pl/gpsPositions?v=2",
+		gdanskStopsURL:     defaultGdanskStopsURL,
+		gdanskDepBase:      defaultGdanskDepBase,
 		gdyniaStopsURL:     defaultGdyniaStopsURL,
 		gdyniaDelaysBase:   defaultGdyniaDelaysBase,
 		gdyniaVPURL:        defaultGdyniaVPURL,
@@ -239,26 +239,26 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		gdyniaFleetBaseURL: defaultGdyniaFleetBaseURL,
 		gdanskFleetURL:     defaultGdanskFleetURL,
 		szczecinVehURL:     defaultSzczecinVehURL,
-		szczecinStopsURL: defaultSzczecinStopsURL,
-		szczecinDepBase:  defaultSzczecinDepBase,
-		poznanRTURL:      defaultPoznanRTURL,
-		krakowRTTramsURL: defaultKrakowRTTramsURL,
-		krakowRTBusesURL: defaultKrakowRTBusesURL,
-		krakowRTMobURL:   defaultKrakowRTMobURL,
-		krakowTUTramsURL: defaultKrakowTUTramsURL,
-		krakowTUBusesURL: defaultKrakowTUBusesURL,
-		torunRTURL:       defaultTorunRTURL,
-		legnicaRTURL:     defaultLegnicaRTURL,
-		imgwSynopURL:     "https://danepubliczne.imgw.pl/api/data/synop",
-		imgwWarningsURL:  "https://danepubliczne.imgw.pl/api/data/warningsmeteo",
-		rainviewerURL:    "https://api.rainviewer.com/public/weather-maps.json",
-		windyBase:        "https://api.windy.com/webcams/api/v3",
-		osrmURL:          strings.TrimRight(strings.TrimSpace(opts.OSRMURL), "/"),
-		osrmFallbackURL:  "https://router.project-osrm.org",
-		gtfs:             newGTFSEngine(cacheDir, nil),
-		quickStops:       make(map[string][]simpleStopEntry),
-		quickStopsAt:     make(map[string]time.Time),
-		acTrails:         make(map[string][]acTrailPoint),
+		szczecinStopsURL:   defaultSzczecinStopsURL,
+		szczecinDepBase:    defaultSzczecinDepBase,
+		poznanRTURL:        defaultPoznanRTURL,
+		krakowRTTramsURL:   defaultKrakowRTTramsURL,
+		krakowRTBusesURL:   defaultKrakowRTBusesURL,
+		krakowRTMobURL:     defaultKrakowRTMobURL,
+		krakowTUTramsURL:   defaultKrakowTUTramsURL,
+		krakowTUBusesURL:   defaultKrakowTUBusesURL,
+		torunRTURL:         defaultTorunRTURL,
+		legnicaRTURL:       defaultLegnicaRTURL,
+		imgwSynopURL:       "https://danepubliczne.imgw.pl/api/data/synop",
+		imgwWarningsURL:    "https://danepubliczne.imgw.pl/api/data/warningsmeteo",
+		rainviewerURL:      "https://api.rainviewer.com/public/weather-maps.json",
+		windyBase:          "https://api.windy.com/webcams/api/v3",
+		osrmURL:            strings.TrimRight(strings.TrimSpace(opts.OSRMURL), "/"),
+		osrmFallbackURL:    "https://router.project-osrm.org",
+		gtfs:               newGTFSEngine(cacheDir, nil),
+		quickStops:         make(map[string][]simpleStopEntry),
+		quickStopsAt:       make(map[string]time.Time),
+		acTrails:           make(map[string][]acTrailPoint),
 		aircraftCache: cache.NewLRU[[]byte](256, 16<<20, 12*time.Second, func(b []byte) int64 {
 			return int64(len(b))
 		}),

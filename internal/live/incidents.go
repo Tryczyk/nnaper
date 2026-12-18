@@ -51,11 +51,11 @@ type digitrafficMsgResp struct {
 
 type gdanskBskResp struct {
 	Komunikaty []struct {
-		ID      any    `json:"id"`
-		Tytul   string `json:"tytul"`
-		Tresc   string `json:"tresc"`
-		DataOd  string `json:"data_rozpoczecia"`
-		DataDo  string `json:"data_zakonczenia"`
+		ID     any    `json:"id"`
+		Tytul  string `json:"tytul"`
+		Tresc  string `json:"tresc"`
+		DataOd string `json:"data_rozpoczecia"`
+		DataDo string `json:"data_zakonczenia"`
 	} `json:"komunikaty"`
 }
 

@@ -114,25 +114,25 @@ type IMGWWarning struct {
 
 // WeatherStation is a normalized live synoptic weather observation with optional IMGW alert.
 type WeatherStation struct {
-	StationID     string  `json:"station_id"`
-	Station       string  `json:"station"`
-	Lon           float64 `json:"lon"`
-	Lat           float64 `json:"lat"`
-	Teryt         string  `json:"teryt"`
-	MeasuredAt    string  `json:"measured_at"`
-	TempC         float64 `json:"temp_c"`
-	HasTemp       bool    `json:"has_temp"`
-	WindKmh       float64 `json:"wind_kmh"`
-	WindMS        float64 `json:"wind_ms"`
-	WindDirDeg    float64 `json:"wind_dir_deg"`
-	HumidityPct   float64 `json:"humidity_pct"`
-	PrecipMM      float64 `json:"precip_mm"`
-	PressureHPa   float64 `json:"pressure_hpa"`
-	WarningLevel  int     `json:"warning_level"`
-	WarningEvent  string  `json:"warning_event,omitempty"`
-	WarningText   string  `json:"warning_text,omitempty"`
-	WarningUntil  string  `json:"warning_until,omitempty"`
-	DistanceKm    float64 `json:"distance_km,omitempty"`
+	StationID    string  `json:"station_id"`
+	Station      string  `json:"station"`
+	Lon          float64 `json:"lon"`
+	Lat          float64 `json:"lat"`
+	Teryt        string  `json:"teryt"`
+	MeasuredAt   string  `json:"measured_at"`
+	TempC        float64 `json:"temp_c"`
+	HasTemp      bool    `json:"has_temp"`
+	WindKmh      float64 `json:"wind_kmh"`
+	WindMS       float64 `json:"wind_ms"`
+	WindDirDeg   float64 `json:"wind_dir_deg"`
+	HumidityPct  float64 `json:"humidity_pct"`
+	PrecipMM     float64 `json:"precip_mm"`
+	PressureHPa  float64 `json:"pressure_hpa"`
+	WarningLevel int     `json:"warning_level"`
+	WarningEvent string  `json:"warning_event,omitempty"`
+	WarningText  string  `json:"warning_text,omitempty"`
+	WarningUntil string  `json:"warning_until,omitempty"`
+	DistanceKm   float64 `json:"distance_km,omitempty"`
 }
 
 type weatherSnapshot struct {

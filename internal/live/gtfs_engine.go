@@ -26,18 +26,18 @@ const (
 )
 
 type gtfsFeedSpec struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	City        string  `json:"city"`
-	Kind        string  `json:"kind"` // "rail", "coach", or "urban"
-	URL         string  `json:"url"`
-	HasGPS      bool    `json:"has_gps"`
-	ClipToBBox  bool    `json:"-"` // For EU-wide feeds (e.g. FlixBus): retain only stops inside BBox
-	BBox        BBox    `json:"-"`
-	MinLon      float64 `json:"min_lon"`
-	MinLat      float64 `json:"min_lat"`
-	MaxLon      float64 `json:"max_lon"`
-	MaxLat      float64 `json:"max_lat"`
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	City       string  `json:"city"`
+	Kind       string  `json:"kind"` // "rail", "coach", or "urban"
+	URL        string  `json:"url"`
+	HasGPS     bool    `json:"has_gps"`
+	ClipToBBox bool    `json:"-"` // For EU-wide feeds (e.g. FlixBus): retain only stops inside BBox
+	BBox       BBox    `json:"-"`
+	MinLon     float64 `json:"min_lon"`
+	MinLat     float64 `json:"min_lat"`
+	MaxLon     float64 `json:"max_lon"`
+	MaxLat     float64 `json:"max_lat"`
 }
 
 func defaultPolishGTFSFeeds() []gtfsFeedSpec {
