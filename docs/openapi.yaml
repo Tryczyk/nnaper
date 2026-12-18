@@ -471,13 +471,779 @@ paths:
   /api/route/plan:
     post:
       tags: [Routing]
-      summary: Wyznaczanie trasy i nawigacji OSRM między punktami
+      summary: Wyznaczanie trasy i nawigacji (lokalny graf + OSRM fallback) wraz z krokami turn-by-turn i wariantami alternatywnymi
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              properties:
+                waypoints:
+                  type: array
+                  items:
+                    type: array
+                    items:
+                      type: number
+                prefer_unvisited:
+                  type: boolean
+                  description: Preferuj nieodwiedzone krawędzie OSM dla zalogowanego użytkownika
+                discovery_bias:
+                  type: number
+                  minimum: 0.1
+                  maximum: 0.9
+                alternatives:
+                  type: boolean
+                  description: Zwróć do 3 wariantów trasy (Najszybsza, Unikająca przeszkód, Odkrywcza)
       responses:
         '200':
-          description: Wyznaczona geometria trasy i instrukcje
+          description: Wyznaczona trasa z instrukcjami, źródłem i opcjonalnymi alternatywami
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  source:
+                    type: string
+                    enum: [local_graph, global_osrm]
+                  distance_m:
+                    type: number
+                  duration_s:
+                    type: number
+                  coordinates:
+                    type: array
+                    items:
+                      type: array
+                      items:
+                        type: number
+                  steps:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        instruction:
+                          type: string
+                        distance_m:
+                          type: number
+                        duration_s:
+                          type: number
+                        coord_index:
+                          type: integer
+                  alternatives:
+                    type: array
+                    items:
+                      type: object
+
+  /api/internal/diagnostics:
+    get:
+      tags: [Health]
+      summary: Statystyki puli PostgreSQL, cache LRU i kolejki parsera (sieć lokalna lub X-Diagnostics-Token)
+      responses:
+        '200':
+          description: Statystyki diagnostyczne
+        '403':
+          description: Brak dostępu
+
+  /api/fog/tiles/{z}/{x}/{y}.png:
+    get:
+      tags: [Discovery]
+      summary: Kafelek PNG warstwy Mgła wojny dla zalogowanego użytkownika
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      parameters:
+        - name: z
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: x
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: y
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Obraz PNG kafelka Mgły wojny
+
+  /api/geocode/search:
+    get:
+      tags: [Routing]
+      summary: Wyszukiwanie adresów i miejsc (lokalny indeks Photon + opcjonalny globalny fallback)
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Lista pasujących lokalizacji GeoJSON FeatureCollection
+
+  /api/geocode/api:
+    get:
+      tags: [Routing]
+      summary: Alias wyszukiwarki zgodny z API Photon
+      responses:
+        '200':
+          description: Wyniki geokodowania
+
+  /api/geocode/reverse:
+    get:
+      tags: [Routing]
+      summary: Geokodowanie odwrotne (lat/lon -> adres)
+      responses:
+        '200':
+          description: Adres najbliższego obiektu
+
+  /api/presets:
+    get:
+      tags: [Auth]
+      summary: Lista presetów mapowych (domyślne + użytkownika)
+      responses:
+        '200':
+          description: Lista presetów
+    post:
+      tags: [Auth]
+      summary: Zapis presetu stylu mapy
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      responses:
+        '200':
+          description: Zapisany preset
+
+  /api/presets/{preset_id}:
+    delete:
+      tags: [Auth]
+      summary: Usunięcie presetu użytkownika
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      responses:
+        '200':
+          description: Preset usunięty
+
+  /api/dates-tree:
+    get:
+      tags: [Telemetry]
+      summary: Drzewo dat (rok -> miesiąc -> dzień) zarejestrowanych epok GPS
+      responses:
+        '200':
+          description: Drzewo dat
+
+  /api/time-tree:
+    get:
+      tags: [Telemetry]
+      summary: Drzewo godzin (godzina -> minuta -> sekunda) dla wybranego dnia
+      responses:
+        '200':
+          description: Drzewo godzin
+
+  /api/track/{z}/{x}/{y}.pbf:
+    get:
+      tags: [Telemetry]
+      summary: Kafelek wektorowy MVT ze śladami GPS użytkownika
+      responses:
+        '200':
+          description: Kafelek MVT
+
+  /api/infrastructure/{z}/{x}/{y}.pbf:
+    get:
+      tags: [Routing]
+      summary: Kafelek wektorowy infrastruktury drogowej (kamery, progi, znaki)
+      responses:
+        '200':
+          description: Kafelek MVT
+
+  /api/poi/{z}/{x}/{y}.pbf:
+    get:
+      tags: [Routing]
+      summary: Kafelek wektorowy punktów POI
+      responses:
+        '200':
+          description: Kafelek MVT
+
+  /api/poi/details:
+    get:
+      tags: [Routing]
+      summary: Szczegóły obiektu POI po identyfikatorze OSM
+      responses:
+        '200':
+          description: Metadane obiektu POI
+
+  /api/osm/update/status:
+    get:
+      tags: [Health]
+      summary: Status harmonogramu aktualizacji danych OSM
+      responses:
+        '200':
+          description: Status aktualizacji OSM
+
+  /api/osm/update/trigger:
+    post:
+      tags: [Health]
+      summary: Ręczne uruchomienie aktualizacji OSM (tylko admin)
+      responses:
+        '200':
+          description: Uruchomiono aktualizację
+
+  /api/canard/status:
+    get:
+      tags: [Health]
+      summary: Status rejestru CANARD (fotoradary, OPP, RedLight)
+      responses:
+        '200':
+          description: Status rejestru CANARD
+
+  /api/canard/sync:
+    post:
+      tags: [Health]
+      summary: Synchronizacja rejestru CANARD (tylko admin)
+      responses:
+        '200':
+          description: Zsynchronizowano
+
+  /api/canard/import:
+    post:
+      tags: [Health]
+      summary: Import pliku CANARD (tylko admin)
+      responses:
+        '200':
+          description: Zaimportowano
+
+  /api/live/aircraft:
+    get:
+      tags: [Telemetry]
+      summary: Warstwa na żywo samolotów ADS-B w zadanym bbox
+      responses:
+        '200':
+          description: Dane samolotów
+
+  /api/live/aircraft/details:
+    get:
+      tags: [Telemetry]
+      summary: Szczegóły wybranego statku powietrznego
+      responses:
+        '200':
+          description: Szczegóły lotu
+
+  /api/live/aircraft-photo:
+    get:
+      tags: [Telemetry]
+      summary: Proxy zdjęcia statku powietrznego
+      responses:
+        '200':
+          description: Zdjęcie lub metadane
+
+  /api/live/airports:
+    get:
+      tags: [Telemetry]
+      summary: Lista lotnisk w zadanym bbox
+      responses:
+        '200':
+          description: Lotniska
+
+  /api/live/ships:
+    get:
+      tags: [Telemetry]
+      summary: Jednostki morskie AIS w bbox
+      responses:
+        '200':
+          description: Dane jednostek
+
+  /api/live/ships/tiles/{z}/{x}/{y}.pbf:
+    get:
+      tags: [Telemetry]
+      summary: Kafelek MVT pozycji jednostek morskich
+      responses:
+        '200':
+          description: Kafelek MVT
+
+  /api/live/ships/vessel/{mmsi}:
+    get:
+      tags: [Telemetry]
+      summary: Szczegóły statku po numerze MMSI
+      responses:
+        '200':
+          description: Metadane statku
+
+  /api/live/ships/vessel/{mmsi}/track:
+    get:
+      tags: [Telemetry]
+      summary: Historia pozycji statku AIS
+      responses:
+        '200':
+          description: Ślad statku
+
+  /api/live/ports:
+    get:
+      tags: [Telemetry]
+      summary: Porty morskie w bbox
+      responses:
+        '200':
+          description: Porty
+
+  /api/live/cameras:
+    get:
+      tags: [Telemetry]
+      summary: Kamery drogowe w bbox
+      responses:
+        '200':
+          description: Kamery
+
+  /api/live/camera-image:
+    get:
+      tags: [Telemetry]
+      summary: Bezpieczne proxy obrazu kamery drogowej
+      responses:
+        '200':
+          description: Obraz JPEG/PNG
+
+  /api/live/incidents:
+    get:
+      tags: [Telemetry]
+      summary: Utrudnienia drogowe GDDKiA/OSM w bbox
+      responses:
+        '200':
+          description: Zdarzenia drogowe
+
+  /api/live/radar:
+    get:
+      tags: [Telemetry]
+      summary: Warstwa radaru opadów
+      responses:
+        '200':
+          description: Metadane kafelków radarowych
+
+  /api/live/weather:
+    get:
+      tags: [Telemetry]
+      summary: Dane pogodowe IMGW/stacji
+      responses:
+        '200':
+          description: Dane pogodowe
+
+  /api/live/air-quality:
+    get:
+      tags: [Telemetry]
+      summary: Indeks jakości powietrza GIOŚ
+      responses:
+        '200':
+          description: Stacje i odczyty AQI
+
+  /api/live/transit:
+    get:
+      tags: [Telemetry]
+      summary: Pojazdy komunikacji publicznej / PKP w bbox
+      responses:
+        '200':
+          description: Pozycje pojazdów
+
+  /api/live/transit/stops:
+    get:
+      tags: [Telemetry]
+      summary: Przystanki i stacje w bbox
+      responses:
+        '200':
+          description: Przystanki
+
+  /api/live/transit/departures:
+    get:
+      tags: [Telemetry]
+      summary: Tablica odjazdów z przystanku
+      responses:
+        '200':
+          description: Odjazdy
+
+  /api/live/transit/trip:
+    get:
+      tags: [Telemetry]
+      summary: Szczegóły kursu GTFS/PKP
+      responses:
+        '200':
+          description: Przebieg kursu
+
+  /api/live/transit/catalog:
+    get:
+      tags: [Telemetry]
+      summary: Katalog operatorów transit
+      responses:
+        '200':
+          description: Lista operatorów
+
+  /api/heatmap/tiles/{z}/{x}/{y}.png:
+    get:
+      tags: [Telemetry]
+      summary: Kafelek PNG heatmapy
+      responses:
+        '200':
+          description: Obraz PNG
+
+  /api/heatmap/tiles/{z}/{x}/{y}.pbf:
+    get:
+      tags: [Telemetry]
+      summary: Kafelek wektorowy MVT heatmapy
+      responses:
+        '200':
+          description: Kafelek MVT
+
+  /api/heatmap/grid:
+    get:
+      tags: [Telemetry]
+      summary: Siatka zagregowanej gęstości heatmapy
+      responses:
+        '200':
+          description: Punkty siatki heatmapy
+
+  /api/route/briefing:
+    post:
+      tags: [Routing]
+      summary: Podsumowanie pogody i utrudnień na planowanej trasie
+      responses:
+        '200':
+          description: Raport warunków na trasie
+
+  /api/public/share/{token}:
+    get:
+      tags: [Discovery]
+      summary: Publiczny odczyt udostępnionego śladu lub odkrycia (z wycięciem stref prywatności)
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Odredagowane segmenty trasy
+        '404':
+          description: Nie znaleziono linku
+        '410':
+          description: Link wygasł lub został unieważniony
+
+  /api/auth/avatar:
+    post:
+      tags: [Auth]
+      summary: Zapis awatara użytkownika
+      responses:
+        '200':
+          description: Zapisano awatar
+    delete:
+      tags: [Auth]
+      summary: Usunięcie awatara użytkownika
+      responses:
+        '200':
+          description: Usunięto awatar
+
+  /api/auth/password/change:
+    post:
+      tags: [Auth]
+      summary: Zmiana hasła z weryfikacją obecnego hasła i opcjonalnym wylogowaniem innych sesji
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      responses:
+        '200':
+          description: Hasło zostało zmienione
+
+  /api/auth/2fa/setup:
+    post:
+      tags: [Auth]
+      summary: Wygenerowanie sekretu TOTP RFC 6238 oraz URI otpauth://
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      responses:
+        '200':
+          description: Wygenerowany sekret TOTP
+
+  /api/auth/2fa/enable:
+    post:
+      tags: [Auth]
+      summary: Weryfikacja 6-cyfrowego kodu TOTP, włączenie 2FA i wygenerowanie kodów zapasowych
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      responses:
+        '200':
+          description: 2FA włączone wraz z jednorazowymi kodami zapasowymi
+
+  /api/auth/2fa/disable:
+    post:
+      tags: [Auth]
+      summary: Wyłączenie 2FA po potwierdzeniu hasłem oraz kodem TOTP lub zapasowym
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      responses:
+        '200':
+          description: 2FA wyłączone
+
+  /api/auth/security-log:
+    get:
+      tags: [Auth]
+      summary: Dziennik zdarzeń bezpieczeństwa zalogowanego użytkownika
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      responses:
+        '200':
+          description: Lista zdarzeń audytowych
+
+  /api/auth/settings:
+    get:
+      tags: [Auth]
+      summary: Pobranie ustawień konta i UI
+      responses:
+        '200':
+          description: Ustawienia
+    put:
+      tags: [Auth]
+      summary: Aktualizacja ustawień konta (PUT)
+      responses:
+        '200':
+          description: Zaktualizowano
+    post:
+      tags: [Auth]
+      summary: Aktualizacja ustawień konta (POST)
+      responses:
+        '200':
+          description: Zaktualizowano
+
+  /api/auth/privacy-zones:
+    get:
+      tags: [Auth]
+      summary: Lista stref prywatności użytkownika
+      responses:
+        '200':
+          description: Lista stref
+    post:
+      tags: [Auth]
+      summary: Dodanie strefy prywatności
+      responses:
+        '201':
+          description: Utworzono strefę
+
+  /api/auth/privacy-zones/{zone_id}:
+    delete:
+      tags: [Auth]
+      summary: Usunięcie strefy prywatności
+      responses:
+        '200':
+          description: Usunięto strefę
+
+  /api/share:
+    get:
+      tags: [Discovery]
+      summary: Lista utworzonych linków udostępniania
+      responses:
+        '200':
+          description: Lista linków
+    post:
+      tags: [Discovery]
+      summary: Utworzenie linku udostępniania tylko do odczytu
+      responses:
+        '201':
+          description: Utworzono link
+
+  /api/share/{share_id}:
+    delete:
+      tags: [Discovery]
+      summary: Unieważnienie linku udostępniania
+      responses:
+        '200':
+          description: Unieważniono link
+
+  /api/stats:
+    get:
+      tags: [Telemetry]
+      summary: Podsumowanie statystyk konta lub profilu (dystans, prędkości, skrajne punkty)
+      responses:
+        '200':
+          description: Statystyki
+
+  /api/cache/clear:
+    post:
+      tags: [Health]
+      summary: Wyczyszczenie pamięci podręcznej użytkownika
+      responses:
+        '200':
+          description: Wyczyszczono cache
+
+  /api/epoch:
+    post:
+      tags: [Telemetry]
+      summary: Ręczne dodanie pojedynczej epoki GPS
+      responses:
+        '201':
+          description: Dodano epokę
+
+  /api/epoch/{epoch_id}:
+    get:
+      tags: [Telemetry]
+      summary: Pobranie pojedynczej epoki GPS
+      responses:
+        '200':
+          description: Dane epoki
+    put:
+      tags: [Telemetry]
+      summary: Aktualizacja epoki GPS
+      responses:
+        '200':
+          description: Zaktualizowano
+    delete:
+      tags: [Telemetry]
+      summary: Usunięcie pojedynczej epoki GPS
+      responses:
+        '200':
+          description: Usunięto
+
+  /api/epochs/day:
+    delete:
+      tags: [Telemetry]
+      summary: Usunięcie epok z wybranego dnia
+      responses:
+        '200':
+          description: Usunięto dzień
+
+  /api/epochs/delete-batch:
+    post:
+      tags: [Telemetry]
+      summary: Zbiorcze usunięcie wskazanych epok
+      responses:
+        '200':
+          description: Usunięto zaznaczone epoki
+
+  /api/epochs/box-select:
+    post:
+      tags: [Telemetry]
+      summary: Wyszukanie epok wewnątrz prostokąta bbox
+      responses:
+        '200':
+          description: Lista pasujących epok
+
+  /api/epochs/translate-batch:
+    post:
+      tags: [Telemetry]
+      summary: Przesunięcie współrzędnych lub czasu paczki epok
+      responses:
+        '200':
+          description: Przesunięto epoki
+
+  /api/trips:
+    get:
+      tags: [Telemetry]
+      summary: Dziennik wykrytych przejazdów (trips) podzielonych wg przerw postojowych
+      responses:
+        '200':
+          description: Lista przejazdów
+    delete:
+      tags: [Telemetry]
+      summary: Usunięcie przejazdu w zadanym przedziale czasowym
+      responses:
+        '200':
+          description: Usunięto przejazd
+
+  /api/export-data:
+    get:
+      tags: [Telemetry]
+      summary: Eksport punktów GPS dla zadanego zakresu dat i profilu
+      responses:
+        '200':
+          description: Wyeksportowane punkty GPS
+
+  /api/parser/job/{job_id}/abort:
+    post:
+      tags: [Parser]
+      summary: Przerwanie aktywnego zadania parsera
+      responses:
+        '200':
+          description: Zadanie przerwane
+
+  /api/discovery/map-streets:
+    get:
+      tags: [Discovery]
+      summary: Lista dróg w jednostce terytorialnej na potrzeby podświetlenia na mapie
+      responses:
+        '200':
+          description: Ulice i ich status odwiedzenia
+
+  /api/discovery/units:
+    get:
+      tags: [Discovery]
+      summary: Jednostki administracyjne w hierarchii Discovery
+      responses:
+        '200':
+          description: Lista jednostek
+
+  /api/discovery/search:
+    get:
+      tags: [Discovery]
+      summary: Wyszukiwanie jednostek administracyjnych i ulic w Discovery
+      responses:
+        '200':
+          description: Wyniki wyszukiwania Discovery
+
+  /api/discovery/refresh:
+    post:
+      tags: [Discovery]
+      summary: Przeliczenie statystyk odkrycia użytkownika
+      responses:
+        '200':
+          description: Przeliczono
+
+  /api/saved/places:
+    get:
+      tags: [Routing]
+      summary: Lista ulubionych miejsc użytkownika
+      responses:
+        '200':
+          description: Lista miejsc
+    post:
+      tags: [Routing]
+      summary: Zapisanie nowego ulubionego miejsca
+      responses:
+        '201':
+          description: Zapisano miejsce
+
+  /api/saved/places/{place_id}:
+    delete:
+      tags: [Routing]
+      summary: Usunięcie ulubionego miejsca
+      responses:
+        '200':
+          description: Usunięto miejsce
+
+  /api/saved/routes:
+    get:
+      tags: [Routing]
+      summary: Lista zapisanych tras użytkownika
+      responses:
+        '200':
+          description: Lista tras
+    post:
+      tags: [Routing]
+      summary: Zapisanie trasy (waypointy i preferencje)
+      responses:
+        '201':
+          description: Zapisano trasę
+
+  /api/saved/routes/{route_id}:
+    delete:
+      tags: [Routing]
+      summary: Usunięcie zapisanej trasy
+      responses:
+        '200':
+          description: Usunięto trasę
