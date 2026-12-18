@@ -9,6 +9,7 @@ import { initDiscoveryManager } from './features/discovery/discovery-manager.js'
 import { initExportManager } from './features/export/export-manager.js';
 import { initLiveManager } from './features/live/live-manager.js';
 import { initMeasureManager } from './features/measure/measure-manager.js';
+import { initNavigationManager } from './features/navigation/navigation-manager.js';
 import { initParserManager } from './features/parser/parser-manager.js';
 import { initPlaybackManager } from './features/playback/playback-manager.js';
 import { initRouteManager } from './features/routing/route-manager.js';
@@ -32,8 +33,13 @@ async function bootstrap() {
   purgeLegacyTokens();
 
   let mobileNav = null;
+  let navigationManager = null;
   await hydrateNativeBridge({
     onBackButton: () => {
+      if (navigationManager?.isActive?.()) {
+        navigationManager.stopNavigation();
+        return true;
+      }
       const openBackdrop = Array.from(document.querySelectorAll('.export-modal-backdrop, #discovery-modal')).find(
         (el) => el.style.display && el.style.display !== 'none'
       );
@@ -99,7 +105,7 @@ async function bootstrap() {
     getTrackBaseColor: () => layerTree.getTrackBaseColor()
   });
 
-  initRouteManager(map, {
+  const routeManager = initRouteManager(map, {
     locateUserOnMap: geolocation.locateUserOnMap
   });
 
@@ -111,6 +117,7 @@ async function bootstrap() {
   initDiscoveryManager(map);
   measureManager = initMeasureManager(map);
   mobileNav = initMobileNav({ drawers });
+  navigationManager = initNavigationManager(map, { routeManager, mobileNav, drawers });
 
   const initMapTree = () => {
     layerTree.autoBuildTree();

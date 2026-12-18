@@ -837,6 +837,14 @@
       </div>
       <div id="route-planner-stats"></div>
       <div class="route-planner-actions">
+        <button class="route-action-btn btn-route-nav-start" id="btn-route-start-nav" type="button" disabled
+          title="Uruchom nawigację zakręt po zakręcie (GPS)">
+          Nawiguj
+        </button>
+        <button class="route-action-btn btn-route-nav-sim" id="btn-route-sim-nav" type="button" disabled
+          title="Podgląd symulacji nawigacji na wyznaczonej trasie">
+          Symuluj
+        </button>
         <button class="route-action-btn" id="btn-route-google-maps" type="button"
           title="Otwórz trasę (do 10 znaczników) w Google Maps w nowej karcie">
           Otwórz w Google
@@ -1630,6 +1638,54 @@
   </div>
 
   <div id="map"></div>
+
+  <div id="nav-hud" class="nav-hud" aria-hidden="true">
+    <div class="nav-top-wrap">
+      <div class="nav-top-banner">
+        <div id="nav-maneuver-icon" class="nav-maneuver-icon"></div>
+        <div class="nav-maneuver-copy">
+          <div id="nav-maneuver-dist" class="nav-maneuver-dist">--</div>
+          <div id="nav-maneuver-text" class="nav-maneuver-text">Przygotowanie trasy...</div>
+        </div>
+      </div>
+      <div id="nav-next-strip" class="nav-next-strip" hidden>
+        <span id="nav-next-icon" class="nav-next-icon"></span>
+        <span id="nav-next-text"></span>
+      </div>
+      <div id="nav-camera-alert" class="nav-camera-alert" hidden></div>
+      <div id="nav-status-banner" class="nav-status-banner" hidden>
+        <span id="nav-status-text"></span>
+        <button type="button" id="nav-btn-fallback-sim" class="nav-fallback-sim-btn" hidden>Symuluj trasę</button>
+      </div>
+    </div>
+
+    <div class="nav-side-controls">
+      <button type="button" id="nav-btn-voice" class="nav-ctrl-btn" title="Wycisz / włącz głos" aria-label="Głos"></button>
+      <button type="button" id="nav-btn-view-mode" class="nav-ctrl-btn" title="Przełącz widok 3D / 2D">3D</button>
+      <button type="button" id="nav-btn-sim-speed" class="nav-ctrl-btn" title="Prędkość symulacji" hidden>1x</button>
+      <button type="button" id="nav-btn-recenter" class="nav-ctrl-btn nav-recenter-btn" hidden>Wyśrodkuj</button>
+    </div>
+
+    <div class="nav-bottom-bar">
+      <div class="nav-speed-group">
+        <div class="nav-speed-box">
+          <span id="nav-speed-val" class="nav-speed-val">0</span>
+          <span class="nav-speed-unit">km/h</span>
+        </div>
+        <div id="nav-speed-limit" class="nav-speed-limit" hidden>50</div>
+      </div>
+      <div class="nav-trip-metrics">
+        <div class="nav-trip-primary">ETA <span id="nav-eta-val">--:--</span></div>
+        <div class="nav-trip-secondary">
+          <span id="nav-rem-time">-- min</span>
+          <span>·</span>
+          <span id="nav-rem-dist">-- km</span>
+          <span id="nav-mode-badge" class="nav-mode-badge">GPS</span>
+        </div>
+      </div>
+      <button type="button" id="nav-btn-stop" class="nav-stop-btn">Zakończ</button>
+    </div>
+  </div>
 
   <div id="mobile-drawer-backdrop" class="mobile-drawer-backdrop" aria-hidden="true"></div>
   <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Nawigacja mobilna">

@@ -57,6 +57,8 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   const routePlannerStops = document.getElementById('route-planner-stops');
   const routePlannerStats = document.getElementById('route-planner-stats');
   const routePlannerHint = document.getElementById('route-planner-hint');
+  const btnRouteStartNav = document.getElementById('btn-route-start-nav');
+  const btnRouteSimNav = document.getElementById('btn-route-sim-nav');
   const btnRouteGoogleMaps = document.getElementById('btn-route-google-maps');
   const routeGoogleOutput = document.getElementById('route-google-output');
   const routeGoogleUrl = document.getElementById('route-google-url');
@@ -141,6 +143,12 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   function clearInlineRouteMarkers() {
     routeMarkers.forEach((m) => { try { m.remove(); } catch {} });
     routeMarkers = [];
+  }
+
+  function syncNavButtonsState() {
+    const ready = Boolean(lastCalculatedPlannedRoute?.coordinates?.length >= 2);
+    if (btnRouteStartNav) btnRouteStartNav.disabled = !ready;
+    if (btnRouteSimNav) btnRouteSimNav.disabled = !ready;
   }
 
   function clearInlineRouteLayer() {
@@ -1024,6 +1032,8 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   function scheduleInlineRouteCalculation() {
     clearTimeout(inlineRouteCalculationTimer);
     inlineRouteCalculationId++;
+    lastCalculatedPlannedRoute = null;
+    syncNavButtonsState();
     clearInlineRouteLayer();
     const validCount = inlineRouteState.points.filter((p) => p?.place).length;
     if (routePlannerStats) {
@@ -1101,10 +1111,14 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
         lastCalculatedPlannedRoute = {
           points: inlineRouteState.points.filter((p) => p?.place).map((p) => ({ ...p.place, name: inlineRoutePlaceLabel(p.place) })),
           segmentRoutes,
+          coordinates: planData.coordinates,
+          steps: Array.isArray(planData.steps) ? planData.steps : [],
+          cameras: [],
           distance: planData.distance_m,
           duration: planData.duration_s,
           isAuto: Boolean(shouldAutoGenerate)
         };
+        syncNavButtonsState();
         updateGoogleMapsOutputIfVisible();
         return;
       }
@@ -1130,12 +1144,18 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       lastCalculatedPlannedRoute = {
         points: routePoints.map((p) => ({ ...p.place, name: inlineRoutePlaceLabel(p.place) })),
         segmentRoutes,
+        coordinates: allCoords,
+        steps: [],
+        cameras: [],
         distance,
         duration,
         isAuto: false
       };
+      syncNavButtonsState();
       updateGoogleMapsOutputIfVisible();
     } catch (err) {
+      lastCalculatedPlannedRoute = null;
+      syncNavButtonsState();
       clearInlineRouteLayer();
       if (routePlannerStats) routePlannerStats.textContent = 'Nie udało się wyznaczyć trasy.';
       console.error('Błąd wyznaczania trasy OSRM:', err);
@@ -1242,6 +1262,10 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
         targetBox.appendChild(weatherList);
       }
 
+      if (lastCalculatedPlannedRoute && (!calculationId || calculationId === inlineRouteCalculationId)) {
+        lastCalculatedPlannedRoute.cameras = Array.isArray(data.cameras) ? data.cameras : [];
+      }
+
       if (Array.isArray(data.cameras) && data.cameras.length > 0) {
         const camList = document.createElement('div');
         camList.className = 'route-briefing-cam-list';
@@ -1340,6 +1364,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     pickingAvoidPointOnMap = false;
     inlineRouteState.points = [];
     lastCalculatedPlannedRoute = null;
+    syncNavButtonsState();
     inlinePointColorSequence = 0;
     renderInlineRouteMarkers();
     renderAvoidPointsUI();
@@ -1421,6 +1446,41 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       distanceKm: (lastCalculatedPlannedRoute.distance || 0) / 1000,
       durationMin: Math.round((lastCalculatedPlannedRoute.duration || 0) / 60)
     };
+  }
+
+  function getActiveRouteForNavigation() {
+    if (!lastCalculatedPlannedRoute?.coordinates?.length || lastCalculatedPlannedRoute.coordinates.length < 2) {
+      return null;
+    }
+    return {
+      coordinates: lastCalculatedPlannedRoute.coordinates,
+      distanceM: Number(lastCalculatedPlannedRoute.distance) || 0,
+      durationS: Number(lastCalculatedPlannedRoute.duration) || 0,
+      steps: Array.isArray(lastCalculatedPlannedRoute.steps) ? lastCalculatedPlannedRoute.steps : [],
+      points: Array.isArray(lastCalculatedPlannedRoute.points) ? lastCalculatedPlannedRoute.points : [],
+      cameras: Array.isArray(lastCalculatedPlannedRoute.cameras) ? lastCalculatedPlannedRoute.cameras : [],
+      isAuto: Boolean(lastCalculatedPlannedRoute.isAuto)
+    };
+  }
+
+  async function recalculateFromCurrentPosition(lon, lat) {
+    const numLon = Number(lon);
+    const numLat = Number(lat);
+    if (!Number.isFinite(numLon) || !Number.isFinite(numLat)) return null;
+    const validPts = inlineRouteState.points.filter((p) => p?.place);
+    if (validPts.length < 2) return null;
+
+    const currentPlace = {
+      lon: numLon,
+      lat: numLat,
+      name: `${numLat.toFixed(5)}, ${numLon.toFixed(5)}`,
+      display_name: 'Aktualna pozycja GPS'
+    };
+    inlineRouteState.points[0].place = currentPlace;
+    normalizePointTypes();
+    renderMapMarkersOnly();
+    await calculateInlineRoute(false);
+    return getActiveRouteForNavigation();
   }
 
   // Context menu buttons
@@ -1543,6 +1603,14 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     else openEmptyRoutePlanner();
   });
 
+  btnRouteStartNav?.addEventListener('click', () => {
+    events.emit(EVENTS.NAV_START, { simulate: false });
+  });
+
+  btnRouteSimNav?.addEventListener('click', () => {
+    events.emit(EVENTS.NAV_START, { simulate: true });
+  });
+
   btnRouteGoogleMaps?.addEventListener('click', () => {
     if (lastCalculatedPlannedRoute?.isAuto) {
       if (routePlannerStats) routePlannerStats.textContent = 'Trasa automatyczna jest zoptymalizowana pod eksport GPX (1:1). Użyj przycisku "Pobierz GPX (1:1)".';
@@ -1643,5 +1711,12 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     openInlineRoutePlanner(storedDest);
   }
 
-  return { openInlineRoutePlanner, openEmptyRoutePlanner, closeInlineRoutePlanner, loadRouteFromGoogleMapsUrl };
+  return {
+    openInlineRoutePlanner,
+    openEmptyRoutePlanner,
+    closeInlineRoutePlanner,
+    loadRouteFromGoogleMapsUrl,
+    getActiveRouteForNavigation,
+    recalculateFromCurrentPosition
+  };
 }
