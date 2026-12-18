@@ -15,6 +15,7 @@
     "lint": "eslint web/src tests/unit",
     "test:unit": "vitest run",
     "test:e2e": "node tests/run_tests.js",
+    "test:browser": "playwright test",
     "test": "vitest run"
   },
   "repository": {
@@ -51,6 +52,7 @@
     "@capacitor/cli": "^9.2.0",
     "@capacitor/ios": "^9.2.0",
     "@eslint/js": "^9.25.1",
+    "@playwright/test": "^1.66.1",
     "eslint": "^9.25.1",
     "globals": "^16.0.0",
     "jsdom": "^26.1.0",
