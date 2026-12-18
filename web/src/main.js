@@ -5,6 +5,7 @@ import { purgeLegacyTokens } from './core/storage.js';
 import { initAuthPanel } from './features/auth/auth-panel.js';
 import { isAuthenticated, verifySession } from './features/auth/session.js';
 import { initSettingsModal } from './features/auth/settings-modal.js';
+import { initShareViewer } from './features/auth/share-viewer.js';
 import { initDiscoveryManager } from './features/discovery/discovery-manager.js';
 import { initExportManager } from './features/export/export-manager.js';
 import { initLiveManager } from './features/live/live-manager.js';
@@ -128,6 +129,7 @@ async function bootstrap() {
 
   initDiscoveryManager(map);
   initTripsJournal(map);
+  initShareViewer(map);
   measureManager = initMeasureManager(map);
   mobileNav = initMobileNav({ drawers });
   navigationManager = initNavigationManager(map, { routeManager, mobileNav, drawers });
