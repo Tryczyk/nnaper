@@ -693,6 +693,7 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
           </div>
         </div>
         <button type="button" id="btn-open-discovery-stats" class="discovery-account-open-btn" title="Otwórz statystyki odkrycia (Ziemia - Ulica)">Statystyki odkrycia</button>
+        <button type="button" id="btn-open-trips-journal" class="discovery-account-open-btn trips-account-open-btn" title="Otwórz listę automatycznie wykrytych przejazdów GPS">Dziennik podróży</button>
       </div>
     `;
     card.appendChild(statsBoxEl);
@@ -705,6 +706,10 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
     const discoveryBtn = statsBoxEl.querySelector('#btn-open-discovery-stats');
     if (discoveryBtn) {
       discoveryBtn.addEventListener('click', () => events.emit(EVENTS.DISCOVERY_OPEN));
+    }
+    const tripsBtn = statsBoxEl.querySelector('#btn-open-trips-journal');
+    if (tripsBtn) {
+      tripsBtn.addEventListener('click', () => events.emit(EVENTS.TRIPS_OPEN));
     }
 
     container.appendChild(card);

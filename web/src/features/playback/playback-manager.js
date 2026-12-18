@@ -87,6 +87,7 @@ export function initPlaybackManager(map, { getTrackBaseColor } = {}) {
   let streamFetchingNext = false;
   let streamTrailBackfilling = false;
   let currentLoadedDayStr = '';
+  let pendingTripSeek = null;
 
   let chartStats = { maxLatG: 0, maxLonG: 0 };
   let ggBgCanvas = null;
@@ -755,7 +756,8 @@ export function initPlaybackManager(map, { getTrackBaseColor } = {}) {
       }
 
       const urlDay = new URLSearchParams(window.location.search).get('day');
-      const defaultDay = urlDay && availableDates.includes(urlDay) ? urlDay : availableDates[0];
+      const requestedDay = pendingTripSeek?.day || urlDay;
+      const defaultDay = requestedDay && availableDates.includes(requestedDay) ? requestedDay : availableDates[0];
       const [initY, initM, initD] = defaultDay.split('-');
       updatePlaybackYears(initY, initM, initD);
       await loadTrackForDay(defaultDay);
@@ -829,14 +831,25 @@ export function initPlaybackManager(map, { getTrackBaseColor } = {}) {
 
       trackTimestamps = buildTimestampsArray(trackData);
       recomputeWindowCumulativeStats();
+      let startIdx = 0;
+      if (pendingTripSeek && pendingTripSeek.day === currentLoadedDayStr && pendingTripSeek.startTime) {
+        const targetMs = Date.parse(pendingTripSeek.startTime);
+        if (Number.isFinite(targetMs)) {
+          const foundIdx = trackTimestamps.findIndex((ts) => ts >= targetMs);
+          if (foundIdx >= 0) startIdx = foundIdx;
+        }
+        pendingTripSeek = null;
+      }
+      currentIndex = startIdx;
       if (slider) {
         slider.max = String(isStreamMode ? streamTotalCount - 1 : trackData.length - 1);
-        slider.value = '0';
+        slider.value = String(startIdx);
       }
-      virtualTime = trackTimestamps[0] || 0;
+      virtualTime = trackTimestamps[startIdx] || 0;
 
-      map.flyTo({ center: [trackData[0].lon, trackData[0].lat], zoom: 16, pitch: 50, essential: true });
-      renderCarAt(0, true);
+      const startPt = trackData[startIdx] || trackData[0];
+      map.flyTo({ center: [startPt.lon, startPt.lat], zoom: 16, pitch: 50, essential: true });
+      renderCarAt(startIdx, true);
       updatePlaybackTrail(true);
     } catch (err) {
       if (err.name === 'AbortError') return;
@@ -934,8 +947,18 @@ export function initPlaybackManager(map, { getTrackBaseColor } = {}) {
     });
   }
 
-  function openPlaybackMode() {
-    if (isPlaybackActive) return;
+  function openPlaybackMode(opts = {}) {
+    if (opts && typeof opts === 'object' && opts.day) {
+      pendingTripSeek = { day: opts.day, startTime: opts.startTime || '' };
+    }
+    if (isPlaybackActive) {
+      if (pendingTripSeek?.day) {
+        const [y, m, d] = pendingTripSeek.day.split('-');
+        if (y && m && d) updatePlaybackYears(y, m, d);
+        loadTrackForDay(pendingTripSeek.day);
+      }
+      return;
+    }
     isPlaybackActive = true;
 
     events.emit(EVENTS.MENU_COLLAPSE_RIGHT);
@@ -972,7 +995,13 @@ export function initPlaybackManager(map, { getTrackBaseColor } = {}) {
     if (availableDates.length === 0 || currentKey !== loadedDatesContextKey) {
       loadDates();
     } else {
-      const selectedDay = getSelectedPlaybackDay();
+      const selectedDay = (pendingTripSeek?.day && availableDates.includes(pendingTripSeek.day))
+        ? pendingTripSeek.day
+        : getSelectedPlaybackDay();
+      if (pendingTripSeek?.day && selectedDay === pendingTripSeek.day) {
+        const [y, m, d] = selectedDay.split('-');
+        if (y && m && d) updatePlaybackYears(y, m, d);
+      }
       if (selectedDay) loadTrackForDay(selectedDay);
       else if (trackData.length > 0) drawPlaybackHudGG(trackData[getLocalIndex()]);
     }

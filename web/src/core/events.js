@@ -16,6 +16,7 @@ export const EVENTS = Object.freeze({
   NAV_STOP: 'nav:stop',
   PLAYBACK_OPEN: 'playback:open',
   PLAYBACK_CLOSE: 'playback:close',
+  TRIPS_OPEN: 'trips:open',
   PARSER_OPEN: 'parser:open',
   SETTINGS_OPEN: 'settings:open',
   DISCOVERY_OPEN: 'discovery:open',
