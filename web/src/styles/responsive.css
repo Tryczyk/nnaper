@@ -56,11 +56,21 @@
   }
 
   #search-container {
+    display: none;
     width: calc(100vw - 20px);
     max-width: calc(100vw - 20px);
     left: 50%;
     top: calc(10px + env(safe-area-inset-top));
-    z-index: 3000;
+    z-index: 3300;
+  }
+
+  #search-container.mobile-search-open {
+    display: flex;
+  }
+
+  #btn-search-open-planner,
+  #btn-search-open-live {
+    display: none !important;
   }
 
   #menu,
@@ -121,8 +131,12 @@
   }
 
   .live-status-pill {
-    top: calc(64px + env(safe-area-inset-top)) !important;
+    top: calc(10px + env(safe-area-inset-top)) !important;
     max-width: calc(100vw - 20px);
+  }
+
+  body.mobile-search-open .live-status-pill {
+    top: calc(64px + env(safe-area-inset-top)) !important;
   }
 
   #playback-top-bar {

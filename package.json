@@ -9,6 +9,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:mobile": "vite build --mode mobile",
+    "cap:sync": "npm run build:mobile && npx cap sync",
     "preview": "vite preview",
     "lint": "eslint web/src tests/unit",
     "test:unit": "vitest run",

@@ -58,39 +58,76 @@ function nnaperDevAssetsPlugin() {
   };
 }
 
-export default defineConfig({
-  root: 'web',
-  base: '/web/',
-  plugins: [nnaperDevAssetsPlugin()],
-  build: {
-    outDir: '../dist',
-    emptyOutDir: true,
-    chunkSizeWarningLimit: 1200,
-    rollupOptions: {
-      input: {
-        main: resolve(import.meta.dirname, 'web/index.html')
-      },
-      output: {
-        manualChunks(id) {
-          if (id.includes('node_modules/maplibre-gl') || id.includes('node_modules/pmtiles')) {
-            return 'vendor-map';
+function nnaperMobileBuildPlugin(rootDir) {
+  const assetsDir = resolve(rootDir, 'assets');
+  return {
+    name: 'nnaper-mobile-build',
+    transformIndexHtml(html) {
+      return html
+        .replace(/href="\/web\/manifest\.webmanifest"/g, 'href="./manifest.webmanifest"')
+        .replace(/src="\/web\/runtime-config\.local\.js"/g, 'src="./runtime-config.mobile.js"')
+        .replace(/(href|src)="\/assets\//g, '$1="./assets/');
+    },
+    closeBundle() {
+      const outDir = resolve(rootDir, 'dist-mobile');
+      const outAssets = resolve(outDir, 'assets');
+      fs.mkdirSync(outAssets, { recursive: true });
+      for (const name of ['icon.svg', 'icon-192.png', 'icon-512.png']) {
+        const src = resolve(assetsDir, name);
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, resolve(outAssets, name));
+        }
+      }
+      fs.writeFileSync(
+        resolve(outDir, 'runtime-config.mobile.js'),
+        'window.NNAPER_CONFIG = Object.assign(window.NNAPER_CONFIG || {}, {\n  API_BASE_URL: "",\n  TILES_BASE_URL: ""\n});\n',
+        'utf8'
+      );
+    }
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  const isMobile = mode === 'mobile';
+  const rootDir = import.meta.dirname;
+  const buildPlugins = [nnaperDevAssetsPlugin()];
+  if (isMobile) {
+    buildPlugins.push(nnaperMobileBuildPlugin(rootDir));
+  }
+  return {
+    root: 'web',
+    base: isMobile ? './' : '/web/',
+    plugins: buildPlugins,
+    build: {
+      outDir: isMobile ? '../dist-mobile' : '../dist',
+      emptyOutDir: true,
+      chunkSizeWarningLimit: 1200,
+      rollupOptions: {
+        input: {
+          main: resolve(rootDir, 'web/index.html')
+        },
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/maplibre-gl') || id.includes('node_modules/pmtiles')) {
+              return 'vendor-map';
+            }
+            return undefined;
           }
-          return undefined;
+        }
+      }
+    },
+    server: {
+      port: 5173,
+      proxy: {
+        '/api': {
+          target: 'http://localhost:8000',
+          changeOrigin: true
+        },
+        '/osm_data': {
+          target: 'http://localhost:8080',
+          changeOrigin: true
         }
       }
     }
-  },
-  server: {
-    port: 5173,
-    proxy: {
-      '/api': {
-        target: 'http://localhost:8000',
-        changeOrigin: true
-      },
-      '/osm_data': {
-        target: 'http://localhost:8080',
-        changeOrigin: true
-      }
-    }
-  }
+  };
 });

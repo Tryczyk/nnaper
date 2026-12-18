@@ -35,6 +35,17 @@ osm_data/
 web/runtime-config.local.js
 node_modules/
 dist/
+dist-mobile/
+
+# Natywne artefakty Android / iOS
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+ios/App/Pods/
+ios/DerivedData/
+*.jks
+*.keystore
 
 # Systemowe pliki tymczasowe
 .DS_Store
