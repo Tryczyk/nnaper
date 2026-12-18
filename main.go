@@ -306,6 +306,8 @@ func main() {
 			protected.Post("/epochs/box-select", epochsService.HandleBoxSelectEpochs)
 			protected.Post("/epochs/translate-batch", epochsService.HandleTranslateEpochsBatch)
 			protected.Get("/playback-day", epochsService.HandlePlaybackDay)
+			protected.Get("/trips", epochsService.HandleListTrips)
+			protected.Delete("/trips", epochsService.HandleDeleteTrip)
 			protected.With(uploadLimiter.Middleware).Post("/v1/telemetry/ingest", epochsService.HandleMobileTelemetryIngest)
 
 			// Eksport danych (używany w panelu Playback)
