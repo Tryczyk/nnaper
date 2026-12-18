@@ -1,92 +1,56 @@
-# NNAPER Mobile App Setup (Android & iOS / Capacitor)
+# NNAPER Mobile App (Android & iOS / Capacitor)
 
-Dokument opisuje inicjalizację natywnych projektów mobilnych **Android** i **iOS** na bazie zbudowanego frontendu webowego (`dist/`), konfiguracji [`capacitor.config.ts`](../capacitor.config.ts) oraz dedykowanych endpointów API z [`docs/openapi.yaml`](./openapi.yaml).
-
----
-
-## 1. Wymagania wstępne
-
-- Node.js >= 20 i npm
-- Zbudowany pakiet produkcyjny frontendu: `npm run build` (katalog `dist/`)
-- **Android**: Android Studio (SDK 34+), JDK 17+
-- **iOS**: macOS + Xcode 15+ + CocoaPods (`sudo gem install cocoapods`)
-- Produkcyjny backend HTTPS z poprawną konfiguracją `CORS_ALLOW_MOBILE_SCHEMES=true` (domyślnie włączone w `internal/config/config.go` — dopuszcza `capacitor://localhost`, `https://localhost`, `ionic://localhost`).
+Dokument opisuje architekturę i budowanie aplikacji mobilnych **Android** i **iOS** opartych o wspólny frontend (`web/src/` -> `dist-mobile/`), konfigurację [`capacitor.config.ts`](../capacitor.config.ts), mostek natywny (`web/src/mobile/`) oraz API z [`docs/openapi.yaml`](./openapi.yaml).
 
 ---
 
-## 2. Inicjalizacja projektów Capacitor
+## 1. Struktura projektu (jedne repozytorium)
 
-Katalogi `android/` oraz `ios/` nie są domyślnie commitowane do repozytorium. Aby wygenerować projekty natywne:
+- **`vite.config.mjs` (`build:mobile`)**: generuje paczkę `dist-mobile/` z relatywnym `base: './'`, zaktualizowanymi ścieżkami zasobów (`./assets/`, `./manifest.webmanifest`) oraz `runtime-config.mobile.js`, bez naruszania webowego buildu `/web/` w `dist/`.
+- **`web/src/mobile/native-bridge.js`**: wykrywanie platformy (`android` / `ios` / `web`), konfiguracja `StatusBar`, obsługa sprzętowego przycisku `Back` na Androidzie, przechowywanie `Server URL` oraz tokena Bearer w `@capacitor/preferences`.
+- **`web/src/mobile/offline-queue.js`, `gps-recorder.js`, `recorder-ui.js`**: rejestrator śladów GPS z filtrem dokładności (`<= 100 m`) i skoków (`<= 300 km/h`), trwałym buforem `IndexedDB` (`client_batch_id` UUID) i automatyczną idempotentną synchronizacją do `POST /api/v1/telemetry/ingest`.
+- **`android/`**: natywny projekt Gradle (Capacitor 9) z uprawnieniami lokalizacji i usługi pierwszoplanowej w `AndroidManifest.xml`.
+- **`ios/`**: natywny projekt Xcode (Capacitor 9 z Swift Package Manager `CapApp-SPM`) z opisami prywatności GPS i trybem tła w `Info.plist`.
+- **`.github/workflows/mobile-build.yml`**: automatyczne budowanie `app-debug.apk` na `ubuntu-latest` oraz weryfikacja kompilacji iOS na `macos-14`.
+
+---
+
+## 2. Lokalne budowanie i synchronizacja
 
 ```bash
-# 1. Zbuduj produkcyjny bundle webowy
-npm run build
+# Instalacja zależności JS / Capacitor
+npm install
 
-# 2. Zainstaluj pakiety Capacitor (jednorazowo w środowisku mobilnym)
-npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/ios
-
-# 3. Dodaj platformy natywne zgodnie z capacitor.config.ts
-npx cap add android
-npx cap add ios
-
-# 4. Zsynchronizuj dist/ i zasoby natywne po każdej zmianie frontendu
-npm run build && npx cap sync
+# Zbuduj bundel mobilny (dist-mobile/) i zsynchronizuj z projektem Android
+npm run build:mobile
+npx cap sync android
+npx cap open android
 ```
 
-Otwarcie IDE natywnych:
-- Android Studio: `npx cap open android`
-- Xcode: `npx cap open ios`
+> **Uwaga dotycząca systemu Windows i iOS (`CapApp-SPM`):** Capacitor 9 zarządza wtyczkami iOS przez Swift Package Manager i tworzy dowiązania symboliczne w `ios/App/CapApp-SPM/symlinks/`. Na Windows bez trybu deweloperskiego polecenie `npx cap sync ios` może zgłosić błąd `EPERM: operation not permitted, symlink` (na macOS i w pipeline CI `macos-14` wykonuje się bez błędów). Do lokalnej synchronizacji iOS użyj macOS lub trybu deweloperskiego Windows; na co dzień do prac nad Androidem uruchamiaj `npx cap sync android`.
 
 ---
 
-## 3. Architektura offline-first i kolejka SQLite
+## 3. Autoryzacja i konfiguracja serwera w aplikacji
 
-Aplikacje mobilne powinny rejestrować punkty GPS w tle nawet przy utracie zasięgu sieci komórkowej i synchronizować je idempotentnie z backendem:
-
-1. **Autoryzacja natywna (Bearer Token + identyfikacja urządzenia):**
-   - Podczas wywołania `POST /api/auth/login` lub `POST /api/auth/register` przekaż opcjonalne pola `device_name` (np. `"Pixel 9 Pro"`) oraz `platform` (`"android"` lub `"ios"`).
-   - Otrzymany `token` zapisz w bezpiecznym magazynie systemu (Android Keystore / iOS Keychain) i dołączaj jako nagłówek `Authorization: Bearer <token>`.
-   - Użytkownik może przeglądać aktywne urządzenia i zdalnie wylogować wybrane sesje przez `GET /api/auth/sessions` oraz `DELETE /api/auth/sessions/{session_id}`.
-
-2. **Lokalna kolejka SQLite (`@capacitor-community/sqlite` lub natywny worker):**
-   - Zbieraj punkty z `@capacitor-community/background-geolocation` do lokalnej tabeli bufora z wygenerowanym lokalnie identyfikatorem paczki UUID `client_batch_id` (maks. 5000 punktów na paczkę).
-
-3. **Idempotentna synchronizacja (`POST /api/v1/telemetry/ingest`):**
-   - Wysyłaj paczki w tle po odzyskaniu połączenia:
-     ```json
-     {
-       "profile_id": "<UUID profilu>",
-       "client_batch_id": "<UUID paczki wygenerowany na urządzeniu>",
-       "points": [
-         {
-           "timestamp": "2026-12-18T10:15:30Z",
-           "lat": 54.352025,
-           "lon": 18.646638,
-           "speed_kmh": 48.5,
-           "altitude_m": 14.2,
-           "hdop": 0.9,
-           "num_satellites": 12
-         }
-       ]
-     }
-     ```
-   - Backend gwarantuje idempotentność poprzez tabelę `mobile_ingest_batches (user_id, batch_id)`:
-     - Pierwsze dostarczenie zwraca HTTP `201` (`{"duplicate": false, "inserted": N}`).
-     - Ponowna próba tej samej paczki (timeout/retry sieciowy) zwraca HTTP `200` (`{"duplicate": true, "inserted": 0}`) bez duplikacji epok w bazie.
+1. **Konfigurowalny adres serwera (`Server URL`):**
+   - Na ekranie logowania (oraz w `Ustawienia konta`) w trybie natywnym dostępny jest zapis adresu serwera NNAPER (np. `https://nnaper.example.com`), przekierowujący żądania API, kafelki `/osm_data/*.pmtiles` i geokoder `/api/geocode`.
+   - Backend wymaga `CORS_ALLOW_MOBILE_SCHEMES=true` (domyślnie aktywne dla `https://localhost`, `capacitor://localhost`, `ionic://localhost`).
+2. **Bearer Token + sesje urządzeń:**
+   - Przy logowaniu/rejestracji z aplikacji mobilnej wysyłane są pola `platform` (`android`/`ios`) oraz `device_name`.
+   - Backend zwraca token w JSON; aplikacja przechowuje go natywnie w `@capacitor/preferences` i wysyła w nagłówku `Authorization: Bearer <token>`.
+   - Aktywne sesje urządzeń można przeglądać i zdalnie wylogowywać w oknie `Ustawienia konta -> Aktywne sesje urządzeń` (`GET /api/auth/sessions`, `DELETE /api/auth/sessions/{session_id}`).
 
 ---
 
-## 4. Checklista uprawnień i prywatności przed publikacją w sklepach
+## 4. Checklista uprawnień przed publikacją w sklepach
 
-### Google Play (Android `AndroidManifest.xml`)
-- `ACCESS_FINE_LOCATION` i `ACCESS_COARSE_LOCATION` — rejestracja śladów GPS na żądanie użytkownika.
-- `ACCESS_BACKGROUND_LOCATION` — wymagane **wyłącznie** przy ciągłym nagrywaniu trasy w tle (Google Play wymaga uzasadnienia i nagrania wideo funkcji w Konsoli Play).
-- `FOREGROUND_SERVICE` oraz `FOREGROUND_SERVICE_LOCATION` — powiadomienie systemowe informujące użytkownika o aktywnym zapisie trasy.
-- `POST_NOTIFICATIONS` (Android 13+) — powiadomienie usługi pierwszoplanowej.
-- **Data Safety Form**: zadeklaruj zbieranie lokalizacji (precyzyjnej), adresu e-mail i danych konta; użytkownik ma dostęp do eksportu danych (RODO Art. 20: `GET /api/auth/account/export`) oraz usunięcia konta (`DELETE /api/auth/account`).
+### Google Play (`android/app/src/main/AndroidManifest.xml`)
+- `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` — odczyt GPS podczas nagrywania trasy.
+- `ACCESS_BACKGROUND_LOCATION`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `POST_NOTIFICATIONS` — ciągłe nagrywanie śladu w tle.
+- **Data Safety Form**: zadeklaruj precyzyjną lokalizację oraz konto użytkownika; zapewniono eksport RODO Art. 20 (`GET /api/auth/account/export`) i usunięcie konta (`DELETE /api/auth/account`).
 
-### Apple App Store (iOS `Info.plist`)
-- `NSLocationWhenInUseUsageDescription` — jasny opis po polsku/angielsku, dlaczego aplikacja potrzebuje dostępu do GPS podczas używania.
-- `NSLocationAlwaysAndWhenInUseUsageDescription` — opis wymagany do zapisu śladu przy zablokowanym ekranie.
-- `UIBackgroundModes`: `location` (tylko jeśli włączone jest śledzenie w tle).
-- **App Privacy Details**: zadeklaruj powiązanie danych lokalizacji oraz identyfikatora konta z tożsamością użytkownika; wskaż URL do `/web/legal/privacy.html` i `/web/legal/terms.html`.
+### Apple App Store (`ios/App/App/Info.plist`)
+- `NSLocationWhenInUseUsageDescription` oraz `NSLocationAlwaysAndWhenInUseUsageDescription`.
+- `UIBackgroundModes`: `location`.
+- **App Privacy Details**: wskaż linki `legal/privacy.html` oraz `legal/terms.html` na domenie serwera.

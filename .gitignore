@@ -10,12 +10,6 @@ data/
 *.dll
 *.so
 *.dylib
-nnaper
-nnaper.exe
-nnaper-server
-nnaper-server.exe
-nnaper-parser
-nnaper-parser.exe
 /nnaper
 /nnaper.exe
 /nnaper-server
@@ -42,8 +36,12 @@ android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
 ios/App/Pods/
 ios/DerivedData/
+ios/App/CapApp-SPM/symlinks/
 *.jks
 *.keystore
 
