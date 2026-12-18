@@ -25,10 +25,10 @@ type exportedSession struct {
 }
 
 type exportedPreset struct {
-	PresetID   string `json:"preset_id"`
-	Name       string `json:"name"`
-	StyleJSON  any    `json:"style_json"`
-	CreatedAt  any    `json:"created_at"`
+	PresetID  string `json:"preset_id"`
+	Name      string `json:"name"`
+	StyleJSON any    `json:"style_json"`
+	CreatedAt any    `json:"created_at"`
 }
 
 type exportedJob struct {
