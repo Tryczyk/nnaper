@@ -785,6 +785,10 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
           <label for="auth-input-login-pass">Hasło</label>
           <input type="password" id="auth-input-login-pass" name="password" placeholder="Wpisz hasło" required autocomplete="current-password" />
         </div>
+        <div class="auth-field" id="login-totp-group" style="display: none;">
+          <label for="auth-input-login-totp">Kod 2FA (TOTP lub kod zapasowy)</label>
+          <input type="text" id="auth-input-login-totp" name="totp_code" placeholder="6 cyfr lub XXXX-XXXX" autocomplete="one-time-code" />
+        </div>
       `;
       form.appendChild(errorBox);
 
@@ -808,6 +812,7 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
         if (isSubmitting) return;
         const username = form.username.value.trim();
         const password = form.password.value;
+        const totpCode = (form.querySelector('#auth-input-login-totp')?.value || '').trim();
         if (!username || !password) {
           showError(errorBox, 'Wypełnij wszystkie pola.');
           return;
@@ -817,8 +822,14 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
         submitBtn.textContent = 'Logowanie...';
         hideError(errorBox);
         try {
-          await login(username, password);
+          await login(username, password, totpCode);
         } catch (err) {
+          if (err?.data?.totp_required) {
+            const grp = form.querySelector('#login-totp-group');
+            const totpInput = form.querySelector('#auth-input-login-totp');
+            if (grp) grp.style.display = '';
+            totpInput?.focus();
+          }
           showError(errorBox, err.message || 'Błąd logowania');
         } finally {
           isSubmitting = false;

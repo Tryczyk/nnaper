@@ -246,7 +246,7 @@ export function initPrivacyShareSettings(modal) {
     try {
       await apiJson('/api/auth/privacy-zones', {
         method: 'POST',
-        body: JSON.stringify({ label, lat, lon, radius_m })
+        json: { label, lat, lon, radius_m }
       });
       if (zonesFeedbackEl) {
         zonesFeedbackEl.textContent = 'Dodano strefę prywatności.';
@@ -273,13 +273,13 @@ export function initPrivacyShareSettings(modal) {
     try {
       const res = await apiJson('/api/share', {
         method: 'POST',
-        body: JSON.stringify({
+        json: {
           profile_id: getActiveProfileId() || 'all',
           scope,
           label,
           params,
           ttl_hours
-        })
+        }
       });
       const publicUrl = buildPublicShareUrl(res.token || '');
       if (createdBoxEl) {

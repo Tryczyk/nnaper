@@ -125,7 +125,8 @@ export async function verifySession() {
         prev.username !== next.username ||
         prev.avatar_url !== next.avatar_url ||
         prev.email !== next.email ||
-        prev.role !== next.role;
+        prev.role !== next.role ||
+        Boolean(prev.totp_enabled) !== Boolean(next.totp_enabled);
       currentUser = { ...next };
       if (changed) {
         events.emit(EVENTS.AUTH_CHANGED, { user: getCurrentUser(), authenticated: true });
@@ -153,15 +154,20 @@ export async function verifySession() {
   }
 }
 
-export async function login(username, password) {
+export async function login(username, password, totpCode = '') {
+  const payload = {
+    username,
+    password,
+    platform: getNativePlatform(),
+    device_name: getDeviceName()
+  };
+  const cleanTotp = String(totpCode || '').trim();
+  if (cleanTotp) {
+    payload.totp_code = cleanTotp;
+  }
   const data = await apiJson('/api/auth/login', {
     method: 'POST',
-    json: {
-      username,
-      password,
-      platform: getNativePlatform(),
-      device_name: getDeviceName()
-    },
+    json: payload,
     skipAuthEvent: true
   });
   if (isNativePlatform() && data?.token) {

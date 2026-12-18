@@ -7,6 +7,7 @@ import {
   setServerUrlOverride
 } from '../../mobile/native-bridge.js';
 import { initPrivacyShareSettings } from './privacy-share-ui.js';
+import { initSecuritySettings } from './security-settings-ui.js';
 import {
   deleteUserAccount,
   fetchActiveSessions,
@@ -175,6 +176,7 @@ export function initSettingsModal() {
   };
 
   const privacyShare = initPrivacyShareSettings(modal);
+  const securityUI = initSecuritySettings(modal, { onSessionsChanged: loadSessions });
 
   const close = () => setModalOpen(modal, false);
 
@@ -203,6 +205,7 @@ export function initSettingsModal() {
     setModalOpen(modal, true, uInput);
     loadSessions();
     privacyShare.refresh();
+    securityUI.refresh();
   };
 
   modal.querySelector('#btn-refresh-sessions')?.addEventListener('click', loadSessions);
