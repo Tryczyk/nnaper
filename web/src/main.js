@@ -21,6 +21,7 @@ import {
 } from './map/layer-config.js';
 import { createLayerTreeController } from './map/layer-tree.js';
 import { createMap, initDrawers } from './map/map-init.js';
+import { initMobileNav } from './map/mobile-nav.js';
 import { initPoiInspector } from './map/poi-popup.js';
 import { initSearchBar } from './map/search-bar.js';
 import { createStyleStudioController } from './map/style-studio.js';
@@ -89,6 +90,7 @@ function bootstrap() {
 
   initDiscoveryManager(map);
   measureManager = initMeasureManager(map);
+  initMobileNav({ drawers });
 
   const initMapTree = () => {
     layerTree.autoBuildTree();

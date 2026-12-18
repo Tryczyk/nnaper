@@ -69,6 +69,14 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(import.meta.dirname, 'web/index.html')
+      },
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/maplibre-gl') || id.includes('node_modules/pmtiles')) {
+            return 'vendor-map';
+          }
+          return undefined;
+        }
       }
     }
   },
