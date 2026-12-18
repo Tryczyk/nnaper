@@ -436,7 +436,7 @@ func newGTFSEngine(cacheDir string, specs []gtfsFeedSpec) *gtfsEngine {
 	}
 }
 
-func warsawNow() time.Time {
+var warsawNow = func() time.Time {
 	loc, err := time.LoadLocation("Europe/Warsaw")
 	if err != nil {
 		return time.Now().UTC().Add(time.Hour)

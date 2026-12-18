@@ -16,6 +16,7 @@ type Config struct {
 	OSRMURL                string
 	OSMPBFPath             string
 	CORSOrigins            []string
+	TrustedProxies         []string
 	DataDir                string
 	UploadDir              string
 	HistoryFile            string
@@ -82,6 +83,17 @@ func LoadConfig() *Config {
 			"http://127.0.0.1:8080",
 			"http://localhost:5173",
 			"http://127.0.0.1:5173",
+		}
+	}
+
+	trustedRaw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES"))
+	if trustedRaw == "" {
+		trustedRaw = "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+	}
+	var trustedProxies []string
+	for _, entry := range strings.Split(trustedRaw, ",") {
+		if trimmed := strings.TrimSpace(entry); trimmed != "" {
+			trustedProxies = append(trustedProxies, trimmed)
 		}
 	}
 
@@ -196,6 +208,7 @@ func LoadConfig() *Config {
 		OSRMURL:                osrmURL,
 		OSMPBFPath:             osmPbfPath,
 		CORSOrigins:            corsOrigins,
+		TrustedProxies:         trustedProxies,
 		DataDir:                dataDir,
 		UploadDir:              uploadDir,
 		HistoryFile:            historyFile,

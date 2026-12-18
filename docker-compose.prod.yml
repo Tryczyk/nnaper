@@ -1,0 +1,43 @@
+# Produkcyjne nadpisanie Docker Compose:
+# Uruchamianie: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+services:
+  db:
+    ports: !reset []
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-nnaper}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Ustaw silne hasło POSTGRES_PASSWORD w .env}
+      - POSTGRES_DB=${POSTGRES_DB:-nnaper_db}
+
+  api:
+    ports: !reset []
+    environment:
+      - DB_URL=postgresql://${POSTGRES_USER:-nnaper}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-nnaper_db}
+      - COOKIE_SECURE=true
+      - CORS_ORIGINS=https://${APP_DOMAIN:?Ustaw APP_DOMAIN w .env},capacitor://localhost,https://localhost
+      - UPLOAD_DIR=/app/uploads
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+    volumes:
+      - nnaper_uploads:/app/uploads
+      - ./data:/app/data
+      - ./osm_data:/app/osm_data:ro
+      - ./init_db.sql:/app/init_db.sql:ro
+
+  osrm:
+    ports: !reset []
+
+  tiles-server:
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - APP_DOMAIN=${APP_DOMAIN:?Ustaw APP_DOMAIN w .env}
+    volumes:
+      - ./Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      - ./osm_data:/usr/share/caddy/osm_data:ro
+      - nnaper_caddy_data:/data
+      - nnaper_caddy_config:/config
+
+volumes:
+  nnaper_uploads:
+  nnaper_caddy_data:
+  nnaper_caddy_config:

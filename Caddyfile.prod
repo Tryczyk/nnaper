@@ -1,0 +1,60 @@
+{$APP_DOMAIN} {
+    root * /usr/share/caddy
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "geolocation=(self), camera=(), microphone=()"
+        Content-Security-Policy "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com https://services.arcgisonline.com https://upload.wikimedia.org https://commons.wikimedia.org https://thumb.wikimedia.org https://tilecache.rainviewer.com; font-src 'self' data: https://fonts.openmaptiles.org; connect-src 'self' https://server.arcgisonline.com https://services.arcgisonline.com https://tiles.openfreemap.org https://fonts.openmaptiles.org https://s3.amazonaws.com https://en.wikipedia.org https://pl.wikipedia.org https://commons.wikimedia.org https://www.wikidata.org https://tilecache.rainviewer.com; frame-src 'self' https://player.nadmorski24.pl https://g0.ipcamlive.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    }
+
+    redir / /web/ 301
+    redir /index.html /web/ 301
+    redir /map.html /web/ 301
+    redir /maps/map.html /web/ 301
+    redir /maps /web/ 301
+    redir /maps/ /web/ 301
+    redir /maps/* /web/ 301
+
+    handle /api/* {
+        reverse_proxy api:8000 {
+            header_up Host {host}
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+
+    @blocked {
+        path /.* /.env* /*.sql /data/* /internal/* /Dockerfile* /go.* /osm_data/*.pbf /osm_data/*.osm* /osm_data/*.osrm* /osm_data/sources/*
+    }
+    handle @blocked {
+        respond 403
+    }
+
+    @runtime_config path /web/runtime-config.local.js /runtime-config.local.js
+    handle @runtime_config {
+        header Content-Type "application/javascript; charset=utf-8"
+        header Cache-Control "no-cache, must-revalidate"
+        respond <<EOF
+window.NNAPER_CONFIG = Object.assign(window.NNAPER_CONFIG || {}, {
+  API_BASE_URL: '{$API_PUBLIC_URL:}',
+  TILES_BASE_URL: '{$TILES_PUBLIC_URL:}',
+  OSRM_URL: '{$OSRM_PUBLIC_URL:}',
+  PHOTON_URL: '{$PHOTON_URL:/api/geocode}',
+  PHOTON_BBOX: '{$PHOTON_BBOX:}',
+  PHOTON_SEARCH_LIMIT: {$PHOTON_SEARCH_LIMIT:50},
+  PMTILES_FILE: '{$PMTILES_FILE:poland.pmtiles}'
+});
+EOF 200
+    }
+
+    handle {
+        file_server
+        header Access-Control-Expose-Headers "Content-Range, Accept-Ranges, Content-Length, ETag"
+        @pmtiles path /osm_data/*.pmtiles
+        header @pmtiles Cache-Control "public, max-age=86400"
+    }
+}

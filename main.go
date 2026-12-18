@@ -122,12 +122,14 @@ func main() {
 	liveLimiter := httpx.NewRateLimiter(180, 60)
 	liveTileLimiter := httpx.NewRateLimiter(480, 120)
 	refreshLimiter := httpx.NewRateLimiter(6, 3)
+	uploadLimiter := httpx.NewRateLimiter(12, 4)
+	exportLimiter := httpx.NewRateLimiter(12, 4)
 
 	// Konfiguracja routera Chi
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	r.Use(httpx.TrustedRealIP(cfg.TrustedProxies))
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 
@@ -149,6 +151,15 @@ func main() {
 		// Endpointy publiczne i z opcjonalną autoryzacją (tryb Gościa/Demo bez historii innych użytkowników)
 		api.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		})
+		api.Get("/health/ready", func(w http.ResponseWriter, r *http.Request) {
+			readyCtx, readyCancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer readyCancel()
+			if err := database.Pool.Ping(readyCtx); err != nil {
+				httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "degraded", "db": "error"})
+				return
+			}
+			httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ready", "db": "ok"})
 		})
 		api.With(authLimiter.Middleware).Post("/auth/register", authService.HandleRegister)
 		api.With(authLimiter.Middleware).Post("/auth/login", authService.HandleLogin)
@@ -248,10 +259,10 @@ func main() {
 			protected.Get("/playback-day", epochsService.HandlePlaybackDay)
 
 			// Eksport danych (używany w panelu Playback)
-			protected.Get("/export-data", exportService.HandleExportData)
+			protected.With(exportLimiter.Middleware).Get("/export-data", exportService.HandleExportData)
 
 			// Import i parsowanie zadań w tle
-			protected.Post("/parser/upload", jobsManager.HandleUpload)
+			protected.With(uploadLimiter.Middleware).Post("/parser/upload", jobsManager.HandleUpload)
 			protected.Get("/parser/jobs", jobsManager.HandleGetJobs)
 			protected.Post("/parser/job/{job_id}/abort", jobsManager.HandleAbortJob)
 
@@ -260,7 +271,7 @@ func main() {
 			protected.Get("/discovery/map-streets", discoveryService.HandleMapStreets)
 			protected.Get("/discovery/units", discoveryService.HandleUnits)
 			protected.Get("/discovery/search", discoveryService.HandleSearch)
-			protected.Get("/discovery/export-segments", discoveryService.HandleExportVisitedSegments)
+			protected.With(exportLimiter.Middleware).Get("/discovery/export-segments", discoveryService.HandleExportVisitedSegments)
 			protected.With(refreshLimiter.Middleware).Post("/discovery/refresh", discoveryService.HandleRefresh)
 		})
 	})

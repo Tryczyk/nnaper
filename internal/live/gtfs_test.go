@@ -123,12 +123,21 @@ func makeSyntheticGTFSZip(t *testing.T, now time.Time) []byte {
 	return buf.Bytes()
 }
 
-func TestGTFSEngineInterpolationStopsDeparturesAndTrip(t *testing.T) {
-	now := warsawNow()
-	// Avoid midnight rollover edge inside the synthetic +-10m window
-	if now.Hour() == 0 && now.Minute() < 15 {
-		now = now.Add(30 * time.Minute)
+func pinWarsawNoon(t *testing.T) time.Time {
+	t.Helper()
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		loc = time.FixedZone("CEST", 2*3600)
 	}
+	fixed := time.Date(2026, 6, 15, 12, 0, 0, 0, loc)
+	prev := warsawNow
+	warsawNow = func() time.Time { return fixed }
+	t.Cleanup(func() { warsawNow = prev })
+	return fixed
+}
+
+func TestGTFSEngineInterpolationStopsDeparturesAndTrip(t *testing.T) {
+	now := pinWarsawNoon(t)
 	zipBytes := makeSyntheticGTFSZip(t, now)
 
 	spec := gtfsFeedSpec{
@@ -230,10 +239,7 @@ func TestGTFSEngineInterpolationStopsDeparturesAndTrip(t *testing.T) {
 }
 
 func TestHandleTransitMergesGPSAndNonGPSScheduleWithoutDuplicates(t *testing.T) {
-	now := warsawNow()
-	if now.Hour() == 0 && now.Minute() < 15 {
-		now = now.Add(30 * time.Minute)
-	}
+	now := pinWarsawNoon(t)
 	dep1 := now.Add(-10 * time.Minute).Format("15:04:05")
 	arr2 := now.Add(10 * time.Minute).Format("15:04:05")
 
@@ -311,10 +317,7 @@ func TestHandleTransitMergesGPSAndNonGPSScheduleWithoutDuplicates(t *testing.T) 
 }
 
 func TestGTFSShapeRoadInterpolationAndTripPolyline(t *testing.T) {
-	now := warsawNow()
-	if now.Hour() == 0 && now.Minute() < 15 {
-		now = now.Add(30 * time.Minute)
-	}
+	now := pinWarsawNoon(t)
 	dep1 := now.Add(-10 * time.Minute).Format("15:04:05")
 	arr2 := now.Add(10 * time.Minute).Format("15:04:05")
 
@@ -393,10 +396,7 @@ func TestGTFSShapeRoadInterpolationAndTripPolyline(t *testing.T) {
 }
 
 func TestDeparturesFleetNumberAndLocateBusTrip(t *testing.T) {
-	now := warsawNow()
-	if now.Hour() == 0 && now.Minute() < 20 {
-		now = now.Add(40 * time.Minute)
-	}
+	now := pinWarsawNoon(t)
 	depActiveStart := now.Add(-10 * time.Minute).Format("15:04:05")
 	depActiveStop := now.Add(5 * time.Minute).Format("15:04:05")
 	depActiveClock := now.Add(5 * time.Minute).Format("15:04")
@@ -514,10 +514,7 @@ func TestDeparturesFleetNumberAndLocateBusTrip(t *testing.T) {
 }
 
 func TestHandleTransitTripOSRMRoadFallbackWhenNoShapes(t *testing.T) {
-	now := warsawNow()
-	if now.Hour() == 0 && now.Minute() < 15 {
-		now = now.Add(30 * time.Minute)
-	}
+	now := pinWarsawNoon(t)
 	dep1 := now.Add(-5 * time.Minute).Format("15:04:05")
 	arr2 := now.Add(10 * time.Minute).Format("15:04:05")
 
