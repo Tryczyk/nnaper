@@ -32,6 +32,7 @@ import (
 	"nnaper/internal/live"
 	"nnaper/internal/osm"
 	"nnaper/internal/routing"
+	"nnaper/internal/saved"
 	"nnaper/internal/tiles"
 )
 
@@ -80,6 +81,7 @@ func main() {
 	datesService := dates.NewService(database.Pool)
 	epochsService := epochs.NewService(database.Pool, tilesService, invalidateAllUserCaches)
 	exportService := export.NewService(database.Pool)
+	savedService := saved.NewService(database.Pool)
 	jobsManager := jobs.NewManager(database.Pool, cfg, tilesService, invalidateAllUserCaches)
 	osmUpdater := osm.NewUpdater(database.Pool, cfg, routingService.InvalidateGraphCache)
 	discoveryService := discovery.NewService(database.Pool, cfg.OSMPBFPath)
@@ -321,6 +323,14 @@ func main() {
 			protected.Get("/discovery/search", discoveryService.HandleSearch)
 			protected.With(exportLimiter.Middleware).Get("/discovery/export-segments", discoveryService.HandleExportVisitedSegments)
 			protected.With(refreshLimiter.Middleware).Post("/discovery/refresh", discoveryService.HandleRefresh)
+
+			// Ulubione miejsca i zapisane trasy użytkownika
+			protected.Get("/saved/places", savedService.HandleListPlaces)
+			protected.Post("/saved/places", savedService.HandleCreatePlace)
+			protected.Delete("/saved/places/{place_id}", savedService.HandleDeletePlace)
+			protected.Get("/saved/routes", savedService.HandleListRoutes)
+			protected.Post("/saved/routes", savedService.HandleCreateRoute)
+			protected.Delete("/saved/routes/{route_id}", savedService.HandleDeleteRoute)
 		})
 	})
 
