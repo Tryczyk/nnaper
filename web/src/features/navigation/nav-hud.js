@@ -2,11 +2,29 @@ import maplibregl from 'maplibre-gl';
 import { getManeuverIconSvg, getVoiceIconSvg } from './nav-icons.js';
 import { formatEtaClock, formatNavDistance, formatNavDuration } from './nav-math.js';
 
-export function createNavHud(map, { onToggleVoice, onToggleViewMode, onCycleSimSpeed, onRecenter, onFallbackSim, onStop } = {}) {
+export function createNavHud(
+  map,
+  {
+    onToggleVoice,
+    onToggleViewMode,
+    onCycleSimSpeed,
+    onRecenter,
+    onFallbackSim,
+    onStop,
+    onToggleTurnList,
+    onCloseTurnList,
+    onCycleTheme,
+    onToggleRecord
+  } = {}
+) {
   const hudEl = document.getElementById('nav-hud');
+  const topBannerEl = document.getElementById('nav-top-banner') || hudEl?.querySelector('.nav-top-banner');
   const iconEl = document.getElementById('nav-maneuver-icon');
   const distEl = document.getElementById('nav-maneuver-dist');
   const textEl = document.getElementById('nav-maneuver-text');
+  const turnListDrawerEl = document.getElementById('nav-turn-list-drawer');
+  const turnListItemsEl = document.getElementById('nav-turn-list-items');
+  const closeTurnsBtn = document.getElementById('nav-btn-close-turns');
   const nextStripEl = document.getElementById('nav-next-strip');
   const nextIconEl = document.getElementById('nav-next-icon');
   const nextTextEl = document.getElementById('nav-next-text');
@@ -22,14 +40,26 @@ export function createNavHud(map, { onToggleVoice, onToggleViewMode, onCycleSimS
   const modeBadgeEl = document.getElementById('nav-mode-badge');
   const voiceBtn = document.getElementById('nav-btn-voice');
   const viewModeBtn = document.getElementById('nav-btn-view-mode');
+  const themeBtn = document.getElementById('nav-btn-theme');
+  const recordBtn = document.getElementById('nav-btn-record');
   const simSpeedBtn = document.getElementById('nav-btn-sim-speed');
   const recenterBtn = document.getElementById('nav-btn-recenter');
   const stopBtn = document.getElementById('nav-btn-stop');
 
   let puckMarker = null;
 
+  topBannerEl?.addEventListener('click', () => onToggleTurnList?.());
+  topBannerEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onToggleTurnList?.();
+    }
+  });
+  closeTurnsBtn?.addEventListener('click', () => onCloseTurnList?.());
   voiceBtn?.addEventListener('click', () => onToggleVoice?.());
   viewModeBtn?.addEventListener('click', () => onToggleViewMode?.());
+  themeBtn?.addEventListener('click', () => onCycleTheme?.());
+  recordBtn?.addEventListener('click', () => onToggleRecord?.());
   simSpeedBtn?.addEventListener('click', () => onCycleSimSpeed?.());
   recenterBtn?.addEventListener('click', () => onRecenter?.());
   fallbackSimBtn?.addEventListener('click', () => onFallbackSim?.());
@@ -184,8 +214,78 @@ export function createNavHud(map, { onToggleVoice, onToggleViewMode, onCycleSimS
     close() {
       document.body.classList.remove('navigation-active');
       if (hudEl) hudEl.setAttribute('aria-hidden', 'true');
+      if (turnListDrawerEl) turnListDrawerEl.hidden = true;
+      if (topBannerEl) topBannerEl.setAttribute('aria-expanded', 'false');
       removePuck();
       removeRouteLayers();
+    },
+    setTurnListOpen(isOpen) {
+      if (turnListDrawerEl) turnListDrawerEl.hidden = !isOpen;
+      if (topBannerEl) topBannerEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      if (topBannerEl) topBannerEl.classList.toggle('is-turns-open', Boolean(isOpen));
+    },
+    renderTurnList(items) {
+      if (!turnListItemsEl) return;
+      turnListItemsEl.innerHTML = '';
+      if (!Array.isArray(items) || items.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'nav-turn-list-empty';
+        empty.textContent = 'Brak kolejnych manewrów na trasie.';
+        turnListItemsEl.appendChild(empty);
+        return;
+      }
+      items.forEach((item, idx) => {
+        const row = document.createElement('div');
+        row.className = `nav-turn-list-item${idx === 0 ? ' is-next' : ''}`;
+
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'nav-turn-item-icon';
+        iconWrap.innerHTML = getManeuverIconSvg(item.maneuver);
+
+        const copy = document.createElement('div');
+        copy.className = 'nav-turn-item-copy';
+
+        const instr = document.createElement('div');
+        instr.className = 'nav-turn-item-instr';
+        instr.textContent = item.instruction;
+        copy.appendChild(instr);
+
+        if (item.roadName) {
+          const road = document.createElement('div');
+          road.className = 'nav-turn-item-road';
+          road.textContent = item.roadName;
+          copy.appendChild(road);
+        }
+
+        const dist = document.createElement('span');
+        dist.className = 'nav-turn-item-dist';
+        dist.textContent = item.maneuver === 'arrive' ? 'Cel' : formatNavDistance(item.distanceToStepM);
+
+        row.appendChild(iconWrap);
+        row.appendChild(copy);
+        row.appendChild(dist);
+        turnListItemsEl.appendChild(row);
+      });
+    },
+    syncTheme(pref, resolvedTheme) {
+      if (hudEl) {
+        hudEl.classList.toggle('nav-theme-day', resolvedTheme === 'day');
+      }
+      if (themeBtn) {
+        const labels = { auto: 'Auto', day: 'Dzień', night: 'Noc' };
+        themeBtn.textContent = labels[pref] || 'Auto';
+        themeBtn.title = `Kontrast HUD: ${labels[pref] || 'Auto'} (aktualnie: ${resolvedTheme === 'day' ? 'Dzień' : 'Noc'})`;
+      }
+    },
+    syncRecord(recording, available) {
+      if (!recordBtn) return;
+      recordBtn.hidden = !available;
+      recordBtn.classList.toggle('is-recording', Boolean(recording));
+      recordBtn.setAttribute('aria-pressed', recording ? 'true' : 'false');
+      recordBtn.textContent = recording ? 'REC ●' : 'REC';
+      recordBtn.title = recording
+        ? 'Zatrzymaj nagrywanie śladu GPS podczas nawigacji'
+        : 'Nagrywaj ślad GPS podczas nawigacji';
     },
     setStatusBanner(text, showFallbackSim = false) {
       if (!statusBannerEl || !statusTextEl) return;

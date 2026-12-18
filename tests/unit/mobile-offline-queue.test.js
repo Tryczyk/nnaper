@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterAndNormalizeFix } from '../../web/src/mobile/gps-recorder.js';
+import { createGpsRecorder, filterAndNormalizeFix } from '../../web/src/mobile/gps-recorder.js';
 import { createOfflineTelemetryQueue } from '../../web/src/mobile/offline-queue.js';
 
 describe('mobile/offline-queue', () => {
@@ -86,5 +86,26 @@ describe('mobile/gps-recorder filterAndNormalizeFix', () => {
     expect(next.accepted).toBe(true);
     expect(next.point.speed_kmh).toBeGreaterThan(30);
     expect(next.point.speed_kmh).toBeLessThan(80);
+  });
+
+  it('supports external fix ingestion during navigation without starting duplicate watchPosition', async () => {
+    const queue = createOfflineTelemetryQueue({
+      maxBatchSize: 10,
+      sendBatch: async (batch) => ({ duplicate: false, inserted: batch.points.length })
+    });
+    const rec = createGpsRecorder({ queue });
+    await rec.startExternal('prof-nav-1');
+    expect(rec.getState().status).toBe('recording');
+    expect(rec.isExternalMode()).toBe(true);
+
+    const t0 = Date.UTC(2026, 11, 18, 12, 0, 0);
+    await rec.ingestExternalFix({ coords: { latitude: 54.35, longitude: 18.64, accuracy: 5 }, timestamp: t0 });
+    await rec.ingestExternalFix({ coords: { latitude: 54.351, longitude: 18.64, accuracy: 5 }, timestamp: t0 + 10000 });
+    expect(rec.getState().recordedCount).toBe(2);
+
+    await rec.stopExternal();
+    expect(rec.getState().status).toBe('idle');
+    expect(rec.isExternalMode()).toBe(false);
+    expect(rec.getState().pendingCount).toBe(0);
   });
 });

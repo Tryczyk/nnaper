@@ -1641,12 +1641,20 @@
 
   <div id="nav-hud" class="nav-hud" aria-hidden="true">
     <div class="nav-top-wrap">
-      <div class="nav-top-banner">
+      <div class="nav-top-banner" id="nav-top-banner" role="button" tabindex="0" aria-expanded="false" aria-controls="nav-turn-list-drawer" title="Pokaż listę nadchodzących manewrów">
         <div id="nav-maneuver-icon" class="nav-maneuver-icon"></div>
         <div class="nav-maneuver-copy">
           <div id="nav-maneuver-dist" class="nav-maneuver-dist">--</div>
           <div id="nav-maneuver-text" class="nav-maneuver-text">Przygotowanie trasy...</div>
         </div>
+        <span class="nav-banner-chevron" aria-hidden="true">&#9662;</span>
+      </div>
+      <div id="nav-turn-list-drawer" class="nav-turn-list-drawer" hidden>
+        <div class="nav-turn-list-header">
+          <span>Nadchodzące manewry</span>
+          <button type="button" id="nav-btn-close-turns" class="nav-turn-close-btn" aria-label="Zamknij listę manewrów">Zamknij</button>
+        </div>
+        <div id="nav-turn-list-items" class="nav-turn-list-items"></div>
       </div>
       <div id="nav-next-strip" class="nav-next-strip" hidden>
         <span id="nav-next-icon" class="nav-next-icon"></span>
@@ -1662,6 +1670,8 @@
     <div class="nav-side-controls">
       <button type="button" id="nav-btn-voice" class="nav-ctrl-btn" title="Wycisz / włącz głos" aria-label="Głos"></button>
       <button type="button" id="nav-btn-view-mode" class="nav-ctrl-btn" title="Przełącz widok 3D / 2D">3D</button>
+      <button type="button" id="nav-btn-theme" class="nav-ctrl-btn" title="Kontrast HUD: Auto / Dzień / Noc">Auto</button>
+      <button type="button" id="nav-btn-record" class="nav-ctrl-btn" title="Nagrywaj ślad GPS podczas nawigacji" aria-pressed="false">REC</button>
       <button type="button" id="nav-btn-sim-speed" class="nav-ctrl-btn" title="Prędkość symulacji" hidden>1x</button>
       <button type="button" id="nav-btn-recenter" class="nav-ctrl-btn nav-recenter-btn" hidden>Wyśrodkuj</button>
     </div>

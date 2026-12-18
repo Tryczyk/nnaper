@@ -36,6 +36,10 @@ async function bootstrap() {
   let navigationManager = null;
   await hydrateNativeBridge({
     onBackButton: () => {
+      if (navigationManager?.isTurnListOpen?.()) {
+        navigationManager.closeTurnList();
+        return true;
+      }
       if (navigationManager?.isActive?.()) {
         navigationManager.stopNavigation();
         return true;

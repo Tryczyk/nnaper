@@ -287,3 +287,30 @@ export function formatEtaClock(etaMs) {
   const mm = String(d.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
 }
+
+export function buildUpcomingTurnList(steps, nextStepIndex = 0, alongRouteM = 0) {
+  if (!Array.isArray(steps) || steps.length === 0) return [];
+  const startIdx = Math.max(0, Math.min(steps.length - 1, Number(nextStepIndex) || 0));
+  const curAlong = Math.max(0, Number(alongRouteM) || 0);
+  const items = [];
+  for (let i = startIdx; i < steps.length; i++) {
+    const st = steps[i] || {};
+    const stepAlong = Math.max(curAlong, Number(st.alongM) || 0);
+    items.push({
+      index: i,
+      maneuver: st.maneuver || 'straight',
+      instruction: st.instruction || 'Kontynuuj jazdę',
+      roadName: st.road_name || '',
+      distanceToStepM: Math.max(0, Math.round(stepAlong - curAlong)),
+      legDistanceM: Math.max(0, Math.round(Number(st.distance_m) || 0))
+    });
+  }
+  return items;
+}
+
+export function resolveNavTheme(pref = 'auto', hour = new Date().getHours()) {
+  if (pref === 'day' || pref === 'night') return pref;
+  const h = Number(hour);
+  if (Number.isFinite(h) && h >= 6 && h <= 19) return 'day';
+  return 'night';
+}

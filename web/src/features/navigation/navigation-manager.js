@@ -2,12 +2,17 @@ import { Geolocation } from '@capacitor/geolocation';
 import { showToast } from '../../core/dom.js';
 import { events, EVENTS } from '../../core/events.js';
 import { haversineMeters } from '../../core/geo.js';
+import { readString, writeString } from '../../core/storage.js';
+import { getActiveProfileId, isAuthenticated } from '../auth/session.js';
 import { isNativePlatform } from '../../mobile/native-bridge.js';
+import { getSharedGpsRecorder } from '../../mobile/recorder-ui.js';
 import { createNavHud } from './nav-hud.js';
 import {
+  buildUpcomingTurnList,
   computeBearingDeg,
   computeRouteCumDist,
   normalizeRouteSteps,
+  resolveNavTheme,
   resolveNavigationState
 } from './nav-math.js';
 import { createNavVoiceController, createWakeLockController } from './nav-voice.js';
@@ -15,6 +20,7 @@ import { createNavVoiceController, createWakeLockController } from './nav-voice.
 const SIM_TICK_MS = 250;
 const REROUTE_COOLDOWN_MS = 8000;
 const REROUTE_OFF_STREAK = 2;
+const NAV_THEME_KEY = 'nnaper_nav_theme';
 
 export function initNavigationManager(map, { routeManager, mobileNav, drawers } = {}) {
   const voice = createNavVoiceController();
@@ -36,6 +42,10 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
   let lastRerouteAt = 0;
   let arrivalAnnounced = false;
   let savedCamera = null;
+  let turnListOpen = false;
+  let recordingDuringNav = false;
+  let themePref = readString(NAV_THEME_KEY, 'auto') || 'auto';
+  if (!['auto', 'day', 'night'].includes(themePref)) themePref = 'auto';
 
   function updateCamera(st, forceImmediate = false) {
     if (!map || !followCamera || !st) return;
@@ -79,8 +89,68 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     },
     onStop: () => {
       stopNavigation();
+    },
+    onToggleTurnList: () => {
+      setTurnListOpen(!turnListOpen);
+    },
+    onCloseTurnList: () => {
+      setTurnListOpen(false);
+    },
+    onCycleTheme: () => {
+      const order = ['auto', 'day', 'night'];
+      themePref = order[(order.indexOf(themePref) + 1) % order.length];
+      writeString(NAV_THEME_KEY, themePref);
+      hud.syncTheme(themePref, resolveNavTheme(themePref));
+    },
+    onToggleRecord: () => {
+      toggleNavRecording().catch(() => {});
     }
   });
+
+  function refreshTurnList() {
+    if (!turnListOpen || !navRoute) return;
+    const list = buildUpcomingTurnList(
+      navRoute.steps,
+      prevState?.nextStepIndex ?? 0,
+      prevState?.alongRouteM ?? 0
+    );
+    hud.renderTurnList(list);
+  }
+
+  function setTurnListOpen(open) {
+    turnListOpen = Boolean(open);
+    hud.setTurnListOpen(turnListOpen);
+    if (turnListOpen) refreshTurnList();
+  }
+
+  async function toggleNavRecording() {
+    if (simulateMode) {
+      showToast('Nagrywanie GPS jest niedostępne w trybie symulacji.');
+      return;
+    }
+    const rec = getSharedGpsRecorder();
+    if (recordingDuringNav) {
+      recordingDuringNav = false;
+      await rec.stopExternal();
+      hud.syncRecord(false, !simulateMode);
+      events.emit(EVENTS.TRACKS_UPDATED);
+      showToast('Zatrzymano nagrywanie śladu GPS.');
+      return;
+    }
+    if (!isAuthenticated()) {
+      showToast('Zaloguj się, aby nagrywać ślad GPS podczas nawigacji.');
+      return;
+    }
+    const profileId = getActiveProfileId();
+    if (!profileId) {
+      showToast('Wybierz konkretny profil (nie "Wszystkie profile"), aby nagrywać ślad.');
+      return;
+    }
+    await rec.startExternal(profileId);
+    recordingDuringNav = true;
+    hud.syncRecord(true, !simulateMode);
+    showToast('Nagrywanie śladu GPS uruchomione.');
+  }
 
   function hydrateNavRoute(rawRoute) {
     if (!rawRoute?.coordinates?.length || rawRoute.coordinates.length < 2) return null;
@@ -164,7 +234,12 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     prevState = st;
     if (!rerouteInFlight && !st.offRoute) hud.setStatusBanner('', false);
 
+    if (recordingDuringNav && !simulateMode) {
+      getSharedGpsRecorder().ingestExternalFix(rawFix).catch(() => {});
+    }
+
     hud.updateMapVisuals(navRoute.coords, st);
+    refreshTurnList();
     updateCamera(st);
 
     if (st.arrived) {
@@ -312,6 +387,8 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     offRouteStreak = 0;
     rerouteInFlight = false;
     arrivalAnnounced = false;
+    turnListOpen = false;
+    recordingDuringNav = false;
 
     if (!savedCamera && map) {
       savedCamera = { pitch: map.getPitch?.() ?? 0, bearing: map.getBearing?.() ?? 0 };
@@ -322,8 +399,11 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     drawers?.collapseRightMenu?.();
 
     hud.open(simulateMode);
+    hud.setTurnListOpen(false);
     hud.syncVoice(voice.isMuted());
     hud.syncViewMode(cameraMode);
+    hud.syncTheme(themePref, resolveNavTheme(themePref));
+    hud.syncRecord(false, !simulateMode);
     hud.syncRecenter(followCamera);
     voice.resetAnnouncements();
     wakeLock.acquire();
@@ -337,6 +417,12 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
   async function stopNavigation() {
     if (!active) return;
     active = false;
+    turnListOpen = false;
+    if (recordingDuringNav) {
+      recordingDuringNav = false;
+      await getSharedGpsRecorder().stopExternal().catch(() => {});
+      events.emit(EVENTS.TRACKS_UPDATED);
+    }
     await stopWatches();
     voice.stopSpeaking();
     await wakeLock.release();
@@ -366,9 +452,20 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     startNavigation(opts || {});
   });
 
+  if (typeof document !== 'undefined') {
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && active && turnListOpen) {
+        e.preventDefault();
+        setTurnListOpen(false);
+      }
+    });
+  }
+
   return {
     startNavigation,
     stopNavigation,
-    isActive: () => active
+    isActive: () => active,
+    isTurnListOpen: () => active && turnListOpen,
+    closeTurnList: () => setTurnListOpen(false)
   };
 }

@@ -80,6 +80,7 @@ export function createGpsRecorder({ queue = createOfflineTelemetryQueue(), onSta
   let lastFix = null;
   let lastSyncAt = null;
   let errorMsg = '';
+  let externalMode = false;
 
   function notify() {
     if (typeof onStateChange === 'function') {
@@ -191,6 +192,7 @@ export function createGpsRecorder({ queue = createOfflineTelemetryQueue(), onSta
     if (!profileId) {
       throw new Error('Wybierz konkretny profil przed rozpoczęciem nagrywania.');
     }
+    externalMode = false;
     activeProfileId = profileId;
     errorMsg = '';
     if (status === 'idle') {
@@ -213,6 +215,54 @@ export function createGpsRecorder({ queue = createOfflineTelemetryQueue(), onSta
     await refreshPendingCount();
   }
 
+  async function startExternal(profileId) {
+    if (!profileId) {
+      throw new Error('Wybierz konkretny profil przed rozpoczęciem nagrywania.');
+    }
+    await stopWatch();
+    externalMode = true;
+    activeProfileId = profileId;
+    errorMsg = '';
+    if (status === 'idle') {
+      recordedCount = 0;
+      distanceM = 0;
+      prevFix = null;
+    }
+    status = 'recording';
+    if (!syncTimer) {
+      syncTimer = setInterval(() => {
+        syncNow().catch(() => {});
+      }, AUTO_SYNC_INTERVAL_MS);
+    }
+    if (!unsubscribeNetwork) {
+      unsubscribeNetwork = onNetworkStatusChange((online) => {
+        if (online) syncNow().catch(() => {});
+      });
+    }
+    await refreshPendingCount();
+  }
+
+  async function ingestExternalFix(rawFix) {
+    if (!externalMode || status !== 'recording') return;
+    await handleFix(rawFix, null);
+  }
+
+  async function stopExternal() {
+    if (!externalMode) return;
+    externalMode = false;
+    status = 'idle';
+    if (syncTimer) {
+      clearInterval(syncTimer);
+      syncTimer = null;
+    }
+    if (unsubscribeNetwork) {
+      unsubscribeNetwork();
+      unsubscribeNetwork = null;
+    }
+    await syncNow().catch(() => {});
+    notify();
+  }
+
   async function pause() {
     if (status !== 'recording') return;
     status = 'paused';
@@ -223,6 +273,7 @@ export function createGpsRecorder({ queue = createOfflineTelemetryQueue(), onSta
 
   async function stop() {
     status = 'idle';
+    externalMode = false;
     await stopWatch();
     if (syncTimer) {
       clearInterval(syncTimer);
@@ -240,6 +291,10 @@ export function createGpsRecorder({ queue = createOfflineTelemetryQueue(), onSta
 
   return {
     start,
+    startExternal,
+    stopExternal,
+    ingestExternalFix,
+    isExternalMode: () => externalMode,
     pause,
     stop,
     syncNow,

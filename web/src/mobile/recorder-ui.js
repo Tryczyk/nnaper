@@ -4,7 +4,7 @@ import { createGpsRecorder } from './gps-recorder.js';
 
 let singletonRecorder = null;
 
-function getRecorder() {
+export function getSharedGpsRecorder() {
   if (!singletonRecorder) {
     singletonRecorder = createGpsRecorder({
       onStateChange: () => {
@@ -19,7 +19,7 @@ let mountedEl = null;
 
 function renderActiveContainer() {
   if (!mountedEl || !mountedEl.isConnected) return;
-  const rec = getRecorder();
+  const rec = getSharedGpsRecorder();
   const st = rec.getState();
 
   const badge = mountedEl.querySelector('#recorder-status-badge');
@@ -83,7 +83,7 @@ export function mountGpsRecorderCard(parentEl) {
 
   parentEl.appendChild(card);
   mountedEl = card;
-  const rec = getRecorder();
+  const rec = getSharedGpsRecorder();
 
   card.querySelector('#btn-recorder-start')?.addEventListener('click', async () => {
     const feedbackEl = card.querySelector('#recorder-feedback');

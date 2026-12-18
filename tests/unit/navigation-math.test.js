@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildUpcomingTurnList,
   computeBearingDeg,
   computeRouteCumDist,
   formatNavDistance,
   formatNavDuration,
   normalizeRouteSteps,
   projectPointOnPolyline,
+  resolveNavTheme,
   resolveNavigationState,
   synthesizeFallbackStepsFromCoords
 } from '../../web/src/features/navigation/nav-math.js';
@@ -95,5 +97,25 @@ describe('navigation/nav-math', () => {
     expect(formatNavDistance(12400)).toBe('12 km');
     expect(formatNavDuration(900)).toBe('15 min');
     expect(formatNavDuration(4500)).toBe('1 h 15 min');
+  });
+
+  it('builds upcoming turn list from active step and resolves auto day/night HUD theme', () => {
+    const steps = [
+      { maneuver: 'depart', instruction: 'Ruszaj', road_name: 'ul. A', alongM: 0, distance_m: 300 },
+      { maneuver: 'right', instruction: 'Skręć w prawo', road_name: 'ul. B', alongM: 300, distance_m: 500 },
+      { maneuver: 'arrive', instruction: 'Cel', road_name: '', alongM: 800, distance_m: 0 }
+    ];
+    const list = buildUpcomingTurnList(steps, 1, 120);
+    expect(list.length).toBe(2);
+    expect(list[0].instruction).toBe('Skręć w prawo');
+    expect(list[0].distanceToStepM).toBe(180);
+    expect(list[1].distanceToStepM).toBe(680);
+
+    expect(resolveNavTheme('day', 23)).toBe('day');
+    expect(resolveNavTheme('night', 12)).toBe('night');
+    expect(resolveNavTheme('auto', 6)).toBe('day');
+    expect(resolveNavTheme('auto', 19)).toBe('day');
+    expect(resolveNavTheme('auto', 20)).toBe('night');
+    expect(resolveNavTheme('auto', 4)).toBe('night');
   });
 });
