@@ -4,6 +4,7 @@ import { escapeHtml, sanitizeHttpUrl } from '../core/dom.js';
 import { events, EVENTS } from '../core/events.js';
 import { formatLatLon } from '../core/geo.js';
 import { writeJSON } from '../core/storage.js';
+import { promptAndSavePlace } from '../features/routing/saved-items.js';
 
 const POI_LAYERS_ONLY = [
   'Punkty POI/Miejsca kultu',
@@ -378,6 +379,21 @@ export function initPoiInspector(map, { isStyleStudioOpen } = {}) {
         clickPopup.remove();
       });
       btnWrap.appendChild(btnRoute);
+
+      const btnSavePoi = document.createElement('button');
+      btnSavePoi.type = 'button';
+      btnSavePoi.id = 'btn-poi-save-place';
+      btnSavePoi.className = 'route-action-btn poi-save-btn';
+      btnSavePoi.textContent = 'Zapisz';
+      btnSavePoi.addEventListener('click', () => {
+        promptAndSavePlace({
+          name,
+          display_name: details.address || name,
+          lat: coords[1],
+          lon: coords[0]
+        });
+      });
+      btnWrap.appendChild(btnSavePoi);
 
       container.appendChild(catEl);
       container.appendChild(titleEl);

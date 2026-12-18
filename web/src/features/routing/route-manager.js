@@ -9,6 +9,7 @@ import { createRouteGeocoder } from './route-geocoder.js';
 import { assignPointColor, extractPlannedRouteExportData, normalizePointTypes } from './route-geometry.js';
 import { createRouteMapLayerRenderer } from './route-map-layers.js';
 import { createRouteStopsUi } from './route-stops-ui.js';
+import { mountSavedItemsPlannerUI } from './saved-items.js';
 
 export function initRouteManager(map, { locateUserOnMap } = {}) {
   const routePlannerPanel = document.getElementById('route-planner-panel');
@@ -348,6 +349,44 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   btnRouteSimNav?.addEventListener('click', () => events.emit(EVENTS.NAV_START, { simulate: true }));
 
   avoidControls.setupAdvancedRouteControlsUI();
+  mountSavedItemsPlannerUI({
+    placesBar: document.getElementById('route-saved-places-bar'),
+    routesSection: document.getElementById('route-saved-routes-section'),
+    btnSaveRoute: document.getElementById('btn-route-save-current'),
+    getRouteState: () => ({ points: inlineRouteState.points, preferences: routePreferences, avoidPoints: routeAvoidPoints, lastRoute: lastCalculatedPlannedRoute }),
+    onSelectSavedPlace: (pl) => {
+      const place = { name: pl.name, display_name: pl.name, lat: pl.lat, lon: pl.lon };
+      const emptyIdx = inlineRouteState.points.findIndex((p) => !p?.place);
+      const targetIdx = emptyIdx !== -1 ? emptyIdx : Math.max(1, inlineRouteState.points.length - 1);
+      if (!inlineRouteState.points.length) openInlineRoutePlannerFromStart(place);
+      else {
+        if (!inlineRouteState.points[targetIdx]) inlineRouteState.points.push({ type: 'destination', place });
+        else inlineRouteState.points[targetIdx].place = place;
+        normalizePointTypes(inlineRouteState.points);
+        renderInlineRouteMarkers();
+        scheduleInlineRouteCalculation();
+      }
+    },
+    onLoadSavedRoute: (rt) => {
+      const wps = Array.isArray(rt?.waypoints) ? rt.waypoints : [];
+      if (wps.length < 2) return;
+      colorSeqRef.value = 0;
+      inlineRouteState = {
+        points: wps.map((w, idx) => {
+          const type = idx === 0 ? 'start' : idx === wps.length - 1 ? 'destination' : 'stop';
+          const pt = { type, place: { name: w.name, display_name: w.display_name || w.name, lat: Number(w.lat), lon: Number(w.lon) } };
+          assignPointColor(pt, null, null, colorSeqRef);
+          return pt;
+        }),
+        mode: null
+      };
+      openPanelCommon();
+      avoidControls.applySavedPreferences(rt.preferences, rt.avoid_points);
+      renderInlineRouteMarkers();
+      layerRenderer.fitBoundsToCoords(wps, { padding: 80, maxZoom: 15 });
+      scheduleInlineRouteCalculation();
+    }
+  });
   events.on(EVENTS.ROUTE_DESTINATION_SELECTED, openInlineRoutePlanner);
   events.on(EVENTS.ROUTE_LOAD_GOOGLE_URL, loadRouteFromGoogleMapsUrl);
   events.on(EVENTS.ROUTE_OPEN_EMPTY, openEmptyRoutePlanner);

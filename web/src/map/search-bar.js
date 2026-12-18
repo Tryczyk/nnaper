@@ -5,6 +5,7 @@ import { events, EVENTS } from '../core/events.js';
 import { formatCoord } from '../core/geo.js';
 import { writeJSON } from '../core/storage.js';
 import { parseGoogleMapsRouteUrl } from '../features/routing/google-maps-url.js';
+import { promptAndSavePlace } from '../features/routing/saved-items.js';
 
 export function parsePhotonFeature(feature) {
   const properties = feature?.properties || {};
@@ -162,6 +163,16 @@ export function initSearchBar(map, { expandMenu, collapseMenu } = {}) {
       events.emit(EVENTS.ROUTE_DESTINATION_SELECTED, place);
     });
     locationPanel.appendChild(routeButton);
+
+    const savePlaceButton = document.createElement('button');
+    savePlaceButton.type = 'button';
+    savePlaceButton.id = 'btn-search-save-place';
+    savePlaceButton.className = 'route-action-btn saved-action-secondary-btn';
+    savePlaceButton.textContent = 'Zapisz miejsce';
+    savePlaceButton.addEventListener('click', () => {
+      promptAndSavePlace({ ...place, name: locationName });
+    });
+    locationPanel.appendChild(savePlaceButton);
 
     expandMenu?.();
   }

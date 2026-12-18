@@ -7,6 +7,7 @@ export const EVENTS = Object.freeze({
   TRACK_FILTER_CHANGED: 'track-filter:changed',
   LAYER_CONFIG_CHANGED: 'layer-config:changed',
   PRESETS_UPDATED: 'presets:updated',
+  SAVED_ITEMS_UPDATED: 'saved:items-updated',
   ROUTE_DESTINATION_SELECTED: 'route:destination-selected',
   ROUTE_LOAD_GOOGLE_URL: 'route:load-google-url',
   ROUTE_OPEN_EMPTY: 'route:open-empty',

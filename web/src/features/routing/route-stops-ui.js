@@ -5,6 +5,7 @@ import {
   normalizePointTypes,
   parseInlinePhotonFeature
 } from './route-geometry.js';
+import { getCachedSavedPlaces, iconGlyph } from './saved-items.js';
 
 export function createRouteStopsUi({
   routePlannerStops,
@@ -71,6 +72,37 @@ export function createRouteStopsUi({
   function setupRouteInputEvents(input, point, suggestions) {
     input._searchResults = [];
     input._highlightedIndex = -1;
+
+    input.addEventListener('focus', () => {
+      if (input.value.trim()) return;
+      const saved = getCachedSavedPlaces();
+      if (!saved.length) return;
+      suggestions.innerHTML = '';
+      saved.slice(0, 6).forEach((sp) => {
+        const item = document.createElement('div');
+        item.className = 'route-start-suggestion route-saved-suggestion';
+        item.textContent = `[${iconGlyph(sp.icon)}] ${sp.name}${sp.address ? ` — ${sp.address}` : ''}`;
+        item.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          selectInlinePlace(point, {
+            name: sp.name,
+            display_name: sp.name,
+            lat: sp.lat,
+            lon: sp.lon
+          }, input, suggestions);
+        });
+        suggestions.appendChild(item);
+      });
+    });
+
+    input.addEventListener('blur', () => {
+      setTimeout(() => {
+        if (!suggestions.contains(document.activeElement)) {
+          suggestions.innerHTML = '';
+        }
+      }, 150);
+    });
 
     input.addEventListener('input', () => {
       clearTimeout(inlineSearchDebounceTimer);

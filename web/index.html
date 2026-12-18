@@ -837,6 +837,7 @@
       </div>
       <div id="route-planner-hint">Użyj + między punktami albo kliknij prawym przyciskiem
         mapę.</div>
+      <div id="route-saved-places-bar" class="route-saved-places-bar" hidden></div>
       <div class="route-list-section">
         <ul id="route-planner-stops" class="route-planner-list"></ul>
       </div>
@@ -859,6 +860,14 @@
           title="Pobierz dokładny ślad GPX 1:1 dla aplikacji nawigacyjnych (OsmAnd, Organic Maps, Garmin)">
           Pobierz GPX (1:1)
         </button>
+        <button class="route-action-btn" id="btn-route-save-current" type="button" hidden
+          title="Zapisz bieżącą trasę na swoim koncie">
+          Zapisz trasę
+        </button>
+      </div>
+      <div id="route-saved-routes-section" class="route-saved-routes-section" hidden>
+        <div class="route-saved-routes-title">Zapisane trasy</div>
+        <div class="saved-routes-list"></div>
       </div>
       <div id="route-google-output" class="route-google-output" style="display: none;">
         <div class="route-google-row">

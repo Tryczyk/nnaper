@@ -325,11 +325,45 @@ export function createRouteAvoidControls({
     }
   }
 
+  function applySavedPreferences(prefs, avoidPoints) {
+    const list = document.querySelector('.route-clean-sliders-list');
+    if (prefs && typeof prefs === 'object') {
+      AVERSION_SLIDERS_CONFIG.forEach((cfg) => {
+        if (prefs[cfg.prefKey] !== undefined) routePreferences[cfg.prefKey] = Number(prefs[cfg.prefKey]) || 0;
+        if (cfg.boolKey && prefs[cfg.boolKey] !== undefined) routePreferences[cfg.boolKey] = Boolean(prefs[cfg.boolKey]);
+      });
+      if (prefs.avoid_below_speed_kmh !== undefined) routePreferences.avoid_below_speed_kmh = Number(prefs.avoid_below_speed_kmh) || 50;
+      if (prefs.avoid_above_speed_kmh !== undefined) routePreferences.avoid_above_speed_kmh = Number(prefs.avoid_above_speed_kmh) || 90;
+      if (list) {
+        list.querySelectorAll('.route-compact-slider-row').forEach((row) => {
+          const cfg = AVERSION_SLIDERS_CONFIG.find((c) => c.rngId === row.dataset.avoidId);
+          const chk = row.querySelector('.route-avoid-checkbox');
+          if (cfg && chk) {
+            const active = Boolean((cfg.boolKey && routePreferences[cfg.boolKey]) || routePreferences[cfg.prefKey] > 0);
+            chk.checked = active;
+            row.classList.toggle('is-active', active);
+          }
+        });
+        const inpMin = list.querySelector('#inp-av-min-speed');
+        const inpMax = list.querySelector('#inp-av-max-speed');
+        if (inpMin) inpMin.value = String(routePreferences.avoid_below_speed_kmh || 50);
+        if (inpMax) inpMax.value = String(routePreferences.avoid_above_speed_kmh || 90);
+      }
+    }
+    const cleanAvoid = Array.isArray(avoidPoints)
+      ? avoidPoints.map((a) => ({ lon: Number(a.lon), lat: Number(a.lat), radius_m: Number(a.radius_m) || 300 }))
+      : [];
+    setAvoidPoints(cleanAvoid);
+    renderAvoidZones();
+    renderAvoidPointsUI();
+  }
+
   return {
     setupAdvancedRouteControlsUI,
     renderAvoidPointsUI,
     addAvoidPoint,
     syncAvoidanceFromStorage,
+    applySavedPreferences,
     resetPickingState: () => { pickingAvoidPointOnMap = false; }
   };
 }
