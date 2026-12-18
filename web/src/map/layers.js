@@ -1,20 +1,52 @@
 import { absoluteApiUrl } from '../core/api.js';
 import {
   BASEMAP_SOURCE_ID,
+  GLOBAL_BASEMAP_SOURCE_ID,
+  getGlobalTilesUrl,
   getGlyphsUrl,
   getPmtilesUrl,
-  getTerrainTilesUrl
+  getTerrainTilesUrl,
+  isGlobalHybridEnabled
 } from '../core/config.js';
 
+function buildGlobalVectorLayers() {
+  const specs = [
+    ['global-roads-motorway', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['in', 'class', 'motorway', 'trunk', 'primary']], { 'line-color': '#ef4444', 'line-width': 3.0, 'line-opacity': 0.9 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-main', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['in', 'class', 'secondary', 'tertiary']], { 'line-color': '#f97316', 'line-width': 2.0, 'line-opacity': 0.9 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-local', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['!in', 'class', 'track', 'path', 'pedestrian', 'footway', 'steps', 'cycleway', 'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'rail', 'transit', 'ferry']], { 'line-color': '#94a3b8', 'line-width': 1.2, 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-track', 'transportation', 'line', ['all', ['!in', 'class', 'rail', 'transit', 'ferry'], ['any', ['==', 'class', 'track'], ['==', 'surface', 'unpaved']]], { 'line-color': '#f59e0b', 'line-width': 1.6, 'line-dasharray': [2, 1.5], 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-alt-cycle', 'transportation', 'line', ['any', ['==', 'subclass', 'cycleway'], ['==', 'class', 'cycleway'], ['==', 'bicycle', 'designated']], { 'line-color': '#10b981', 'line-width': 2.2, 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-alt-foot', 'transportation', 'line', ['in', 'class', 'path', 'pedestrian', 'footway', 'steps'], { 'line-color': '#a855f7', 'line-width': 1.4, 'line-dasharray': [1.5, 1.5], 'line-opacity': 0.8 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-alt-rail', 'transportation', 'line', ['in', 'class', 'rail', 'transit'], { 'line-color': '#cbd5e1', 'line-width': 1.6, 'line-dasharray': [3, 2], 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-alt-ferry', 'transportation', 'line', ['==', 'class', 'ferry'], { 'line-color': '#67e8f9', 'line-width': 1.4, 'line-dasharray': [3, 2], 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-boundary', 'boundary', 'line', null, { 'line-color': '#ec4899', 'line-width': 1.4, 'line-dasharray': [4, 2], 'line-opacity': 0.55 }, {}],
+    ['global-labels-streets', 'transportation_name', 'symbol', null, { 'text-color': '#cbd5e1', 'text-halo-color': '#0f172a', 'text-halo-width': 1.5 }, { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-size': 11, 'text-font': ['Open Sans Regular'] }],
+    ['global-labels-places', 'place', 'symbol', ['in', 'class', 'town', 'village', 'hamlet', 'suburb'], { 'text-color': '#e2e8f0', 'text-halo-color': '#020617', 'text-halo-width': 2 }, { 'text-field': ['get', 'name'], 'text-size': 12, 'text-font': ['Open Sans Regular'] }],
+    ['global-labels-cities', 'place', 'symbol', ['==', 'class', 'city'], { 'text-color': '#ffffff', 'text-halo-color': '#000000', 'text-halo-width': 2.5 }, { 'text-field': ['get', 'name'], 'text-size': 15, 'text-font': ['Open Sans Bold'] }]
+  ];
+  return specs.map(([id, sourceLayer, type, filter, paint, layout]) => {
+    const def = { id, source: GLOBAL_BASEMAP_SOURCE_ID, 'source-layer': sourceLayer, type, layout, paint };
+    if (filter) def.filter = filter;
+    return def;
+  });
+}
+
 export function buildMapStyle() {
-  return {
-    version: 8,
-    glyphs: getGlyphsUrl(),
-    sources: {
-      [BASEMAP_SOURCE_ID]: {
-        type: 'vector',
-        url: getPmtilesUrl()
-      },
+  const globalTilesUrl = isGlobalHybridEnabled() ? getGlobalTilesUrl() : '';
+  const globalLayers = globalTilesUrl ? buildGlobalVectorLayers() : [];
+  const sources = {
+    [BASEMAP_SOURCE_ID]: {
+      type: 'vector',
+      url: getPmtilesUrl()
+    },
+    ...(globalTilesUrl
+      ? {
+          [GLOBAL_BASEMAP_SOURCE_ID]: {
+            type: 'vector',
+            url: globalTilesUrl
+          }
+        }
+      : {}),
       'osm-infrastructure-source': {
         type: 'vector',
         tiles: [absoluteApiUrl('/api/infrastructure/{z}/{x}/{y}.pbf')],
@@ -43,7 +75,11 @@ export function buildMapStyle() {
         maxzoom: 19,
         attribution: 'Satelita: &copy; Esri, Maxar, Earthstar Geographics'
       }
-    },
+  };
+  return {
+    version: 8,
+    glyphs: getGlyphsUrl(),
+    sources,
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#090d16' } },
       {
@@ -53,6 +89,7 @@ export function buildMapStyle() {
         layout: { visibility: 'visible' },
         paint: { 'raster-opacity': 1.0 }
       },
+      ...globalLayers,
       {
         id: 'Drogi/Autostrady i ekspresówki',
         source: BASEMAP_SOURCE_ID,

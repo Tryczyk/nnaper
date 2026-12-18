@@ -1100,13 +1100,17 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
           } catch {}
         }
         const obs = planData.obstacles || {};
-        const extraStats = [
+        const statsParts = [
           `Przejścia: ${obs.crossings || 0}`,
           `Progi: ${obs.speed_bumps || 0}`,
           `Światła: ${obs.traffic_signals || 0}`,
           `Ronda: ${obs.roundabouts || 0}`,
           `Nowe drogi: ${obs.new_roads_percent !== undefined ? obs.new_roads_percent : 100}%`
-        ].join(' | ');
+        ];
+        if (planData.source === 'global_osrm') {
+          statsParts.push('(Global OSRM)');
+        }
+        const extraStats = statsParts.join(' | ');
         renderRouteStatsWithFuel(planData.distance_m, planData.duration_s, extraStats, planData.coordinates, calculationId);
         lastCalculatedPlannedRoute = {
           points: inlineRouteState.points.filter((p) => p?.place).map((p) => ({ ...p.place, name: inlineRoutePlaceLabel(p.place) })),

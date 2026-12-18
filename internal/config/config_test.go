@@ -117,3 +117,36 @@ func TestLoadConfigMobileCORSSchemes(t *testing.T) {
 		}
 	}
 }
+
+func TestGlobalHybridConfigAndParseBbox4(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("GLOBAL_HYBRID_ENABLED", "false")
+	t.Setenv("GLOBAL_GEOCODER_URL", "https://example.org/photon/")
+	t.Setenv("GLOBAL_OSRM_URL", "https://example.org/osrm/")
+	t.Setenv("LOCAL_REGION_BBOX", "10.0,45.0,20.0,55.0")
+
+	cfg := LoadConfig()
+	if cfg.GlobalHybridEnabled {
+		t.Fatal("expected GlobalHybridEnabled=false")
+	}
+	if cfg.GlobalGeocoderURL != "https://example.org/photon" {
+		t.Fatalf("unexpected GlobalGeocoderURL: %q", cfg.GlobalGeocoderURL)
+	}
+	if cfg.GlobalOSRMURL != "https://example.org/osrm" {
+		t.Fatalf("unexpected GlobalOSRMURL: %q", cfg.GlobalOSRMURL)
+	}
+	if cfg.LocalRegionBbox != "10.0,45.0,20.0,55.0" {
+		t.Fatalf("unexpected LocalRegionBbox: %q", cfg.LocalRegionBbox)
+	}
+
+	if _, ok := ParseBbox4("20,50,10,55"); ok {
+		t.Fatal("expected inverted lon bbox to fail")
+	}
+	if _, ok := ParseBbox4("invalid"); ok {
+		t.Fatal("expected malformed bbox to fail")
+	}
+	bbox, ok := ParseBbox4("14.05, 48.95, 24.20, 54.90")
+	if !ok || bbox[0] != 14.05 || bbox[3] != 54.90 {
+		t.Fatalf("unexpected parsed bbox: %+v ok=%v", bbox, ok)
+	}
+}

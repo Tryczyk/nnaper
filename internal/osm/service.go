@@ -16,7 +16,8 @@ import (
 )
 
 type Service struct {
-	pool *pgxpool.Pool
+	pool           *pgxpool.Pool
+	globalGeocoder *globalGeocoder
 }
 
 func NewService(pool *pgxpool.Pool) *Service {
@@ -516,6 +517,12 @@ func (s *Service) HandleGeocodeSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.globalGeocoder != nil && strings.TrimSpace(r.URL.Query().Get("bbox")) == "" && len(features) < 3 {
+		if globalFeatures, ok := s.globalGeocoder.search(r.Context(), q, limit); ok && len(globalFeatures) > 0 {
+			features = mergeAndDeduplicateFeatures(features, globalFeatures, limit)
+		}
+	}
+
 	httpx.WriteJSON(w, http.StatusOK, map[string]interface{}{
 		"type":     "FeatureCollection",
 		"features": features,
@@ -560,6 +567,11 @@ func (s *Service) HandleGeocodeReverse(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[OSM] Błąd reverse geocoding (%.5f, %.5f): %v", lat, lon, err)
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd odwrotnego geokodowania")
 		return
+	}
+	if len(features) == 0 && s.globalGeocoder != nil {
+		if globalFeatures, ok := s.globalGeocoder.reverse(r.Context(), lat, lon); ok && len(globalFeatures) > 0 {
+			features = globalFeatures
+		}
 	}
 	if len(features) == 0 {
 		features = []map[string]interface{}{

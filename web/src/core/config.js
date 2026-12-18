@@ -1,6 +1,7 @@
 import { getServerUrlOverride } from '../mobile/native-bridge.js';
 
 export const BASEMAP_SOURCE_ID = 'basemap-tiles';
+export const GLOBAL_BASEMAP_SOURCE_ID = 'global-basemap-tiles';
 
 const DEFAULT_CONFIG = Object.freeze({
   API_BASE_URL: '',
@@ -10,6 +11,8 @@ const DEFAULT_CONFIG = Object.freeze({
   PHOTON_BBOX: '',
   PHOTON_SEARCH_LIMIT: 50,
   PMTILES_FILE: 'poland.pmtiles',
+  GLOBAL_HYBRID_ENABLED: true,
+  GLOBAL_TILES_URL: 'https://tiles.openfreemap.org/planet',
   GLYPHS_URL: 'https://fonts.openmaptiles.org/{fontstack}/{range}.pbf',
   TERRAIN_TILES_URL: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
 });
@@ -97,4 +100,16 @@ export function getGlyphsUrl() {
 
 export function getTerrainTilesUrl() {
   return String(getRuntimeConfig().TERRAIN_TILES_URL || DEFAULT_CONFIG.TERRAIN_TILES_URL);
+}
+
+export function isGlobalHybridEnabled() {
+  const val = getRuntimeConfig().GLOBAL_HYBRID_ENABLED;
+  if (typeof val === 'boolean') return val;
+  const s = String(val ?? '').trim().toLowerCase();
+  if (!s) return true;
+  return s !== 'false' && s !== '0' && s !== 'no';
+}
+
+export function getGlobalTilesUrl() {
+  return String(getRuntimeConfig().GLOBAL_TILES_URL || DEFAULT_CONFIG.GLOBAL_TILES_URL).trim();
 }

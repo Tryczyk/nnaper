@@ -8,15 +8,22 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
 	"nnaper/internal/cache"
+	"nnaper/internal/httpx"
 )
 
 type Service struct {
-	pool           *pgxpool.Pool
-	osrmURL        string
-	httpClient     *http.Client
-	subgraphCache  *cache.LRU[[]GraphEdge]
-	traversedCache *cache.LRU[map[int64]bool]
-	sfGroup        singleflight.Group
+	pool             *pgxpool.Pool
+	osrmURL          string
+	httpClient       *http.Client
+	globalOSRMURL    string
+	globalBbox       [4]float64
+	hasGlobalBbox    bool
+	globalLimiter    *httpx.RateLimiter
+	globalCache      *cache.LRU[RoutePlanResponse]
+	globalHTTPClient *http.Client
+	subgraphCache    *cache.LRU[[]GraphEdge]
+	traversedCache   *cache.LRU[map[int64]bool]
+	sfGroup          singleflight.Group
 }
 
 func NewService(pool *pgxpool.Pool, osrmURL string) *Service {
@@ -49,6 +56,27 @@ func (s *Service) InvalidateUserTraversed(userID string) {
 		return
 	}
 	s.traversedCache.InvalidatePrefix(userID + "|")
+}
+
+// ConfigureGlobalFallback konfiguruje globalny routing OSRM poza lokalnym regionem.
+func (s *Service) ConfigureGlobalFallback(globalOSRMURL string, localBbox [4]float64) {
+	cleaned := strings.TrimRight(strings.TrimSpace(globalOSRMURL), "/")
+	s.globalOSRMURL = cleaned
+	s.globalBbox = localBbox
+	s.hasGlobalBbox = cleaned != "" && localBbox[2] > localBbox[0] && localBbox[3] > localBbox[1]
+	if cleaned == "" {
+		s.globalLimiter = nil
+		s.globalCache = nil
+		s.globalHTTPClient = nil
+		return
+	}
+	s.globalLimiter = httpx.NewRateLimiter(15, 5)
+	s.globalCache = cache.NewLRU[RoutePlanResponse](128, 16*1024*1024, 15*time.Minute, func(r RoutePlanResponse) int64 {
+		return int64(len(r.Coordinates)*16+len(r.Steps)*128) + 256
+	})
+	s.globalHTTPClient = &http.Client{
+		Timeout: 8 * time.Second,
+	}
 }
 
 type AvoidPoint struct {
@@ -111,6 +139,7 @@ type RouteStep struct {
 
 type RoutePlanResponse struct {
 	Status       string               `json:"status"`
+	Source       string               `json:"source,omitempty"`
 	DistanceM    float64              `json:"distance_m"`
 	DurationS    float64              `json:"duration_s"`
 	Coordinates  [][2]float64         `json:"coordinates"`

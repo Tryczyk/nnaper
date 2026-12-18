@@ -2,7 +2,7 @@ import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import * as pmtiles from 'pmtiles';
 import { getFetchCredentials } from '../core/api.js';
-import { getApiBaseUrl } from '../core/config.js';
+import { GLOBAL_BASEMAP_SOURCE_ID, getApiBaseUrl } from '../core/config.js';
 import { events, EVENTS } from '../core/events.js';
 import { formatMapHash, parseMapHash } from '../core/geo.js';
 import { buildMapStyle, registerInfrastructureMapIcons } from './layers.js';
@@ -207,7 +207,8 @@ export function createMap({ onToggleStyleStudio, onToggleMeasure } = {}) {
       errMsg.includes('abort') ||
       errMsg.includes('canceled') ||
       errMsg.includes('cancelled') ||
-      status === 0
+      status === 0 ||
+      (e?.sourceId === GLOBAL_BASEMAP_SOURCE_ID && typeof navigator !== 'undefined' && navigator.onLine === false)
     ) {
       return;
     }

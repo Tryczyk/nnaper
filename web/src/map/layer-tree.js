@@ -16,6 +16,7 @@ import {
   saveCustomGroupOrder,
   setTrackPaintUpdater,
   sync3DButtonsUI,
+  syncGlobalMirrorVisibility,
   updateCategoryVisibility,
   updateLayerProperty
 } from './layer-config.js';
@@ -916,6 +917,7 @@ export function createLayerTreeController(map, { isHeatmapActive, getCurrentStud
         layer.id.startsWith('playback-') ||
         layer.id.startsWith('GPS / Ślad trasy / ') ||
         layer.id.startsWith('osm-traversed-') ||
+        layer.id.startsWith('global-') ||
         layer.id.startsWith('Budynki') ||
         layer.id.startsWith('Podkłady') ||
         layer.id.startsWith('nnaper-') ||
@@ -1080,6 +1082,7 @@ export function createLayerTreeController(map, { isHeatmapActive, getCurrentStud
           cCheckbox.addEventListener('change', () => {
             const vis = cCheckbox.checked ? 'visible' : 'none';
             if (map.getLayer(child.id)) map.setLayoutProperty(child.id, 'visibility', vis);
+            syncGlobalMirrorVisibility(map, child.id, vis);
             if (map.getLayer(`${child.id}-outline-line`)) map.setLayoutProperty(`${child.id}-outline-line`, 'visibility', vis);
             if (child.id === 'Infrastruktura drogowa/Odcinkowe pomiary prędkości' && map.getLayer('Infrastruktura drogowa/Odcinkowe pomiary prędkości - znaki')) {
               map.setLayoutProperty('Infrastruktura drogowa/Odcinkowe pomiary prędkości - znaki', 'visibility', vis);
@@ -1119,6 +1122,7 @@ export function createLayerTreeController(map, { isHeatmapActive, getCurrentStud
             const targetId = childList[idx].id;
             const vis = isChecked ? 'visible' : 'none';
             if (map.getLayer(targetId)) map.setLayoutProperty(targetId, 'visibility', vis);
+            syncGlobalMirrorVisibility(map, targetId, vis);
             if (map.getLayer(`${targetId}-outline-line`)) map.setLayoutProperty(`${targetId}-outline-line`, 'visibility', vis);
             if (targetId === 'Infrastruktura drogowa/Odcinkowe pomiary prędkości' && map.getLayer('Infrastruktura drogowa/Odcinkowe pomiary prędkości - znaki')) {
               map.setLayoutProperty('Infrastruktura drogowa/Odcinkowe pomiary prędkości - znaki', 'visibility', vis);

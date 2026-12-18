@@ -35,6 +35,10 @@ type Config struct {
 	CanardSyncBbox         string
 	WindyWebcamsAPIKey     string
 	AISStreamAPIKey        string
+	GlobalHybridEnabled    bool
+	GlobalGeocoderURL      string
+	GlobalOSRMURL          string
+	LocalRegionBbox        string
 }
 
 func LoadConfig() *Config {
@@ -223,6 +227,28 @@ func LoadConfig() *Config {
 	windyWebcamsKey := strings.TrimSpace(os.Getenv("WINDY_WEBCAMS_API_KEY"))
 	aisStreamKey := strings.TrimSpace(os.Getenv("AISSTREAM_API_KEY"))
 
+	globalHybridEnabled := true
+	if ghStr := strings.TrimSpace(os.Getenv("GLOBAL_HYBRID_ENABLED")); ghStr != "" {
+		if val, err := strconv.ParseBool(ghStr); err == nil {
+			globalHybridEnabled = val
+		}
+	}
+
+	globalGeocoderURL := strings.TrimRight(strings.TrimSpace(os.Getenv("GLOBAL_GEOCODER_URL")), "/")
+	if globalGeocoderURL == "" {
+		globalGeocoderURL = "https://photon.komoot.io"
+	}
+
+	globalOSRMURL := strings.TrimRight(strings.TrimSpace(os.Getenv("GLOBAL_OSRM_URL")), "/")
+	if globalOSRMURL == "" {
+		globalOSRMURL = "https://router.project-osrm.org"
+	}
+
+	localRegionBbox := strings.TrimSpace(os.Getenv("LOCAL_REGION_BBOX"))
+	if _, ok := ParseBbox4(localRegionBbox); !ok {
+		localRegionBbox = "14.05,48.95,24.20,54.90"
+	}
+
 	return &Config{
 		Port:                   port,
 		DBURL:                  dbURL,
@@ -248,7 +274,31 @@ func LoadConfig() *Config {
 		CanardSyncBbox:         canardSyncBbox,
 		WindyWebcamsAPIKey:     windyWebcamsKey,
 		AISStreamAPIKey:        aisStreamKey,
+		GlobalHybridEnabled:    globalHybridEnabled,
+		GlobalGeocoderURL:      globalGeocoderURL,
+		GlobalOSRMURL:          globalOSRMURL,
+		LocalRegionBbox:        localRegionBbox,
 	}
+}
+
+// ParseBbox4 parsuje bbox w formacie "minLon,minLat,maxLon,maxLat".
+func ParseBbox4(raw string) ([4]float64, bool) {
+	var out [4]float64
+	parts := strings.Split(strings.TrimSpace(raw), ",")
+	if len(parts) != 4 {
+		return out, false
+	}
+	for i := 0; i < 4; i++ {
+		v, err := strconv.ParseFloat(strings.TrimSpace(parts[i]), 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return out, false
+		}
+		out[i] = v
+	}
+	if out[0] < -180 || out[2] > 180 || out[1] < -90 || out[3] > 90 || out[0] >= out[2] || out[1] >= out[3] {
+		return out, false
+	}
+	return out, true
 }
 
 func loadDotEnv(path string) {

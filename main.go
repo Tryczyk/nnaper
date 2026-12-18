@@ -52,6 +52,13 @@ func main() {
 	tilesService := tiles.NewService(database.Pool)
 	featuresService := features.NewService(database.Pool)
 	routingService := routing.NewService(database.Pool, cfg.OSRMURL)
+	osmService := osm.NewService(database.Pool)
+	if cfg.GlobalHybridEnabled {
+		if bbox, ok := config.ParseBbox4(cfg.LocalRegionBbox); ok {
+			routingService.ConfigureGlobalFallback(cfg.GlobalOSRMURL, bbox)
+		}
+		osmService.ConfigureGlobalGeocoder(cfg.GlobalGeocoderURL)
+	}
 
 	invalidateAllUserCaches := func(userID string) {
 		tilesService.ClearUserCache(userID)
@@ -71,7 +78,6 @@ func main() {
 	epochsService := epochs.NewService(database.Pool, tilesService, invalidateAllUserCaches)
 	exportService := export.NewService(database.Pool)
 	jobsManager := jobs.NewManager(database.Pool, cfg, tilesService, invalidateAllUserCaches)
-	osmService := osm.NewService(database.Pool)
 	osmUpdater := osm.NewUpdater(database.Pool, cfg, routingService.InvalidateGraphCache)
 	discoveryService := discovery.NewService(database.Pool, cfg.OSMPBFPath)
 	canardService := canard.NewService(database.Pool, cfg.CanardSyncBbox, nil)

@@ -95,6 +95,7 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 		g, err := s.loadSubgraphFromDB(ctx, userID, req.ProfileID, bboxPts)
 		if err == nil && len(g.Edges) > 0 {
 			if resp, ok := g.buildIntelligentAutoRoute(req, targetKM); ok {
+				resp.Source = "local_graph"
 				httpx.WriteJSON(w, http.StatusOK, resp)
 				return
 			}
@@ -107,17 +108,20 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bboxPts := make([][2]float64, 0, len(req.Points)+len(req.AvoidPoints))
-	bboxPts = append(bboxPts, req.Points...)
-	for _, ap := range req.AvoidPoints {
-		bboxPts = append(bboxPts, [2]float64{ap.Lon, ap.Lat})
-	}
+	if s.allPointsInLocalRegion(req.Points) {
+		bboxPts := make([][2]float64, 0, len(req.Points)+len(req.AvoidPoints))
+		bboxPts = append(bboxPts, req.Points...)
+		for _, ap := range req.AvoidPoints {
+			bboxPts = append(bboxPts, [2]float64{ap.Lon, ap.Lat})
+		}
 
-	g, err := s.loadSubgraphFromDB(ctx, userID, req.ProfileID, bboxPts)
-	if err == nil && len(g.Edges) > 0 {
-		if resp, ok := g.routeAllLegs(req.Points, req.AvoidPoints, req.AvoidMode, req.Preferences); ok {
-			httpx.WriteJSON(w, http.StatusOK, resp)
-			return
+		g, err := s.loadSubgraphFromDB(ctx, userID, req.ProfileID, bboxPts)
+		if err == nil && len(g.Edges) > 0 {
+			if resp, ok := g.routeAllLegs(req.Points, req.AvoidPoints, req.AvoidMode, req.Preferences); ok {
+				resp.Source = "local_graph"
+				httpx.WriteJSON(w, http.StatusOK, resp)
+				return
+			}
 		}
 	}
 

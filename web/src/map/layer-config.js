@@ -7,6 +7,28 @@ export const LAYER_STORAGE_KEY = 'nnaper_layer_customizations';
 export const PRESETS_STORAGE_KEY = 'nnaper_custom_layer_presets';
 export const BUILDINGS_3D_LAYER_ID = 'Budynki/Bryły 3D';
 
+export const GLOBAL_LAYER_MIRROR = Object.freeze({
+  'Drogi/Autostrady i ekspresówki': 'global-roads-motorway',
+  'Drogi/Drogi główne': 'global-roads-main',
+  'Drogi/Ulice osiedlowe': 'global-roads-local',
+  'Drogi/Drogi gruntowe': 'global-roads-track',
+  'Ruch alternatywny/Drogi rowerowe': 'global-alt-cycle',
+  'Ruch alternatywny/Chodniki i deptaki': 'global-alt-foot',
+  'Ruch alternatywny/Kolej i tramwaje': 'global-alt-rail',
+  'Ruch alternatywny/Szlaki morskie': 'global-alt-ferry',
+  'Granice i Etykiety/Granice administracyjne': 'global-boundary',
+  'Granice i Etykiety/Nazwy ulic': 'global-labels-streets',
+  'Granice i Etykiety/Miejscowości': 'global-labels-places',
+  'Granice i Etykiety/Miasta': 'global-labels-cities'
+});
+
+export function syncGlobalMirrorVisibility(map, layerId, visibility) {
+  const mirrorId = GLOBAL_LAYER_MIRROR[layerId];
+  if (mirrorId && map?.getLayer?.(mirrorId)) {
+    try { map.setLayoutProperty(mirrorId, 'visibility', visibility); } catch {}
+  }
+}
+
 let baseStyleRef = null;
 let trackPaintUpdater = null;
 
@@ -369,6 +391,7 @@ export function applyCustomizationsToMap(map) {
       if (layerExists) {
         try { map.setLayoutProperty(layerId, 'visibility', saved.visibility); } catch {}
       }
+      syncGlobalMirrorVisibility(map, layerId, saved.visibility);
       if (map.getLayer(outlineId)) {
         try { map.setLayoutProperty(outlineId, 'visibility', saved.visibility); } catch {}
       }
