@@ -16,11 +16,11 @@ import (
 func TestHandleGetJobsConcurrentSnapshotNoRace(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg := &config.Config{
-		UploadDir:      filepath.Join(tmpDir, "uploads"),
-		HistoryFile:    filepath.Join(tmpDir, "history.json"),
-		OSRMURL:        "http://127.0.0.1:59999",
+		UploadDir:       filepath.Join(tmpDir, "uploads"),
+		HistoryFile:     filepath.Join(tmpDir, "history.json"),
+		OSRMURL:         "http://127.0.0.1:59999",
 		OSRMConcurrency: 2,
-		MatchChunkSize: 10,
+		MatchChunkSize:  10,
 	}
 	mgr := NewManager(nil, cfg, nil)
 	defer mgr.Shutdown(time.Second)
