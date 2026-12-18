@@ -229,6 +229,7 @@ func (g *Graph) buildCircularLoopRoute(req RoutePlanRequest, startNode int64, st
 					Coordinates: fullCoords,
 				},
 			},
+			Steps:        g.buildGraphRouteSteps(allSteps, 0),
 			Obstacles:    obs,
 			AvoidedCount: totalAvoided,
 		}
@@ -615,6 +616,7 @@ func (g *Graph) buildIntelligentAutoRoute(req RoutePlanRequest, targetKM float64
 					Coordinates: fullCoords,
 				},
 			},
+			Steps:        g.buildGraphRouteSteps(allSteps, 0),
 			Obstacles:    obs,
 			AvoidedCount: totalAvoided,
 		}

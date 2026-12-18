@@ -98,6 +98,17 @@ type RouteObstacleSummary struct {
 	NewRoadsPercent float64 `json:"new_roads_percent"`
 }
 
+type RouteStep struct {
+	Instruction   string     `json:"instruction"`
+	Maneuver      string     `json:"maneuver"` // depart|straight|slight_left|left|sharp_left|slight_right|right|sharp_right|uturn|roundabout|arrive
+	RoadName      string     `json:"road_name,omitempty"`
+	DistanceM     float64    `json:"distance_m"`
+	DurationS     float64    `json:"duration_s"`
+	SpeedLimitKMH float64    `json:"speed_limit_kmh,omitempty"`
+	Location      [2]float64 `json:"location"` // [lon, lat]
+	CoordIndex    int        `json:"coord_index"`
+}
+
 type RoutePlanResponse struct {
 	Status       string               `json:"status"`
 	DistanceM    float64              `json:"distance_m"`
@@ -105,6 +116,7 @@ type RoutePlanResponse struct {
 	Coordinates  [][2]float64         `json:"coordinates"`
 	Waypoints    [][2]float64         `json:"waypoints"`
 	Legs         []RouteLegSummary    `json:"legs"`
+	Steps        []RouteStep          `json:"steps,omitempty"`
 	Obstacles    RouteObstacleSummary `json:"obstacles"`
 	AvoidedCount int                  `json:"avoided_count"`
 }

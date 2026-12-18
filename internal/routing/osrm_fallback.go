@@ -142,6 +142,28 @@ func (s *Service) planWithFallback(ctx context.Context, req RoutePlanRequest) Ro
 		avoided = 0
 	}
 
+	var fallbackSteps []RouteStep
+	if len(allCoords) >= 2 {
+		fallbackSteps = []RouteStep{
+			{
+				Maneuver:    "depart",
+				Instruction: formatPolishInstruction("depart", ""),
+				DistanceM:   math.Round(totalDist*10) / 10,
+				DurationS:   math.Round(totalDur*10) / 10,
+				Location:    allCoords[0],
+				CoordIndex:  0,
+			},
+			{
+				Maneuver:    "arrive",
+				Instruction: formatPolishInstruction("arrive", ""),
+				DistanceM:   0,
+				DurationS:   0,
+				Location:    allCoords[len(allCoords)-1],
+				CoordIndex:  len(allCoords) - 1,
+			},
+		}
+	}
+
 	return RoutePlanResponse{
 		Status:       "ok",
 		DistanceM:    math.Round(totalDist*10) / 10,
@@ -149,6 +171,7 @@ func (s *Service) planWithFallback(ctx context.Context, req RoutePlanRequest) Ro
 		Coordinates:  allCoords,
 		Waypoints:    req.Points,
 		Legs:         legs,
+		Steps:        fallbackSteps,
 		Obstacles:    RouteObstacleSummary{NewRoadsPercent: 100.0},
 		AvoidedCount: avoided,
 	}
@@ -199,7 +222,7 @@ func (s *Service) queryOSRM(ctx context.Context, pts [][2]float64) (RoutePlanRes
 	for _, p := range pts {
 		coordStrs = append(coordStrs, fmt.Sprintf("%.6f,%.6f", p[0], p[1]))
 	}
-	url := fmt.Sprintf("%s/route/v1/driving/%s?overview=full&geometries=geojson&steps=false", s.osrmURL, strings.Join(coordStrs, ";"))
+	url := fmt.Sprintf("%s/route/v1/driving/%s?overview=full&geometries=geojson&steps=true", s.osrmURL, strings.Join(coordStrs, ";"))
 
 	reqCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 	defer cancel()
@@ -226,12 +249,19 @@ func (s *Service) queryOSRM(ctx context.Context, pts [][2]float64) (RoutePlanRes
 			Geometry struct {
 				Coordinates [][2]float64 `json:"coordinates"`
 			} `json:"geometry"`
+			Legs []struct {
+				Steps []osrmRawStep `json:"steps"`
+			} `json:"legs"`
 		} `json:"routes"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 10<<20)).Decode(&osrmData); err != nil || osrmData.Code != "Ok" || len(osrmData.Routes) == 0 {
 		return RoutePlanResponse{}, false
 	}
 	r0 := osrmData.Routes[0]
+	var rawSteps []osrmRawStep
+	for _, leg := range r0.Legs {
+		rawSteps = append(rawSteps, leg.Steps...)
+	}
 	return RoutePlanResponse{
 		Status:      "ok",
 		DistanceM:   math.Round(r0.Distance*10) / 10,
@@ -244,5 +274,6 @@ func (s *Service) queryOSRM(ctx context.Context, pts [][2]float64) (RoutePlanRes
 				Coordinates: r0.Geometry.Coordinates,
 			},
 		},
+		Steps: buildOSRMRouteSteps(rawSteps, r0.Geometry.Coordinates),
 	}, true
 }

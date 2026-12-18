@@ -205,17 +205,27 @@ func (g *Graph) FindShortestPath(
 	avoidMode string,
 	prefs RoutePreferences,
 ) (coords [][2]float64, distM, durS float64, obs RouteObstacleSummary, avoidedHits int, ok bool) {
+	coords, distM, durS, obs, avoidedHits, _, ok = g.findShortestPathDetailed(startLon, startLat, endLon, endLat, avoidPoints, avoidMode, prefs)
+	return
+}
+
+func (g *Graph) findShortestPathDetailed(
+	startLon, startLat, endLon, endLat float64,
+	avoidPoints []AvoidPoint,
+	avoidMode string,
+	prefs RoutePreferences,
+) (coords [][2]float64, distM, durS float64, obs RouteObstacleSummary, avoidedHits int, rawSteps []prevStep, ok bool) {
 	steps, _, avoidedHits, ok := g.findShortestPathSteps(startLon, startLat, endLon, endLat, avoidPoints, avoidMode, prefs)
 	if !ok {
-		return nil, 0, 0, obs, avoidedHits, false
+		return nil, 0, 0, obs, avoidedHits, nil, false
 	}
 	if len(steps) == 0 {
 		startNode, _ := g.FindNearestNode(startLon, startLat)
 		c := g.NodeCoords[startNode]
-		return [][2]float64{c, {endLon, endLat}}, 0, 0, obs, 0, true
+		return [][2]float64{c, {endLon, endLat}}, 0, 0, obs, 0, nil, true
 	}
 	coords, distM, durS, obs = g.materializeSteps(steps, true)
-	return coords, distM, durS, obs, avoidedHits, len(coords) >= 2
+	return coords, distM, durS, obs, avoidedHits, steps, len(coords) >= 2
 }
 
 func (g *Graph) findShortestPathSteps(
@@ -437,6 +447,7 @@ func (g *Graph) routeAllLegs(points [][2]float64, avoidPoints []AvoidPoint, avoi
 	g.ResetUsedEdges()
 	var allCoords [][2]float64
 	var legs []RouteLegSummary
+	var allRawSteps []prevStep
 	var totalDist, totalDur float64
 	var totalObs RouteObstacleSummary
 	var totalAvoided int
@@ -445,12 +456,12 @@ func (g *Graph) routeAllLegs(points [][2]float64, avoidPoints []AvoidPoint, avoi
 	for i := 0; i < len(points)-1; i++ {
 		p1 := points[i]
 		p2 := points[i+1]
-		legCoords, legDist, legDur, legObs, avoidedHits, ok := g.FindShortestPath(
+		legCoords, legDist, legDur, legObs, avoidedHits, legRawSteps, ok := g.findShortestPathDetailed(
 			p1[0], p1[1], p2[0], p2[1],
 			avoidPoints, avoidMode, prefs,
 		)
 		if !ok && avoidMode == "exclude" {
-			legCoords, legDist, legDur, legObs, avoidedHits, ok = g.FindShortestPath(
+			legCoords, legDist, legDur, legObs, avoidedHits, legRawSteps, ok = g.findShortestPathDetailed(
 				p1[0], p1[1], p2[0], p2[1],
 				avoidPoints, "high_cost", prefs,
 			)
@@ -459,6 +470,7 @@ func (g *Graph) routeAllLegs(points [][2]float64, avoidPoints []AvoidPoint, avoi
 			return RoutePlanResponse{}, false
 		}
 
+		allRawSteps = append(allRawSteps, legRawSteps...)
 		for k, c := range legCoords {
 			if len(allCoords) > 0 && k == 0 {
 				continue
@@ -492,6 +504,14 @@ func (g *Graph) routeAllLegs(points [][2]float64, avoidPoints []AvoidPoint, avoi
 		totalObs.NewRoadsPercent = 100.0
 	}
 
+	routeSteps := g.buildGraphRouteSteps(allRawSteps, 0)
+	if len(routeSteps) == 0 && len(allCoords) >= 2 {
+		routeSteps = []RouteStep{
+			{Maneuver: "depart", Instruction: formatPolishInstruction("depart", ""), DistanceM: math.Round(totalDist*10) / 10, DurationS: math.Round(totalDur*10) / 10, Location: allCoords[0], CoordIndex: 0},
+			{Maneuver: "arrive", Instruction: formatPolishInstruction("arrive", ""), DistanceM: 0, DurationS: 0, Location: allCoords[len(allCoords)-1], CoordIndex: len(allCoords) - 1},
+		}
+	}
+
 	return RoutePlanResponse{
 		Status:       "ok",
 		DistanceM:    math.Round(totalDist*10) / 10,
@@ -499,6 +519,7 @@ func (g *Graph) routeAllLegs(points [][2]float64, avoidPoints []AvoidPoint, avoi
 		Coordinates:  allCoords,
 		Waypoints:    points,
 		Legs:         legs,
+		Steps:        routeSteps,
 		Obstacles:    totalObs,
 		AvoidedCount: totalAvoided,
 	}, true
