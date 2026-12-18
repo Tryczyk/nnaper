@@ -4,7 +4,7 @@ import { events, EVENTS } from '../../core/events.js';
 import { haversineMeters } from '../../core/geo.js';
 import { readString, writeString } from '../../core/storage.js';
 import { getActiveProfileId, isAuthenticated } from '../auth/session.js';
-import { isNativePlatform } from '../../mobile/native-bridge.js';
+import { isNativePlatform, onNetworkStatusChange } from '../../mobile/native-bridge.js';
 import { getSharedGpsRecorder } from '../../mobile/recorder-ui.js';
 import { createNavHud } from './nav-hud.js';
 import {
@@ -44,6 +44,7 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
   let savedCamera = null;
   let turnListOpen = false;
   let recordingDuringNav = false;
+  let isOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
   let themePref = readString(NAV_THEME_KEY, 'auto') || 'auto';
   if (!['auto', 'day', 'night'].includes(themePref)) themePref = 'auto';
 
@@ -232,7 +233,7 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     );
     if (!st) return;
     prevState = st;
-    if (!rerouteInFlight && !st.offRoute) hud.setStatusBanner('', false);
+    if (!rerouteInFlight && !st.offRoute && isOnline) hud.setStatusBanner('', false);
 
     if (recordingDuringNav && !simulateMode) {
       getSharedGpsRecorder().ingestExternalFix(rawFix).catch(() => {});
@@ -450,6 +451,16 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
 
   events.on(EVENTS.NAV_START, (opts) => {
     startNavigation(opts || {});
+  });
+
+  onNetworkStatusChange((online) => {
+    isOnline = Boolean(online);
+    if (!active) return;
+    if (!isOnline) {
+      hud.setStatusBanner('Tryb offline — prowadzenie po załadowanej trasie aktywne.', false);
+    } else if (!rerouteInFlight) {
+      hud.setStatusBanner('', false);
+    }
   });
 
   if (typeof document !== 'undefined') {

@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'nnaper-shell-v1';
+const SHELL_CACHE = 'nnaper-shell-v2';
 const SHELL_URLS = ['/web/', '/web/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
@@ -54,6 +54,21 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(req))
+      .catch(async () => {
+        const cached = await caches.match(req);
+        if (cached) return cached;
+        if (req.mode === 'navigate') {
+          const shell = await caches.match('/web/');
+          if (shell) return shell;
+          return new Response(
+            '<!doctype html><html lang="pl"><meta charset="utf-8"><title>NNAPER — Offline</title><body style="background:#0f172a;color:#e2e8f0;font-family:sans-serif;padding:24px"><h1>Brak połączenia z siecią</h1><p>Aplikacja NNAPER wymaga ponownego połączenia lub załadowanej powłoki offline.</p></body></html>',
+            { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
+        }
+        return new Response(JSON.stringify({ error: 'offline', detail: 'Zasób niedostępny w trybie offline' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' }
+        });
+      })
   );
 });

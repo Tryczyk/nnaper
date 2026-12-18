@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { absoluteApiUrl, apiFetch, getCookie, getCsrfToken } from '../../web/src/core/api.js';
+import { absoluteApiUrl, apiFetch, ApiError, getCookie, getCsrfToken } from '../../web/src/core/api.js';
 
 describe('core/api', () => {
   afterEach(() => {
@@ -45,5 +45,34 @@ describe('core/api', () => {
   it('resolves absolute http(s) URLs for MapLibre blob worker tile sources', () => {
     const url = absoluteApiUrl('/api/infrastructure/{z}/{x}/{y}.pbf');
     expect(url).toMatch(/^https?:\/\/.+\/api\/infrastructure\/\{z\}\/\{x\}\/\{y\}\.pbf$/);
+  });
+
+  it('throws typed ApiError OFFLINE when fetch fails with network error', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(apiFetch('/api/dates')).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'OFFLINE',
+      status: 0
+    });
+  });
+
+  it('throws typed ApiError TIMEOUT when request exceeds timeoutMs', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        const err = new Error('The operation was aborted.');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    }));
+
+    let captured = null;
+    try {
+      await apiFetch('/api/dates', { timeoutMs: 25 });
+    } catch (err) {
+      captured = err;
+    }
+    expect(captured).toBeInstanceOf(ApiError);
+    expect(captured?.code).toBe('TIMEOUT');
+    expect(captured?.status).toBe(0);
   });
 });

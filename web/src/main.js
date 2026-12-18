@@ -28,6 +28,7 @@ import { initPoiInspector } from './map/poi-popup.js';
 import { initSearchBar } from './map/search-bar.js';
 import { createStyleStudioController } from './map/style-studio.js';
 import { hydrateNativeBridge, isNativePlatform } from './mobile/native-bridge.js';
+import { initNetworkIndicator } from './mobile/network-indicator.js';
 
 async function bootstrap() {
   // Remove any legacy localStorage auth tokens from older builds (web uses HttpOnly cookie, native uses Preferences).
@@ -128,6 +129,7 @@ async function bootstrap() {
   measureManager = initMeasureManager(map);
   mobileNav = initMobileNav({ drawers });
   navigationManager = initNavigationManager(map, { routeManager, mobileNav, drawers });
+  initNetworkIndicator();
 
   const initMapTree = () => {
     layerTree.autoBuildTree();

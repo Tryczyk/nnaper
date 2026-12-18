@@ -4,11 +4,33 @@ import { createGpsRecorder } from './gps-recorder.js';
 
 let singletonRecorder = null;
 
+const stateListeners = new Set();
+
+export function subscribeGpsRecorderState(listener) {
+  if (typeof listener !== 'function') return () => {};
+  stateListeners.add(listener);
+  try {
+    listener(getSharedGpsRecorder().getState());
+  } catch {
+    // Ignore listener bootstrap error
+  }
+  return () => {
+    stateListeners.delete(listener);
+  };
+}
+
 export function getSharedGpsRecorder() {
   if (!singletonRecorder) {
     singletonRecorder = createGpsRecorder({
-      onStateChange: () => {
+      onStateChange: (state) => {
         renderActiveContainer();
+        stateListeners.forEach((fn) => {
+          try {
+            fn(state);
+          } catch {
+            // Ignore listener error
+          }
+        });
       }
     });
   }

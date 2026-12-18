@@ -65,8 +65,10 @@ export async function apiFetch(path, options = {}) {
   const {
     json,
     skipAuthEvent = false,
+    timeoutMs = 15000,
     headers: customHeaders = {},
     method: rawMethod = 'GET',
+    signal: externalSignal,
     ...rest
   } = options;
 
@@ -92,12 +94,64 @@ export async function apiFetch(path, options = {}) {
     headers.set('Authorization', `Bearer ${nativeToken}`);
   }
 
-  const res = await fetch(apiUrl(path), {
-    ...rest,
-    method,
-    headers,
-    credentials: getFetchCredentials()
-  });
+  let controller = null;
+  let timer = null;
+  let timedOut = false;
+  let onExternalAbort = null;
+
+  if (typeof AbortController !== 'undefined' && (timeoutMs > 0 || externalSignal)) {
+    controller = new AbortController();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort(externalSignal.reason);
+      } else {
+        onExternalAbort = () => controller.abort(externalSignal.reason);
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+    }
+  }
+
+  let res;
+  try {
+    res = await fetch(apiUrl(path), {
+      ...rest,
+      method,
+      headers,
+      signal: controller ? controller.signal : externalSignal,
+      credentials: getFetchCredentials()
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError('Przekroczono czas oczekiwania na odpowiedź serwera.', {
+        status: 0,
+        code: 'TIMEOUT'
+      });
+    }
+    if (err?.name === 'AbortError' || externalSignal?.aborted) {
+      throw err;
+    }
+    if ((typeof navigator !== 'undefined' && navigator.onLine === false) || err instanceof TypeError || err?.name === 'TypeError') {
+      throw new ApiError('Brak połączenia z siecią (tryb offline).', {
+        status: 0,
+        code: 'OFFLINE'
+      });
+    }
+    throw new ApiError(err?.message || 'Błąd połączenia z serwerem.', {
+      status: 0,
+      code: 'OFFLINE'
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 
   if (res.status === 401) {
     if (getNativeAuthToken()) {
