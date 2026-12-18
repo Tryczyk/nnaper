@@ -5,6 +5,7 @@ import { haversineMeters } from '../../core/geo.js';
 import { readString, writeString } from '../../core/storage.js';
 import { getActiveProfileId, isAuthenticated } from '../auth/session.js';
 import { isNativePlatform, onNetworkStatusChange } from '../../mobile/native-bridge.js';
+import { getOfflineRoutesStore } from '../../mobile/offline-routes-store.js';
 import { getSharedGpsRecorder } from '../../mobile/recorder-ui.js';
 import { createNavHud } from './nav-hud.js';
 import {
@@ -159,7 +160,30 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     const totalM = Number(rawRoute.distanceM) || cumDist[cumDist.length - 1] || 0;
     const totalS = Number(rawRoute.durationS) || totalM / 12.5;
     const steps = normalizeRouteSteps(rawRoute.steps, rawRoute.coordinates, cumDist, totalM, totalS);
-    return {
+    getOfflineRoutesStore().loadActiveNavSession().then((sess) => {
+    if (!sess || active || typeof document === 'undefined') return;
+    const banner = document.getElementById('nav-resume-banner');
+    if (!banner) return;
+    const labelEl = banner.querySelector('#nav-resume-label');
+    if (labelEl) labelEl.textContent = `Wznów nawigację: ${sess.label || 'Zapisana trasa'}`;
+    banner.hidden = false;
+    const btnResume = banner.querySelector('#btn-nav-resume-yes');
+    const btnDismiss = banner.querySelector('#btn-nav-resume-no');
+    if (btnResume) {
+      btnResume.onclick = () => {
+        banner.hidden = true;
+        startNavigation({ simulate: sess.simulateMode, routeOverride: sess.route });
+      };
+    }
+    if (btnDismiss) {
+      btnDismiss.onclick = () => {
+        banner.hidden = true;
+        getOfflineRoutesStore().clearActiveNavSession().catch(() => {});
+      };
+    }
+  }).catch(() => {});
+
+  return {
       coords: rawRoute.coordinates,
       cumDist,
       distanceM: totalM,
@@ -247,6 +271,7 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
       if (!arrivalAnnounced) {
         arrivalAnnounced = true;
         voice.announceArrival();
+        getOfflineRoutesStore().clearActiveNavSession().catch(() => {});
         if (simulateMode && simTimer) {
           clearInterval(simTimer);
           simTimer = null;
@@ -277,14 +302,60 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
       if (clamped <= cum[i + 1] || i === cum.length - 2) {
         const segLen = Math.max(0.01, cum[i + 1] - cum[i]);
         const t = Math.max(0, Math.min(1, (clamped - cum[i]) / segLen));
-        return {
+        getOfflineRoutesStore().loadActiveNavSession().then((sess) => {
+    if (!sess || active || typeof document === 'undefined') return;
+    const banner = document.getElementById('nav-resume-banner');
+    if (!banner) return;
+    const labelEl = banner.querySelector('#nav-resume-label');
+    if (labelEl) labelEl.textContent = `Wznów nawigację: ${sess.label || 'Zapisana trasa'}`;
+    banner.hidden = false;
+    const btnResume = banner.querySelector('#btn-nav-resume-yes');
+    const btnDismiss = banner.querySelector('#btn-nav-resume-no');
+    if (btnResume) {
+      btnResume.onclick = () => {
+        banner.hidden = true;
+        startNavigation({ simulate: sess.simulateMode, routeOverride: sess.route });
+      };
+    }
+    if (btnDismiss) {
+      btnDismiss.onclick = () => {
+        banner.hidden = true;
+        getOfflineRoutesStore().clearActiveNavSession().catch(() => {});
+      };
+    }
+  }).catch(() => {});
+
+  return {
           lon: coords[i][0] + t * (coords[i + 1][0] - coords[i][0]),
           lat: coords[i][1] + t * (coords[i + 1][1] - coords[i][1]),
           headingDeg: computeBearingDeg(coords[i][1], coords[i][0], coords[i + 1][1], coords[i + 1][0])
         };
       }
     }
-    return { lat: coords[0][1], lon: coords[0][0], headingDeg: 0 };
+    getOfflineRoutesStore().loadActiveNavSession().then((sess) => {
+    if (!sess || active || typeof document === 'undefined') return;
+    const banner = document.getElementById('nav-resume-banner');
+    if (!banner) return;
+    const labelEl = banner.querySelector('#nav-resume-label');
+    if (labelEl) labelEl.textContent = `Wznów nawigację: ${sess.label || 'Zapisana trasa'}`;
+    banner.hidden = false;
+    const btnResume = banner.querySelector('#btn-nav-resume-yes');
+    const btnDismiss = banner.querySelector('#btn-nav-resume-no');
+    if (btnResume) {
+      btnResume.onclick = () => {
+        banner.hidden = true;
+        startNavigation({ simulate: sess.simulateMode, routeOverride: sess.route });
+      };
+    }
+    if (btnDismiss) {
+      btnDismiss.onclick = () => {
+        banner.hidden = true;
+        getOfflineRoutesStore().clearActiveNavSession().catch(() => {});
+      };
+    }
+  }).catch(() => {});
+
+  return { lat: coords[0][1], lon: coords[0][0], headingDeg: 0 };
   }
 
   function startSimulationLoop() {
@@ -369,13 +440,21 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     }
   }
 
-  async function startNavigation({ simulate = false } = {}) {
-    const raw = routeManager?.getActiveRouteForNavigation?.();
+  async function startNavigation({ simulate = false, routeOverride = null } = {}) {
+    const raw = routeOverride || routeManager?.getActiveRouteForNavigation?.();
     const hydrated = hydrateNavRoute(raw);
     if (!hydrated) {
       showToast('Najpierw wyznacz trasę w planerze.');
       return false;
     }
+
+    getOfflineRoutesStore().saveActiveNavSession({
+      route: { ...raw, points: hydrated.points || raw.points || [] },
+      simulateMode: Boolean(simulate),
+      cameraMode
+    }).catch(() => {});
+    const resumeBanner = document.getElementById('nav-resume-banner');
+    if (resumeBanner) resumeBanner.hidden = true;
 
     await stopWatches();
     active = true;
@@ -428,6 +507,7 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     voice.stopSpeaking();
     await wakeLock.release();
     hud.close();
+    getOfflineRoutesStore().clearActiveNavSession().catch(() => {});
 
     if (map) {
       map.easeTo({
@@ -471,6 +551,29 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
       }
     });
   }
+
+  getOfflineRoutesStore().loadActiveNavSession().then((sess) => {
+    if (!sess || active || typeof document === 'undefined') return;
+    const banner = document.getElementById('nav-resume-banner');
+    if (!banner) return;
+    const labelEl = banner.querySelector('#nav-resume-label');
+    if (labelEl) labelEl.textContent = `Wznów nawigację: ${sess.label || 'Zapisana trasa'}`;
+    banner.hidden = false;
+    const btnResume = banner.querySelector('#btn-nav-resume-yes');
+    const btnDismiss = banner.querySelector('#btn-nav-resume-no');
+    if (btnResume) {
+      btnResume.onclick = () => {
+        banner.hidden = true;
+        startNavigation({ simulate: sess.simulateMode, routeOverride: sess.route });
+      };
+    }
+    if (btnDismiss) {
+      btnDismiss.onclick = () => {
+        banner.hidden = true;
+        getOfflineRoutesStore().clearActiveNavSession().catch(() => {});
+      };
+    }
+  }).catch(() => {});
 
   return {
     startNavigation,

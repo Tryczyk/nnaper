@@ -865,6 +865,14 @@
           title="Zapisz bieżącą trasę na swoim koncie">
           Zapisz trasę
         </button>
+        <button class="route-action-btn" id="btn-route-save-offline" type="button" disabled
+          title="Zapisz trasę w pamięci telefonu/przeglądarki do nawigacji offline">
+          Zapisz offline
+        </button>
+      </div>
+      <div id="route-offline-list-section" class="route-saved-routes-section" hidden>
+        <div class="route-saved-routes-title">Zapisane offline</div>
+        <div class="offline-routes-list saved-routes-list"></div>
       </div>
       <div id="route-saved-routes-section" class="route-saved-routes-section" hidden>
         <div class="route-saved-routes-title">Zapisane trasy</div>
@@ -1712,6 +1720,13 @@
     </div>
   </div>
 
+  <div id="nav-resume-banner" class="nav-resume-banner" hidden role="status">
+    <span id="nav-resume-label" class="nav-resume-label">Wznów nawigację offline</span>
+    <div class="nav-resume-actions">
+      <button type="button" id="btn-nav-resume-yes" class="nav-resume-btn nav-resume-btn-primary">Wznów</button>
+      <button type="button" id="btn-nav-resume-no" class="nav-resume-btn">Odrzuć</button>
+    </div>
+  </div>
   <button type="button" id="network-status-pill" class="network-status-pill" hidden aria-live="polite" title="Stan sieci i kolejki GPS"></button>
   <div id="mobile-drawer-backdrop" class="mobile-drawer-backdrop" aria-hidden="true"></div>
   <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Nawigacja mobilna">

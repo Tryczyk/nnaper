@@ -10,6 +10,7 @@ import { assignPointColor, extractPlannedRouteExportData, normalizePointTypes } 
 import { createRouteMapLayerRenderer } from './route-map-layers.js';
 import { clearRouteAlternativesCards, renderRouteAlternativesCards } from './route-alternatives-ui.js';
 import { createRouteStopsUi } from './route-stops-ui.js';
+import { mountOfflineRoutesUI } from './offline-routes-ui.js';
 import { mountSavedItemsPlannerUI } from './saved-items.js';
 
 export function initRouteManager(map, { locateUserOnMap } = {}) {
@@ -20,6 +21,8 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   const routePlannerHint = document.getElementById('route-planner-hint');
   const btnRouteStartNav = document.getElementById('btn-route-start-nav');
   const btnRouteSimNav = document.getElementById('btn-route-sim-nav');
+  const btnRouteSaveOffline = document.getElementById('btn-route-save-offline');
+  const routeOfflineSection = document.getElementById('route-offline-list-section');
   const btnRouteGoogleMaps = document.getElementById('btn-route-google-maps');
   const routeGoogleOutput = document.getElementById('route-google-output');
   const routeGoogleUrl = document.getElementById('route-google-url');
@@ -67,6 +70,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     const ready = Boolean(lastCalculatedPlannedRoute?.coordinates?.length >= 2);
     if (btnRouteStartNav) btnRouteStartNav.disabled = !ready;
     if (btnRouteSimNav) btnRouteSimNav.disabled = !ready;
+    if (btnRouteSaveOffline) btnRouteSaveOffline.disabled = !ready;
   }
 
   function updateGoogleMapsOutputIfVisible() {
@@ -435,5 +439,53 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   const storedDest = readJSON('nnaper-route-destination', null);
   if (storedDest) { removeKey('nnaper-route-destination'); openInlineRoutePlanner(storedDest); }
 
-  return { openInlineRoutePlanner, openEmptyRoutePlanner, closeInlineRoutePlanner, loadRouteFromGoogleMapsUrl, getActiveRouteForNavigation, recalculateFromCurrentPosition };
+  function loadOfflineRouteDirect(savedRoute) {
+    if (!savedRoute || !Array.isArray(savedRoute.coordinates) || savedRoute.coordinates.length < 2) return false;
+    clearTimeout(inlineRouteCalculationTimer);
+    inlineRouteCalculationId++;
+    const pts = Array.isArray(savedRoute.points) ? savedRoute.points : [];
+    colorSeqRef.value = 0;
+    inlineRouteState = {
+      points: pts.length >= 2
+        ? pts.map((p, idx) => {
+          const type = idx === 0 ? 'start' : idx === pts.length - 1 ? 'destination' : 'stop';
+          const pt = { type, place: { name: p.name || p.display_name || 'Punkt', display_name: p.display_name || p.name || 'Punkt', lat: Number(p.lat), lon: Number(p.lon) } };
+          assignPointColor(pt, null, null, colorSeqRef);
+          return pt;
+        })
+        : [
+          { type: 'start', place: { name: savedRoute.start_label || 'Start', display_name: savedRoute.start_label || 'Start', lat: savedRoute.coordinates[0][1], lon: savedRoute.coordinates[0][0] } },
+          { type: 'destination', place: { name: savedRoute.end_label || 'Cel', display_name: savedRoute.end_label || 'Cel', lat: savedRoute.coordinates[savedRoute.coordinates.length - 1][1], lon: savedRoute.coordinates[savedRoute.coordinates.length - 1][0] } }
+        ],
+      mode: null
+    };
+    openPanelCommon();
+    clearRouteAlternativesCards(routeAlternativesContainer);
+    renderInlineRouteMarkers();
+    const legs = [{ distance_m: savedRoute.distance_m, duration_s: savedRoute.duration_s, coordinates: savedRoute.coordinates }];
+    const segmentRoutes = layerRenderer.renderCalculatedLegs(legs, false, inlineRouteState.points);
+    layerRenderer.fitBoundsToCoords(savedRoute.coordinates, { padding: 80, maxZoom: 15 });
+    briefing.renderRouteStatsWithFuel(savedRoute.distance_m, savedRoute.duration_s, 'Tryb offline (zapisana trasa)', savedRoute.coordinates, inlineRouteCalculationId);
+    lastCalculatedPlannedRoute = {
+      points: inlineRouteState.points.map((p) => p.place),
+      segmentRoutes,
+      coordinates: savedRoute.coordinates,
+      steps: Array.isArray(savedRoute.steps) ? savedRoute.steps : [],
+      cameras: Array.isArray(savedRoute.cameras) ? savedRoute.cameras : [],
+      distance: Number(savedRoute.distance_m) || 0,
+      duration: Number(savedRoute.duration_s) || 0,
+      isAuto: false
+    };
+    syncNavButtonsState();
+    return true;
+  }
+
+  mountOfflineRoutesUI({
+    btnSaveOffline: btnRouteSaveOffline,
+    sectionEl: routeOfflineSection,
+    getActiveRoute: () => lastCalculatedPlannedRoute,
+    onLoadOfflineRoute: loadOfflineRouteDirect
+  });
+
+  return { openInlineRoutePlanner, openEmptyRoutePlanner, closeInlineRoutePlanner, loadRouteFromGoogleMapsUrl, loadOfflineRouteDirect, getActiveRouteForNavigation, recalculateFromCurrentPosition };
 }
