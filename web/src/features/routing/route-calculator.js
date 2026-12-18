@@ -3,6 +3,7 @@ import { apiJson } from '../../core/api.js';
 import { getOsrmUrl } from '../../core/config.js';
 import { getActiveProfileId } from '../auth/session.js';
 import { inlineRoutePlaceLabel } from './route-geometry.js';
+import { clearRouteAlternativesCards, renderRouteAlternativesCards } from './route-alternatives-ui.js';
 
 export async function requestOsrmRoutesForCoords(coordinates) {
   const resp = await fetch(`${getOsrmUrl()}/route/v1/driving/${coordinates}?overview=full&steps=false&geometries=geojson&alternatives=false`);
@@ -26,6 +27,8 @@ export async function executeRouteCalculation({
   layerRenderer,
   briefing,
   routePlannerStats,
+  alternativesContainer,
+  onSelectAlternative,
   onRouteResolved,
   onRouteCleared
 }) {
@@ -43,6 +46,7 @@ export async function executeRouteCalculation({
     return;
   }
   if (routePlannerStats) routePlannerStats.textContent = 'Wyznaczanie trasy...';
+  clearRouteAlternativesCards(alternativesContainer);
   layerRenderer.clearInlineRouteLayer();
 
   try {
@@ -57,7 +61,8 @@ export async function executeRouteCalculation({
         target_km: autoRouteConfig.target_km,
         target_minutes: autoRouteConfig.target_minutes,
         return_to_start: autoRouteConfig.return_to_start,
-        profile_id: getActiveProfileId()
+        profile_id: getActiveProfileId(),
+        alternatives: !shouldAutoGenerate
       },
       skipAuthEvent: true
     });
@@ -86,6 +91,19 @@ export async function executeRouteCalculation({
       ];
       if (planData.source === 'global_osrm') statsParts.push('(Global OSRM)');
       briefing.renderRouteStatsWithFuel(planData.distance_m, planData.duration_s, statsParts.join(' | '), planData.coordinates, calculationId);
+
+      const alts = Array.isArray(planData.alternatives) ? planData.alternatives : [];
+      const activeAltId = alts[0]?.id || '';
+      if (alts.length >= 2) {
+        layerRenderer.renderAlternativePolylines(alts, activeAltId, onSelectAlternative);
+        renderRouteAlternativesCards({
+          container: alternativesContainer,
+          alternatives: alts,
+          activeId: activeAltId,
+          onSelect: onSelectAlternative
+        });
+      }
+
       onRouteResolved({
         points: getRoutePoints().map((p) => ({ ...p.place, name: inlineRoutePlaceLabel(p.place) })),
         segmentRoutes,
@@ -94,7 +112,9 @@ export async function executeRouteCalculation({
         cameras: [],
         distance: planData.distance_m,
         duration: planData.duration_s,
-        isAuto: Boolean(shouldAutoGenerate)
+        isAuto: Boolean(shouldAutoGenerate),
+        alternatives: alts,
+        activeAlternativeId: activeAltId
       });
       return;
     }

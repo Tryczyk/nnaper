@@ -1571,7 +1571,99 @@ body.route-dragging-active * {
   .saved-place-pick,
   .saved-route-load,
   .saved-item-del,
-  .saved-preset-chip {
+  .saved-preset-chip,
+  .route-alt-card {
     min-height: 44px;
   }
+}
+
+/* Tryb Discovery Route i karty wariantów alternatywnych */
+.route-discovery-mode-box {
+  background: rgba(14, 116, 144, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 7px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+}
+
+.route-discovery-bias-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: #bae6fd;
+}
+
+.route-discovery-bias-row input[type="range"] {
+  flex: 1;
+  accent-color: #38bdf8;
+}
+
+.route-alternatives-container {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.route-alts-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #94a3b8;
+}
+
+.route-alts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.route-alt-card {
+  width: 100%;
+  text-align: left;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid #334155;
+  border-radius: 7px;
+  padding: 7px 9px;
+  color: #e2e8f0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.route-alt-card.is-active {
+  background: rgba(14, 165, 233, 0.18);
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+}
+
+.route-alt-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.route-alt-time {
+  color: #38bdf8;
+}
+
+.route-alt-card-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.route-alt-new {
+  color: #34d399;
+  font-weight: 600;
 }

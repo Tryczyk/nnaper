@@ -8,6 +8,7 @@ import { bindRouteContextAndExport } from './route-context-export.js';
 import { createRouteGeocoder } from './route-geocoder.js';
 import { assignPointColor, extractPlannedRouteExportData, normalizePointTypes } from './route-geometry.js';
 import { createRouteMapLayerRenderer } from './route-map-layers.js';
+import { clearRouteAlternativesCards, renderRouteAlternativesCards } from './route-alternatives-ui.js';
 import { createRouteStopsUi } from './route-stops-ui.js';
 import { mountSavedItemsPlannerUI } from './saved-items.js';
 
@@ -47,8 +48,10 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     aversion_above_speed: 0, avoid_above_speed_kmh: 90, avoid_above_speed: false,
     aversion_speed_bumps: 0, aversion_intersections: 0, aversion_crossings: 0,
     aversion_roundabouts: 0, aversion_traffic_signals: 0,
-    avoid_traversed: false, avoid_highways: false
+    avoid_traversed: false, avoid_highways: false,
+    prefer_unvisited: false, discovery_bias: 0.5
   };
+  const routeAlternativesContainer = document.getElementById('route-alternatives-container');
   const autoRouteConfig = { enabled: false, target_km: 25, target_minutes: 35, return_to_start: true };
 
   const layerRenderer = createRouteMapLayerRenderer(map, { colorSeqRef });
@@ -115,6 +118,39 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     geocoder.reverseGeocodeInlinePoint(targetPoint);
   }
 
+  function selectAlternativeRoute(alt) {
+    if (!alt || !Array.isArray(alt.coordinates) || alt.coordinates.length < 2) return;
+    const legs = Array.isArray(alt.legs) && alt.legs.length
+      ? alt.legs
+      : [{ distance_m: alt.distance_m, duration_s: alt.duration_s, coordinates: alt.coordinates }];
+    const segmentRoutes = layerRenderer.renderCalculatedLegs(legs, false, inlineRouteState.points.filter((p) => p?.place));
+    const alts = lastCalculatedPlannedRoute?.alternatives || [];
+    layerRenderer.renderAlternativePolylines(alts, alt.id, selectAlternativeRoute);
+    renderRouteAlternativesCards({
+      container: routeAlternativesContainer,
+      alternatives: alts,
+      activeId: alt.id,
+      onSelect: selectAlternativeRoute
+    });
+    const obs = alt.obstacles || {};
+    const statsParts = [
+      `Przejścia: ${obs.crossings || 0}`, `Progi: ${obs.speed_bumps || 0}`,
+      `Światła: ${obs.traffic_signals || 0}`, `Ronda: ${obs.roundabouts || 0}`,
+      `Nowe drogi: ${obs.new_roads_percent !== undefined ? obs.new_roads_percent : 100}%`
+    ];
+    briefing.renderRouteStatsWithFuel(alt.distance_m, alt.duration_s, statsParts.join(' | '), alt.coordinates, inlineRouteCalculationId);
+    lastCalculatedPlannedRoute = {
+      ...(lastCalculatedPlannedRoute || {}),
+      segmentRoutes,
+      coordinates: alt.coordinates,
+      steps: Array.isArray(alt.steps) ? alt.steps : [],
+      distance: alt.distance_m,
+      duration: alt.duration_s,
+      activeAlternativeId: alt.id
+    };
+    syncNavButtonsState();
+  }
+
   function calculateInlineRoute(forceAutoGenerate = false) {
     const calculationId = ++inlineRouteCalculationId;
     return executeRouteCalculation({
@@ -132,6 +168,8 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       layerRenderer,
       briefing,
       routePlannerStats,
+      alternativesContainer: routeAlternativesContainer,
+      onSelectAlternative: selectAlternativeRoute,
       onRouteResolved: (resolved) => {
         lastCalculatedPlannedRoute = resolved;
         syncNavButtonsState();
@@ -259,6 +297,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     renderInlineRouteMarkers();
     avoidControls.renderAvoidPointsUI();
     if (routePlannerStats) routePlannerStats.textContent = '';
+    clearRouteAlternativesCards(routeAlternativesContainer);
     const backBtn = document.getElementById('btn-route-back-to-location');
     if (backBtn) backBtn.hidden = true;
     if (routeGoogleOutput) routeGoogleOutput.style.display = 'none';

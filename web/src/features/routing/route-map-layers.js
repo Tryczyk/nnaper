@@ -5,13 +5,60 @@ export function createRouteMapLayerRenderer(map, { colorSeqRef } = {}) {
   let routeMarkers = [];
   let avoidMarkers = [];
   let activeSegmentCount = 0;
+  let activeAltCount = 0;
+  let altClickHandlers = [];
 
   function clearInlineRouteMarkers() {
     routeMarkers.forEach((m) => { try { m.remove(); } catch {} });
     routeMarkers = [];
   }
 
+  function clearAlternativePolylines() {
+    altClickHandlers.forEach(({ layerId, fn }) => {
+      try { map.off('click', layerId, fn); } catch {}
+    });
+    altClickHandlers = [];
+    for (let i = 0; i < activeAltCount; i++) {
+      const layerId = `inline-planned-alt-${i}`;
+      const sourceId = `inline-planned-alt-src-${i}`;
+      if (map.getLayer(layerId)) map.removeLayer(layerId);
+      if (map.getSource(sourceId)) map.removeSource(sourceId);
+    }
+    activeAltCount = 0;
+  }
+
+  function renderAlternativePolylines(alternatives, activeId, onSelectAlt) {
+    clearAlternativePolylines();
+    const list = (Array.isArray(alternatives) ? alternatives : []).filter((a, i) => {
+      const id = a?.id || String(i);
+      return id !== activeId && Array.isArray(a?.coordinates) && a.coordinates.length >= 2;
+    });
+    list.forEach((alt, idx) => {
+      const sourceId = `inline-planned-alt-src-${idx}`;
+      const layerId = `inline-planned-alt-${idx}`;
+      map.addSource(sourceId, {
+        type: 'geojson',
+        data: { type: 'Feature', geometry: { type: 'LineString', coordinates: alt.coordinates }, properties: { altId: alt.id } }
+      });
+      map.addLayer({
+        id: layerId,
+        type: 'line',
+        source: sourceId,
+        layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': 99990 },
+        paint: { 'line-color': '#64748b', 'line-width': 4.5, 'line-opacity': 0.7, 'line-dasharray': [2, 1.5] }
+      });
+      if (onSelectAlt) {
+        const fn = () => onSelectAlt(alt);
+        map.on('click', layerId, fn);
+        altClickHandlers.push({ layerId, fn });
+      }
+    });
+    activeAltCount = list.length;
+    bringInlineRouteLayersToFront();
+  }
+
   function clearInlineRouteLayer() {
+    clearAlternativePolylines();
     for (let i = 0; i < activeSegmentCount; i++) {
       const layerId = `inline-planned-route-${i}`;
       const casingId = `inline-planned-route-casing-${i}`;
@@ -145,6 +192,8 @@ export function createRouteMapLayerRenderer(map, { colorSeqRef } = {}) {
   return {
     clearInlineRouteMarkers,
     clearInlineRouteLayer,
+    clearAlternativePolylines,
+    renderAlternativePolylines,
     bringInlineRouteLayersToFront,
     renderCalculatedLegs,
     renderMapMarkersOnly,
