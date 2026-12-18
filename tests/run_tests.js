@@ -201,7 +201,8 @@ function httpRequest(method, urlPath, body = null, headers = {}) {
         const reg = await httpRequest('POST', '/api/auth/register', {
           username: uname,
           password: 'TestPassword123!',
-          email: `${uname}@example.com`
+          email: `${uname}@example.com`,
+          terms_accepted: true
         });
         testToken = reg.json?.token || '';
         countAssert((reg.status === 200 || reg.status === 201) && Boolean(testToken), `Rejestracja nie powiodła się: ${reg.status} ${reg.text}`);

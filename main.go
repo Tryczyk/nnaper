@@ -224,6 +224,7 @@ func main() {
 			protected.Get("/auth/profiles", authService.HandleListProfiles)
 			protected.Post("/auth/profiles", authService.HandleCreateProfile)
 			protected.Delete("/auth/profiles/{profile_id}", authService.HandleDeleteProfile)
+			protected.With(exportLimiter.Middleware).Get("/auth/account/export", authService.HandleExportAccount)
 			protected.Delete("/auth/account", authService.HandleDeleteAccount)
 			protected.Get("/auth/settings", authService.HandleUpdateSettings)
 			protected.Put("/auth/settings", authService.HandleUpdateSettings)

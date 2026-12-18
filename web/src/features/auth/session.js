@@ -157,10 +157,15 @@ export async function login(username, password) {
   return data.user;
 }
 
-export async function register(username, password) {
+export async function register(username, password, opts = {}) {
   const data = await apiJson('/api/auth/register', {
     method: 'POST',
-    json: { username, password },
+    json: {
+      username,
+      password,
+      terms_accepted: Boolean(opts?.termsAccepted),
+      terms_version: opts?.termsVersion || '2026-12-18'
+    },
     skipAuthEvent: true
   });
   sessionChecked = true;

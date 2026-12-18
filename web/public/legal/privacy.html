@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>NNAPER — Polityka Prywatności (RODO)</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
+  <link rel="stylesheet" href="/web/legal/legal.css" />
+</head>
+<body>
+  <main class="legal-shell">
+    <header class="legal-topbar">
+      <a class="legal-brand" href="/web/">
+        <img src="/assets/icon.svg" width="24" height="24" alt="NNAPER" />
+        <span>NNAPER</span>
+      </a>
+      <nav class="legal-nav" aria-label="Dokumenty prawne">
+        <a href="/web/legal/terms.html">Regulamin</a>
+        <a href="/web/legal/privacy.html" class="active">Prywatność (RODO)</a>
+        <a href="/web/legal/cookies.html">Cookies</a>
+        <a href="/web/legal/attributions.html">Źródła danych</a>
+        <a href="/web/">Powrót do mapy</a>
+      </nav>
+    </header>
+
+    <article class="legal-card">
+      <h1>Polityka Prywatności i Ochrony Danych (RODO / GDPR)</h1>
+      <div class="legal-meta">Wersja: 2026-12-18 &bull; Administrator danych: [NAZWA OPERATORA]</div>
+
+      <h2>1. Administrator danych</h2>
+      <p>
+        Administratorem danych osobowych przetwarzanych w serwisie <strong>[DOMENA]</strong> jest
+        <strong>[NAZWA OPERATORA]</strong>, adres: <strong>[ADRES]</strong>, e-mail: <strong>[EMAIL KONTAKTOWY]</strong>.
+      </p>
+
+      <h2>2. Zakres przetwarzanych danych</h2>
+      <ul>
+        <li><strong>Dane konta:</strong> nazwa użytkownika, opcjonalny adres e-mail, skrót hasła (PBKDF2-SHA256), zdjęcie profilowe, preferencje interfejsu, znacznik czasu akceptacji Regulaminu.</li>
+        <li><strong>Dane lokalizacyjne i telemetryczne:</strong> punkty GPS, prędkość, wysokość, dokładność HDOP, dane G-sensora oraz przypisane do konta odwiedzone segmenty drogowe OSM.</li>
+        <li><strong>Dane techniczne i sesyjne:</strong> skrót SHA-256 tokenu sesji, identyfikator platformy/urządzenia, logi dostępu HTTP i ochrony przed nadużyciami.</li>
+      </ul>
+
+      <h2>3. Cele i podstawy prawne przetwarzania</h2>
+      <ul>
+        <li><strong>Art. 6 ust. 1 lit. b RODO</strong> (wykonanie usługi) — utrzymanie konta, profili, przetwarzanie plików GPS i obliczanie pokrycia dróg.</li>
+        <li><strong>Art. 6 ust. 1 lit. a RODO</strong> (zgoda) — przetwarzanie dobrowolnie wgrywanych śladów lokalizacyjnych lub bieżącej geolokalizacji w przeglądarce / aplikacji mobilnej.</li>
+        <li><strong>Art. 6 ust. 1 lit. f RODO</strong> (prawnie uzasadniony interes) — bezpieczeństwo API, przeciwdziałanie nadużyciom (rate-limiting, obsługa incydentów).</li>
+      </ul>
+
+      <h2>4. Odbiorcy danych i usługi zewnętrzne</h2>
+      <p>
+        Twoje prywatne ślady GPS nie są publicznie udostępniane ani sprzedawane podmiotom trzecim. Podczas korzystania z mapy
+        przeglądarka może łączyć się bezpośrednio z zewnętrznymi dostawcami warstw (np. Esri ArcGIS World Imagery, Wikimedia Commons,
+        Wikidata, RainViewer, OpenFreeMap) zgodnie z ich politykami prywatności.
+      </p>
+
+      <h2>5. Okres przechowywania danych</h2>
+      <p>
+        Dane konta i ślady GPS przechowywane są do czasu ich usunięcia przez użytkownika. Sesje wygasają automatycznie
+        po okresie określonym w konfiguracji serwera (domyślnie 30 dni). Po skorzystaniu z opcji „Usuń konto” dane konta,
+        profile, epoki GPS i pokrycie dróg są trwale usuwane kaskadowo z bazy danych.
+      </p>
+
+      <h2>6. Prawa użytkownika (Art. 15–21 RODO)</h2>
+      <ul>
+        <li>Prawo dostępu do danych i ich sprostowania (Ustawienia konta).</li>
+        <li><strong>Prawo do przenoszenia danych (Art. 20 RODO):</strong> funkcja „Pobierz kopię danych (JSON)” w Ustawieniach konta oraz eksport odwiedzonych segmentów OSM.</li>
+        <li><strong>Prawo do usunięcia danych (Art. 17 RODO):</strong> przycisk „Usuń konto” w Ustawieniach konta lub żądanie na adres [EMAIL KONTAKTOWY].</li>
+        <li>Prawo wniesienia skargi do organu nadzorczego (Prezes Urzędu Ochrony Danych Osobowych).</li>
+      </ul>
+
+      <footer class="legal-footer">
+        <span>[NAZWA OPERATORA] &bull; [ADRES]</span>
+        <span>Kontakt RODO: [EMAIL KONTAKTOWY]</span>
+      </footer>
+    </article>
+  </main>
+</body>
+</html>

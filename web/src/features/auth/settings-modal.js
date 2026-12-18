@@ -1,3 +1,4 @@
+import { apiFetch } from '../../core/api.js';
 import { setModalOpen } from '../../core/dom.js';
 import { events, EVENTS } from '../../core/events.js';
 import {
@@ -50,6 +51,18 @@ export function initSettingsModal() {
             <div class="settings-actions-row">
               <span id="settings-save-feedback" class="settings-save-feedback"></span>
               <button type="button" id="btn-save-account-settings" class="export-btn-primary settings-save-btn">Zapisz konto</button>
+            </div>
+          </div>
+
+          <div class="settings-card-section">
+            <div class="settings-section-heading">Prywatność i dane (RODO)</div>
+            <p class="settings-privacy-desc">
+              Możesz pobrać kopię danych swojego konta (Art. 20 RODO) oraz zapoznać się z zasadami przetwarzania danych i źródłami OSM.
+            </p>
+            <div class="settings-privacy-actions">
+              <button type="button" id="btn-export-account-data" class="export-btn-primary settings-save-btn">Pobierz kopię danych (JSON)</button>
+              <a href="/web/legal/privacy.html" target="_blank" rel="noopener noreferrer" class="settings-legal-link">Polityka Prywatności</a>
+              <a href="/web/legal/attributions.html" target="_blank" rel="noopener noreferrer" class="settings-legal-link">Źródła OSM</a>
             </div>
           </div>
 
@@ -129,6 +142,42 @@ export function initSettingsModal() {
       if (feedback) feedback.textContent = 'Zapisano zmiany konta!';
     } catch (err) {
       if (feedback) feedback.textContent = `Błąd: ${err.message || 'Nie udało się zapisać ustawień'}`;
+    }
+  });
+
+  modal.querySelector('#btn-export-account-data')?.addEventListener('click', async () => {
+    if (!isAuthenticated()) {
+      window.alert('Musisz być zalogowany, aby pobrać kopię danych.');
+      return;
+    }
+    const btn = modal.querySelector('#btn-export-account-data');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Przygotowywanie...';
+    }
+    try {
+      const res = await apiFetch('/api/auth/account/export', { method: 'GET', cache: 'no-store' });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const disp = res.headers.get('Content-Disposition') || '';
+      const fnMatch = disp.match(/filename="([^"]+)"/i);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fnMatch ? fnMatch[1] : 'nnaper_account_data.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      window.alert(`Nie udało się pobrać kopii danych: ${err.message}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Pobierz kopię danych (JSON)';
+      }
     }
   });
 

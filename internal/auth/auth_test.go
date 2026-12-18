@@ -204,3 +204,26 @@ func TestUserContext(t *testing.T) {
 		t.Errorf("expected tester user, got %+v", u)
 	}
 }
+
+func TestHandleRegisterRequiresTermsAcceptance(t *testing.T) {
+	svc := NewService(nil)
+	body := `{"username":"newuser123","password":"StrongPassword123!","terms_accepted":false}`
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	svc.HandleRegister(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when terms_accepted=false, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandleExportAccountRequiresAuth(t *testing.T) {
+	svc := NewService(nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/account/export", nil)
+	rec := httptest.NewRecorder()
+	svc.HandleExportAccount(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when unauthenticated, got %d", rec.Code)
+	}
+}

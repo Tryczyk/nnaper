@@ -33,6 +33,8 @@ const (
 	RoleUser  = "user"
 	RoleAdmin = "admin"
 
+	CurrentTermsVersion = "2026-12-18"
+
 	AuthMethodCookie = "cookie"
 	AuthMethodBearer = "bearer"
 
@@ -475,9 +477,11 @@ func (s *Service) notifyDataChanged(userID string) {
 
 func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	type reqBody struct {
-		Username string  `json:"username"`
-		Password string  `json:"password"`
-		Email    *string `json:"email"`
+		Username      string  `json:"username"`
+		Password      string  `json:"password"`
+		Email         *string `json:"email"`
+		TermsAccepted bool    `json:"terms_accepted"`
+		TermsVersion  string  `json:"terms_version"`
 	}
 
 	var req reqBody
@@ -488,6 +492,15 @@ func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy JSON.")
 		return
+	}
+
+	if !req.TermsAccepted {
+		httpx.WriteError(w, http.StatusBadRequest, "Wymagana jest akceptacja Regulaminu oraz Polityki Prywatności.")
+		return
+	}
+	termsVersion := strings.TrimSpace(req.TermsVersion)
+	if termsVersion == "" || len(termsVersion) > 32 {
+		termsVersion = CurrentTermsVersion
 	}
 
 	username := strings.TrimSpace(req.Username)
@@ -531,10 +544,10 @@ func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	var userID string
 	var avatarURL *string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO users (username, email, password_hash, role)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO users (username, email, password_hash, role, terms_accepted_at, terms_version)
+		VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, $5)
 		RETURNING user_id::text, avatar_url
-	`, username, normalizedEmail, pwHash, role).Scan(&userID, &avatarURL)
+	`, username, normalizedEmail, pwHash, role, termsVersion).Scan(&userID, &avatarURL)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {

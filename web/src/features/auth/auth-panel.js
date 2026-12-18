@@ -175,6 +175,18 @@ export function showCreateProfileModal(onCreated) {
   setModalOpen(modal, true, input);
 }
 
+function buildLegalFooterEl() {
+  const footer = document.createElement('div');
+  footer.className = 'auth-legal-footer';
+  footer.innerHTML = `
+    <a href="/web/legal/terms.html" target="_blank" rel="noopener noreferrer">Regulamin</a>
+    <a href="/web/legal/privacy.html" target="_blank" rel="noopener noreferrer">Prywatność</a>
+    <a href="/web/legal/cookies.html" target="_blank" rel="noopener noreferrer">Cookies</a>
+    <a href="/web/legal/attributions.html" target="_blank" rel="noopener noreferrer">Źródła OSM</a>
+  `;
+  return footer;
+}
+
 export function initAuthPanel(map, containerId = 'auth-panel-container') {
   let currentMode = 'login';
   let isSubmitting = false;
@@ -644,6 +656,7 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
       </div>
     `;
     card.appendChild(statsBoxEl);
+    card.appendChild(buildLegalFooterEl());
 
     const chkExtreme = statsBoxEl.querySelector('#chk-show-extreme-points');
     if (chkExtreme) {
@@ -778,6 +791,10 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
           <label for="auth-input-reg-pass2">Powtórz hasło</label>
           <input type="password" id="auth-input-reg-pass2" name="password_repeat" placeholder="Powtórz hasło" required minlength="${MIN_PASSWORD_LEN}" autocomplete="new-password" />
         </div>
+        <label class="auth-terms-label" for="auth-input-reg-terms">
+          <input type="checkbox" id="auth-input-reg-terms" name="terms_accepted" required />
+          <span>Akceptuję <a href="/web/legal/terms.html" target="_blank" rel="noopener noreferrer">Regulamin</a> i <a href="/web/legal/privacy.html" target="_blank" rel="noopener noreferrer">Politykę Prywatności (RODO)</a>.</span>
+        </label>
       `;
       form.appendChild(errorBox);
 
@@ -814,12 +831,17 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
           showError(errorBox, 'Hasła nie są identyczne.');
           return;
         }
+        const termsAccepted = Boolean(form.querySelector('#auth-input-reg-terms')?.checked);
+        if (!termsAccepted) {
+          showError(errorBox, 'Wymagana jest akceptacja Regulaminu i Polityki Prywatności.');
+          return;
+        }
         isSubmitting = true;
         submitBtn.disabled = true;
         submitBtn.textContent = 'Rejestrowanie...';
         hideError(errorBox);
         try {
-          await register(username, password);
+          await register(username, password, { termsAccepted: true });
         } catch (err) {
           showError(errorBox, err.message || 'Błąd rejestracji');
         } finally {
@@ -831,6 +853,7 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
     }
 
     card.appendChild(form);
+    card.appendChild(buildLegalFooterEl());
     container.appendChild(card);
   }
 
