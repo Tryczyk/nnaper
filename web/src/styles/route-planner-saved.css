@@ -1,0 +1,262 @@
+
+.route-avoid-unit {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.btn-route-avoid-del {
+  background: none;
+  border: none;
+  color: #f87171;
+  cursor: pointer;
+  font-weight: 700;
+  padding: 0 3px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.btn-route-avoid-del:hover {
+  color: #ffffff;
+}
+
+.route-empty-stops {
+  font-size: 11px;
+  color: #94a3b8;
+  padding: 6px 4px;
+  text-align: center;
+}
+
+.route-recreation-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.route-recreation-title {
+  color: #38bdf8;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.route-auto-params {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.route-auto-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.route-stats-extra {
+  font-size: 10.5px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+.route-briefing-weather-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Ulubione miejsca i zapisane trasy */
+.saved-action-secondary-btn,
+.poi-save-btn {
+  margin-top: 6px;
+  background: rgba(30, 41, 59, 0.9);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+}
+
+.poi-click-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.route-saved-places-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.saved-place-chip {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid #334155;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.saved-place-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: none;
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 8px;
+  min-height: 32px;
+  cursor: pointer;
+}
+
+.saved-place-pick:hover {
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+}
+
+.saved-place-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.2);
+  color: #38bdf8;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.saved-item-del {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  padding: 4px 8px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.saved-item-del:hover {
+  color: #f87171;
+}
+
+.route-saved-routes-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #334155;
+}
+
+.route-saved-routes-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #94a3b8;
+  margin-bottom: 6px;
+}
+
+.saved-routes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.saved-route-row {
+  display: flex;
+  align-items: center;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid #334155;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.saved-route-load {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  background: transparent;
+  border: none;
+  color: #f1f5f9;
+  padding: 6px 8px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.saved-route-load:hover {
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.saved-route-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.saved-route-meta {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.saved-empty-hint {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.save-place-modal-card {
+  max-width: 380px !important;
+  width: 92% !important;
+}
+
+.save-place-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.save-place-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.saved-preset-chip {
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #cbd5e1;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.saved-preset-chip.active {
+  background: rgba(14, 165, 233, 0.25);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+@media (max-width: 768px) {
+  .saved-place-pick,
+  .saved-route-load,
+  .saved-item-del,
+  .saved-preset-chip,
+  .route-alt-card {
+    min-height: 44px;
+  }
+}
+
+/* Tryb Discovery Route i karty wariantów alternatywnych */
+.route-discovery-mode-box {
+  background: rgba(14, 116, 144, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 7px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+}
