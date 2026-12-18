@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest';
+import { filterAndNormalizeFix } from '../../web/src/mobile/gps-recorder.js';
+import { createOfflineTelemetryQueue } from '../../web/src/mobile/offline-queue.js';
+
+describe('mobile/offline-queue', () => {
+  it('chunks large point arrays and preserves client_batch_id across transient retry', async () => {
+    const sentBatches = [];
+    let failFirst = true;
+
+    const queue = createOfflineTelemetryQueue({
+      maxBatchSize: 2,
+      sendBatch: async (batch) => {
+        sentBatches.push(batch.client_batch_id);
+        if (failFirst) {
+          failFirst = false;
+          const err = new Error('Offline timeout');
+          err.status = 503;
+          throw err;
+        }
+        return { duplicate: false, inserted: batch.points.length };
+      }
+    });
+
+    await queue.enqueuePoints('prof-uuid-1', [
+      { timestamp: '2026-12-18T10:00:00Z', lat: 54.35, lon: 18.64 },
+      { timestamp: '2026-12-18T10:00:01Z', lat: 54.351, lon: 18.641 },
+      { timestamp: '2026-12-18T10:00:02Z', lat: 54.352, lon: 18.642 }
+    ]);
+
+    expect(await queue.getPendingCount()).toBe(3);
+
+    const firstFlush = await queue.flush();
+    expect(firstFlush.sentBatches).toBe(0);
+    expect(firstFlush.remainingPoints).toBe(3);
+
+    const secondFlush = await queue.flush();
+    expect(secondFlush.sentBatches).toBe(2);
+    expect(secondFlush.sentPoints).toBe(3);
+    expect(secondFlush.remainingPoints).toBe(0);
+    // Retried first batch MUST reuse exact same client_batch_id for backend idempotency.
+    expect(sentBatches[0]).toBe(sentBatches[1]);
+    expect(sentBatches[1]).not.toBe(sentBatches[2]);
+  });
+
+  it('drops permanent 400 validation batch so remaining queue continues', async () => {
+    const queue = createOfflineTelemetryQueue({
+      maxBatchSize: 1,
+      sendBatch: async (batch) => {
+        if (batch.points[0].lat === 999) {
+          const err = new Error('Invalid coords');
+          err.status = 400;
+          throw err;
+        }
+        return { duplicate: true, inserted: 0 };
+      }
+    });
+
+    await queue.enqueuePoints('prof-uuid-1', [
+      { timestamp: '2026-12-18T10:00:00Z', lat: 999, lon: 18.64 },
+      { timestamp: '2026-12-18T10:00:05Z', lat: 54.35, lon: 18.64 }
+    ]);
+
+    const res = await queue.flush();
+    expect(res.droppedBatches).toBe(1);
+    expect(res.sentBatches).toBe(1);
+    expect(res.remainingPoints).toBe(0);
+  });
+});
+
+describe('mobile/gps-recorder filterAndNormalizeFix', () => {
+  it('rejects null island, low accuracy, and teleport spikes while keeping valid motion', () => {
+    const t0 = Date.UTC(2026, 11, 18, 10, 0, 0);
+
+    expect(filterAndNormalizeFix({ coords: { latitude: 0, longitude: 0, accuracy: 5 }, timestamp: t0 }).accepted).toBe(false);
+    expect(filterAndNormalizeFix({ coords: { latitude: 54.35, longitude: 18.64, accuracy: 250 }, timestamp: t0 }).accepted).toBe(false);
+
+    const first = filterAndNormalizeFix({ coords: { latitude: 54.35, longitude: 18.64, accuracy: 8 }, timestamp: t0 });
+    expect(first.accepted).toBe(true);
+
+    const prev = { lat: first.point.lat, lon: first.point.lon, tsMs: first.tsMs };
+    // 1-second jump to lon=0 (> 4000 km/h) must be rejected.
+    expect(filterAndNormalizeFix({ coords: { latitude: 54.35, longitude: 0, accuracy: 8 }, timestamp: t0 + 1000 }, prev).accepted).toBe(false);
+
+    // Realistic ~50 km/h movement over 10s (~139m north) must be accepted.
+    const next = filterAndNormalizeFix({ coords: { latitude: 54.3512, longitude: 18.64, accuracy: 6 }, timestamp: t0 + 10000 }, prev);
+    expect(next.accepted).toBe(true);
+    expect(next.point.speed_kmh).toBeGreaterThan(30);
+    expect(next.point.speed_kmh).toBeLessThan(80);
+  });
+});

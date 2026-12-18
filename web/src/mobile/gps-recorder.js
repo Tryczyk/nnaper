@@ -1,0 +1,249 @@
+import { Geolocation } from '@capacitor/geolocation';
+import { haversineMeters } from '../core/geo.js';
+import { getNetworkOnline, isNativePlatform, onNetworkStatusChange } from './native-bridge.js';
+import { createOfflineTelemetryQueue } from './offline-queue.js';
+
+const MAX_ACCURACY_M = 100;
+const MAX_TELEPORT_KMH = 300;
+const CHUNK_FLUSH_SIZE = 10;
+const AUTO_SYNC_INTERVAL_MS = 30000;
+
+export function filterAndNormalizeFix(rawFix, prevAccepted = null) {
+  const lat = Number(rawFix?.lat ?? rawFix?.coords?.latitude);
+  const lon = Number(rawFix?.lon ?? rawFix?.coords?.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return { accepted: false, reason: 'non_finite' };
+  }
+  if ((lat === 0 && lon === 0) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    return { accepted: false, reason: 'out_of_range' };
+  }
+
+  const accuracyM = Number(rawFix?.accuracy ?? rawFix?.coords?.accuracy);
+  if (Number.isFinite(accuracyM) && accuracyM > MAX_ACCURACY_M) {
+    return { accepted: false, reason: 'low_accuracy' };
+  }
+
+  const tsMs = Number.isFinite(rawFix?.timestamp) ? rawFix.timestamp : Date.now();
+  const point = {
+    timestamp: new Date(tsMs).toISOString(),
+    lat: Math.round(lat * 1e6) / 1e6,
+    lon: Math.round(lon * 1e6) / 1e6
+  };
+
+  const alt = Number(rawFix?.altitude ?? rawFix?.coords?.altitude);
+  if (Number.isFinite(alt)) {
+    point.altitude_m = Math.round(alt * 10) / 10;
+  }
+
+  let distM = 0;
+  let speedKmh = 0;
+  const rawSpeedMs = Number(rawFix?.speed ?? rawFix?.coords?.speed);
+
+  if (prevAccepted) {
+    const dtSec = (tsMs - prevAccepted.tsMs) / 1000;
+    if (dtSec > 0) {
+      distM = haversineMeters(prevAccepted.lat, prevAccepted.lon, point.lat, point.lon);
+      if (dtSec <= 30) {
+        const calcKmh = (distM / dtSec) * 3.6;
+        if (calcKmh > MAX_TELEPORT_KMH) {
+          return { accepted: false, reason: 'teleport_spike' };
+        }
+        speedKmh = calcKmh;
+      }
+    }
+  }
+
+  if (speedKmh <= 0 && Number.isFinite(rawSpeedMs) && rawSpeedMs >= 0) {
+    speedKmh = rawSpeedMs * 3.6;
+  }
+  point.speed_kmh = Math.round(speedKmh * 10) / 10;
+
+  return {
+    accepted: true,
+    point,
+    distM,
+    tsMs
+  };
+}
+
+export function createGpsRecorder({ queue = createOfflineTelemetryQueue(), onStateChange } = {}) {
+  let status = 'idle'; // 'idle' | 'recording' | 'paused'
+  let activeProfileId = '';
+  let watchId = null;
+  let syncTimer = null;
+  let unsubscribeNetwork = null;
+  let chunk = [];
+  let prevFix = null;
+  let recordedCount = 0;
+  let pendingCount = 0;
+  let distanceM = 0;
+  let lastFix = null;
+  let lastSyncAt = null;
+  let errorMsg = '';
+
+  function notify() {
+    if (typeof onStateChange === 'function') {
+      onStateChange(getState());
+    }
+  }
+
+  function getState() {
+    return {
+      status,
+      profileId: activeProfileId,
+      recordedCount,
+      pendingCount: pendingCount + chunk.length,
+      distanceM: Math.round(distanceM),
+      lastFix,
+      lastSyncAt,
+      error: errorMsg
+    };
+  }
+
+  async function refreshPendingCount() {
+    pendingCount = await queue.getPendingCount();
+    notify();
+  }
+
+  async function commitChunk() {
+    if (chunk.length === 0 || !activeProfileId) return;
+    const toQueue = chunk;
+    chunk = [];
+    await queue.enqueuePoints(activeProfileId, toQueue);
+    await refreshPendingCount();
+  }
+
+  async function syncNow() {
+    await commitChunk();
+    const online = await getNetworkOnline();
+    if (!online) {
+      await refreshPendingCount();
+      return { sentPoints: 0, remainingPoints: pendingCount };
+    }
+    const res = await queue.flush();
+    pendingCount = res.remainingPoints;
+    if (res.sentPoints > 0) {
+      lastSyncAt = new Date().toISOString();
+      errorMsg = '';
+    }
+    notify();
+    return res;
+  }
+
+  async function handleFix(position, err) {
+    if (err) {
+      errorMsg = err.message || 'Błąd odczytu GPS.';
+      notify();
+      return;
+    }
+    if (status !== 'recording' || !position) return;
+
+    const checked = filterAndNormalizeFix(position, prevFix);
+    if (!checked.accepted) return;
+
+    errorMsg = '';
+    prevFix = { lat: checked.point.lat, lon: checked.point.lon, tsMs: checked.tsMs };
+    lastFix = checked.point;
+    distanceM += checked.distM;
+    recordedCount++;
+    chunk.push(checked.point);
+
+    if (chunk.length >= CHUNK_FLUSH_SIZE) {
+      await commitChunk();
+    } else {
+      notify();
+    }
+  }
+
+  async function startWatch() {
+    if (isNativePlatform()) {
+      await Geolocation.requestPermissions();
+      watchId = await Geolocation.watchPosition(
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 2000 },
+        (pos, err) => {
+          handleFix(pos, err);
+        }
+      );
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      throw new Error('Brak obsługi GPS w tym urządzeniu.');
+    }
+    watchId = navigator.geolocation.watchPosition(
+      (pos) => handleFix(pos, null),
+      (err) => handleFix(null, err),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 2000 }
+    );
+  }
+
+  async function stopWatch() {
+    if (watchId === null) return;
+    const id = watchId;
+    watchId = null;
+    if (isNativePlatform()) {
+      await Geolocation.clearWatch({ id: String(id) }).catch(() => {});
+    } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(id);
+    }
+  }
+
+  async function start(profileId) {
+    if (!profileId) {
+      throw new Error('Wybierz konkretny profil przed rozpoczęciem nagrywania.');
+    }
+    activeProfileId = profileId;
+    errorMsg = '';
+    if (status === 'idle') {
+      recordedCount = 0;
+      distanceM = 0;
+      prevFix = null;
+    }
+    status = 'recording';
+    await startWatch();
+    if (!syncTimer) {
+      syncTimer = setInterval(() => {
+        syncNow().catch(() => {});
+      }, AUTO_SYNC_INTERVAL_MS);
+    }
+    if (!unsubscribeNetwork) {
+      unsubscribeNetwork = onNetworkStatusChange((online) => {
+        if (online) syncNow().catch(() => {});
+      });
+    }
+    await refreshPendingCount();
+  }
+
+  async function pause() {
+    if (status !== 'recording') return;
+    status = 'paused';
+    await stopWatch();
+    await commitChunk();
+    notify();
+  }
+
+  async function stop() {
+    status = 'idle';
+    await stopWatch();
+    if (syncTimer) {
+      clearInterval(syncTimer);
+      syncTimer = null;
+    }
+    if (unsubscribeNetwork) {
+      unsubscribeNetwork();
+      unsubscribeNetwork = null;
+    }
+    await syncNow().catch(() => {});
+    notify();
+  }
+
+  refreshPendingCount().catch(() => {});
+
+  return {
+    start,
+    pause,
+    stop,
+    syncNow,
+    getState,
+    refreshPendingCount
+  };
+}

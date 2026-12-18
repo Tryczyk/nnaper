@@ -9,6 +9,7 @@ import {
   isNativePlatform,
   setServerUrlOverride
 } from '../../mobile/native-bridge.js';
+import { mountGpsRecorderCard } from '../../mobile/recorder-ui.js';
 import {
   clearProfilesCache,
   createUserProfile,
@@ -664,6 +665,8 @@ export function initAuthPanel(map, containerId = 'auth-panel-container') {
     profilesContainer.className = 'auth-profiles-box';
     card.appendChild(profilesContainer);
     populateProfilesUI(profilesContainer);
+
+    mountGpsRecorderCard(card);
 
     statsBoxEl = document.createElement('div');
     statsBoxEl.id = 'account-stats-box';
