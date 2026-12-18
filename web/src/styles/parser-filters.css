@@ -1,0 +1,266 @@
+
+.export-btn-danger:hover {
+  background: rgba(239, 68, 68, 0.35);
+  color: #ffffff;
+}
+
+.export-btn-success {
+  padding: 8px 16px;
+  background: #15803d;
+  border: 1px solid #22c55e;
+  color: #ffffff;
+  border-radius: 6px;
+  font-weight: 700;
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.18s ease;
+}
+
+.export-btn-success:hover {
+  background: #16a34a;
+  transform: translateY(-1px);
+}
+
+/* ============================================================================
+   IKONKA FORMATU CSV, KARTA INFORMACYJNA I OCHRONA PRZED DUPLIKATAMI
+   ============================================================================ */
+
+/* Przycisk informacji o formacie CSV */
+.csv-info-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(56, 189, 248, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #38bdf8;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  vertical-align: middle;
+  margin: 0 4px;
+  transition: all 0.18s ease;
+  user-select: none;
+}
+
+.csv-info-btn:hover {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: #38bdf8;
+  color: #ffffff;
+  transform: translateY(-1px);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
+}
+
+.csv-info-icon {
+  font-size: 11px;
+  line-height: 1;
+}
+
+/* Filtry NMEA / GPS w panelu parsowania (stały panel bez zwijania) */
+.parser-filters-details {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 10px;
+  margin-bottom: 0;
+  overflow: hidden;
+}
+
+.parser-filters-header-bar {
+  padding: 10px 14px;
+  background: rgba(2, 6, 23, 0.6);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.15);
+}
+
+.parser-filters-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.parser-filters-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #f1f5f9;
+}
+
+.parser-filters-sub {
+  font-size: 11px;
+  color: #38bdf8;
+  font-weight: normal;
+  padding-left: 23px;
+}
+
+.parser-filters-body {
+  padding: 12px 14px;
+  background: #020617;
+}
+
+.parser-filters-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+#card-flt-rmc {
+  grid-column: span 2;
+}
+
+.parser-filter-card {
+  min-width: 0;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(51, 65, 85, 0.8);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: all 0.2s ease;
+}
+
+.parser-filter-card.active {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(15, 23, 42, 0.9);
+}
+
+.parser-filter-card.disabled {
+  opacity: 0.55;
+  border-color: rgba(51, 65, 85, 0.4);
+}
+
+.parser-filter-card.disabled .parser-filter-input {
+  background: #090e17;
+  color: #64748b;
+  border-color: #1e293b;
+  cursor: not-allowed;
+}
+
+.parser-filter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.parser-filter-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+
+.parser-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+
+.parser-toggle-label input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.parser-toggle-slider {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  background: #334155;
+  border: 1px solid #475569;
+  border-radius: 9px;
+  transition: all 0.2s ease;
+  flex-shrink: 0;
+  display: block;
+}
+
+.parser-toggle-slider::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #94a3b8;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background 0.2s ease;
+}
+
+.parser-toggle-label input[type="checkbox"]:checked+.parser-toggle-slider {
+  background: #0ea5e9;
+  border-color: #38bdf8;
+}
+
+.parser-toggle-label input[type="checkbox"]:checked+.parser-toggle-slider::after {
+  transform: translateX(12px);
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+.parser-filter-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.parser-filter-range .parser-filter-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.parser-range-sep {
+  color: #64748b;
+  font-size: 11px;
+  font-weight: bold;
+}
+
+.parser-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.parser-filter-field label {
+  font-size: 11px;
+  color: #94a3b8;
+  font-weight: 500;
+}
+
+.parser-filter-input {
+  background: #0f172a;
+  border: 1px solid #334155;
+  color: #f8fafc;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.parser-filter-input:focus {
+  border-color: #38bdf8;
+}
+
+.parser-btn-reset-filters {
+  background: none;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #94a3b8;
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.2s;
+}

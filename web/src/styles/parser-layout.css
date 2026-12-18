@@ -1,0 +1,264 @@
+/* ==========================================================================
+   MODAL IMPORTU I PARSOWANIA DANYCH GPS
+   ========================================================================== */
+
+.parser-modal-dialog {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  width: fit-content;
+  min-width: min(520px, 95vw);
+  max-width: 95vw;
+  max-height: 94vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.95);
+  color: #f8fafc;
+  animation: modalFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: width 0.25s ease;
+  margin: auto;
+  flex-shrink: 0;
+}
+
+.parser-modal-body {
+  overflow-y: auto;
+  overflow-x: hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: #38bdf8 #1e293b;
+  overscroll-behavior: contain;
+}
+
+.parser-modal-body::-webkit-scrollbar,
+.parser-file-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.parser-modal-body::-webkit-scrollbar-track,
+.parser-file-list::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.8);
+  border-radius: 4px;
+}
+
+.parser-modal-body::-webkit-scrollbar-thumb,
+.parser-file-list::-webkit-scrollbar-thumb {
+  background: #38bdf8;
+  border-radius: 4px;
+}
+
+.parser-modal-body::-webkit-scrollbar-thumb:hover,
+.parser-file-list::-webkit-scrollbar-thumb:hover {
+  background: #0284c7;
+}
+
+/* Układ 3-kolumnowy modalu parsowania:
+   Lewo: Format CSV (420px) | Środek: Menu importu (symetrycznie wyśrodkowane) | Prawo: Filtry NMEA (420px) */
+.parser-modal-columns {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  align-items: stretch;
+  width: 100%;
+}
+
+.parser-col-csv,
+.parser-col-center,
+.parser-col-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+@keyframes parserSlideInRight {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.parser-col-csv,
+.parser-col-filters {
+  flex: 0 0 400px;
+  animation: parserSlideInRight 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.parser-col-center {
+  order: 1;
+  width: 100%;
+  max-width: 460px;
+  min-width: 340px;
+  flex: 1 1 440px;
+}
+
+.parser-col-csv {
+  order: 2;
+}
+
+.parser-col-filters {
+  order: 3;
+}
+
+@media (max-width: 1360px) {
+  .parser-modal-columns {
+    gap: 12px;
+  }
+  .parser-col-csv,
+  .parser-col-filters {
+    flex: 0 0 360px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .parser-modal-columns {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+  .parser-col-csv,
+  .parser-col-center,
+  .parser-col-filters {
+    flex: 1 1 auto;
+    max-width: none;
+  }
+}
+
+.parser-modal-dialog .export-footer {
+  justify-content: center;
+}
+
+
+/* ==========================================================================
+   MODAL IMPORTU I PARSOWANIA DANYCH GPS (KOMPONENTY WEWNĘTRZNE)
+   ========================================================================== */
+
+.parser-warning-banner {
+  background: rgba(245, 158, 11, 0.15);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  margin-bottom: 12px;
+  line-height: 1.4;
+}
+
+.parser-dropzone {
+  border: 2px dashed #475569;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.65);
+  padding: 22px 16px;
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  margin-bottom: 12px;
+  user-select: none;
+}
+
+.parser-dropzone:hover,
+.parser-dropzone.dragover {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.08);
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.22);
+  transform: scale(1.008);
+}
+
+.dropzone-icon {
+  font-size: 38px;
+  line-height: 1;
+  margin-bottom: 6px;
+}
+
+.dropzone-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+  margin-bottom: 3px;
+}
+
+.dropzone-desc {
+  font-size: 11.5px;
+  color: #94a3b8;
+  margin-bottom: 12px;
+}
+
+.dropzone-desc code {
+  background: #1e293b;
+  color: #38bdf8;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: monospace;
+}
+
+.dropzone-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+
+.parser-action-btn {
+  background: #1e293b;
+  border: 1px solid #475569;
+  color: #f1f5f9;
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.18s ease;
+}
+
+.parser-action-btn:hover {
+  background: #334155;
+  border-color: #38bdf8;
+  color: #38bdf8;
+}
+
+
+
+.queue-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.queue-count-badge {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #38bdf8;
+}
+
+.btn-clear-queue {
+  background: transparent;
+  border: 1px solid #475569;
+  color: #94a3b8;
+  font-size: 10.5px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.btn-clear-queue:hover:not(:disabled) {
+  border-color: #ef4444;
+  color: #ef4444;
+}
+
+.btn-clear-queue:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
