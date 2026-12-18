@@ -23,9 +23,9 @@ type boundaryRelation struct {
 
 type extractedBoundary struct {
 	UnitKey, Level, Name, NameNormalized, ISO3166_2, Wikidata, MultiLineWKT string
-	OSMID                                                         int64
-	LevelOrder, AdminLevel                                        int16
-	MinLon, MinLat, MaxLon, MaxLat                                float64
+	OSMID                                                                   int64
+	LevelOrder, AdminLevel                                                  int16
+	MinLon, MinLat, MaxLon, MaxLat                                          float64
 }
 
 var polishReplacer = strings.NewReplacer(
@@ -226,11 +226,11 @@ type streetAgg struct {
 }
 
 type streetEdgeInput struct {
-	edgeID, osmWayID, sourceNode, targetNode        int64
-	name, norm, roadRef, highway                    string
-	lengthM, xMin, yMin, xMax, yMax, midLon, midLat float64
+	edgeID, osmWayID, sourceNode, targetNode         int64
+	name, norm, roadRef, highway                     string
+	lengthM, xMin, yMin, xMax, yMax, midLon, midLat  float64
 	wID, conID, cID, vID, coID, comID, locID, distID *int64
-	scopeID                                         int64
+	scopeID                                          int64
 }
 
 func normalizeSingleRef(raw string) string {

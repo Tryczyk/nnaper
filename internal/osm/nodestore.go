@@ -197,11 +197,11 @@ func (s *compactNodeStore) allocSlices(n int) {
 }
 
 type chunkCursor struct {
-	ref   nodeRef
-	idx   int
-	read  *bufio.Reader
-	file  *os.File
-	eof   bool
+	ref  nodeRef
+	idx  int
+	read *bufio.Reader
+	file *os.File
+	eof  bool
 }
 
 type chunkMinHeap []*chunkCursor

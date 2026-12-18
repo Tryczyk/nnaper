@@ -13,16 +13,16 @@ const stagerBatchLimit = 25_000
 // temporary staging tables and batched COPY, bounding Go and DB memory during
 // country-scale imports.
 type osmBatchStager struct {
-	ctx       context.Context
-	tx        pgx.Tx
-	infraBuf  []infraRecord
-	poiBuf    []poiRecord
-	addrBuf   []addressRecord
-	edgeBuf   []roadEdgeRecord
-	infraCnt  int64
-	poiCnt    int64
-	addrCnt   int64
-	edgeCnt   int64
+	ctx      context.Context
+	tx       pgx.Tx
+	infraBuf []infraRecord
+	poiBuf   []poiRecord
+	addrBuf  []addressRecord
+	edgeBuf  []roadEdgeRecord
+	infraCnt int64
+	poiCnt   int64
+	addrCnt  int64
+	edgeCnt  int64
 }
 
 func newOSMBatchStager(ctx context.Context, tx pgx.Tx) (*osmBatchStager, error) {

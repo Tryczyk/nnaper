@@ -36,10 +36,10 @@ func TestAdminLevelMeta(t *testing.T) {
 		level string
 		order int16
 	}{
-		"2": {"country", 3},
-		"4": {"voivodeship", 4},
-		"6": {"county", 5},
-		"7": {"commune", 6},
+		"2":  {"country", 3},
+		"4":  {"voivodeship", 4},
+		"6":  {"county", 5},
+		"7":  {"commune", 6},
 		"8":  {"locality", 7},
 		"10": {"locality", 7},
 		"9":  {"district", 8},
