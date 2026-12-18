@@ -132,7 +132,7 @@ func main() {
 	liveTileLimiter := httpx.NewRateLimiter(480, 120)
 	refreshLimiter := httpx.NewRateLimiter(6, 3)
 	uploadLimiter := httpx.NewRateLimiter(12, 4)
-	exportLimiter := httpx.NewRateLimiter(12, 4)
+	exportLimiter := httpx.NewRateLimiter(24, 10)
 
 	appLogger := httpx.NewLogger(cfg.LogFormat)
 
