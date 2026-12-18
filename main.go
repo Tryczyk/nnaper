@@ -33,6 +33,7 @@ import (
 	"nnaper/internal/osm"
 	"nnaper/internal/routing"
 	"nnaper/internal/saved"
+	"nnaper/internal/share"
 	"nnaper/internal/tiles"
 )
 
@@ -82,6 +83,7 @@ func main() {
 	epochsService := epochs.NewService(database.Pool, tilesService, invalidateAllUserCaches)
 	exportService := export.NewService(database.Pool)
 	savedService := saved.NewService(database.Pool)
+	shareService := share.NewService(database.Pool)
 	jobsManager := jobs.NewManager(database.Pool, cfg, tilesService, invalidateAllUserCaches)
 	osmUpdater := osm.NewUpdater(database.Pool, cfg, routingService.InvalidateGraphCache)
 	discoveryService := discovery.NewService(database.Pool, cfg.OSMPBFPath)
@@ -255,6 +257,7 @@ func main() {
 		api.Get("/heatmap/grid", featuresService.HandleGetHeatmapGrid)
 		api.With(routeLimiter.Middleware).Post("/route/plan", routingService.HandlePlanRoute)
 		api.With(routeLimiter.Middleware).Post("/route/briefing", liveService.HandleRouteBriefing)
+		api.With(geocodeLimiter.Middleware).Get("/public/share/{token}", shareService.HandleGetPublicShare)
 
 		// Trasy chronione — wymagające aktywnej sesji (HttpOnly cookie + CSRF lub Authorization: Bearer)
 		api.Group(func(protected chi.Router) {
@@ -333,6 +336,14 @@ func main() {
 			protected.Get("/saved/routes", savedService.HandleListRoutes)
 			protected.Post("/saved/routes", savedService.HandleCreateRoute)
 			protected.Delete("/saved/routes/{route_id}", savedService.HandleDeleteRoute)
+
+			// Strefy prywatności i linki udostępniania (tylko do odczytu)
+			protected.Get("/auth/privacy-zones", shareService.HandleListPrivacyZones)
+			protected.Post("/auth/privacy-zones", shareService.HandleCreatePrivacyZone)
+			protected.Delete("/auth/privacy-zones/{zone_id}", shareService.HandleDeletePrivacyZone)
+			protected.Get("/share", shareService.HandleListShares)
+			protected.Post("/share", shareService.HandleCreateShare)
+			protected.Delete("/share/{share_id}", shareService.HandleRevokeShare)
 		})
 	})
 
