@@ -1,0 +1,214 @@
+/* ==================== PRZYWRÓCONE STYLE: KONTO, STATYSTYKI, USTAWIENIA, POPUPY POI ==================== */
+.auth-guest-card,
+.auth-profile-card {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.auth-file-input {
+  display: none;
+}
+
+.overlay-text {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #f8fafc;
+}
+
+.auth-profiles-loading {
+  font-size: 11px;
+  color: #94a3b8;
+  text-align: center;
+  padding: 6px 4px;
+}
+
+.menu-action-btn.btn-trigger-playback,
+.gps-replay-btn,
+.menu-action-btn.btn-trigger-parser,
+.auth-parser-open-btn {
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #38bdf8;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+  transition: all 0.2s ease;
+  box-sizing: border-box;
+}
+
+.menu-action-btn.btn-trigger-playback,
+.gps-replay-btn {
+  margin: 0 0 10px 0;
+}
+
+.menu-action-btn.btn-trigger-parser,
+.auth-parser-open-btn {
+  margin: 8px 0 0 0;
+}
+
+.menu-action-btn.btn-trigger-playback:hover,
+.gps-replay-btn:hover,
+.menu-action-btn.btn-trigger-parser:hover,
+.auth-parser-open-btn:hover {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.menu-action-btn.btn-trigger-playback.playback-active,
+.gps-replay-btn.playback-active {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #fca5a5;
+}
+
+.menu-action-btn.auth-settings-open-btn {
+  width: 100%;
+  margin: 6px 0 5px 0;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #38bdf8;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.menu-action-btn.auth-settings-open-btn:hover {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.auth-account-stats-box {
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 8px;
+  box-sizing: border-box;
+  font-size: 11.5px;
+  color: #e2e8f0;
+  text-align: left;
+}
+
+.auth-stats-title {
+  font-weight: 700;
+  color: #38bdf8;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.auth-stats-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.auth-stat-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.auth-stat-row span {
+  color: #94a3b8;
+}
+
+.auth-stat-accent {
+  color: #38bdf8;
+}
+
+.auth-stat-success {
+  color: #10b981;
+}
+
+.auth-extreme-section {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.auth-extreme-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.auth-extreme-toggle input[type="checkbox"] {
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.extreme-points-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.extreme-pt-btn {
+  padding: 3px 5px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #38bdf8;
+  border-radius: 4px;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.extreme-pt-btn:hover {
+  background: rgba(56, 189, 248, 0.24);
+  color: #ffffff;
+}
+
+.extreme-pt-north {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #38bdf8;
+}
+
+.extreme-pt-south {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #f59e0b;
+}
+
+.extreme-pt-east {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #10b981;
+}
+
+.extreme-pt-west {
+  background: rgba(168, 85, 247, 0.12);
+  border-color: rgba(168, 85, 247, 0.35);
+  color: #c084fc;
+}

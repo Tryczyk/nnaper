@@ -1,0 +1,219 @@
+/* PANEL WARSTW (LEWY) */
+#menu {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
+  background: rgba(15, 23, 42, 0.96);
+  border-right: 1px solid #334155;
+  border-radius: 0;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  color: #f8fafc;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  width: 278px;
+  height: 100vh;
+  max-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.28s ease;
+}
+
+#menu.route-planner-open {
+  display: none !important;
+}
+
+/* Uchwyt (półokrąg) zwijania/rozwijania wybieraka */
+.menu-toggle-handle {
+  position: absolute;
+  top: 50%;
+  left: 100%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 52px;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid #334155;
+  border-left: none;
+  border-radius: 0 26px 26px 0;
+  box-shadow: 4px 0 12px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: #94a3b8;
+  z-index: 12;
+  outline: none;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.menu-toggle-handle::after {
+  content: '';
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  left: -2px;
+  right: -10px;
+}
+
+.menu-toggle-handle:hover {
+  background: #1e293b;
+  color: #38bdf8;
+  border-color: #38bdf8;
+}
+
+.menu-toggle-handle:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 1px;
+}
+
+.menu-toggle-handle .toggle-icon {
+  width: 14px;
+  height: 14px;
+  display: block;
+  transition: transform 0.28s ease;
+}
+
+#menu.collapsed .menu-toggle-handle .toggle-icon {
+  transform: rotate(180deg);
+}
+
+#menu .menu-close-icon {
+  display: none;
+}
+
+#menu.location-details-active .menu-chevron-icon {
+  display: none !important;
+}
+
+#menu.location-details-active .menu-close-icon {
+  display: block !important;
+  transform: none !important;
+}
+
+.route-planner-close-handle {
+  display: flex !important;
+  position: fixed !important;
+  left: 282px !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  z-index: 40 !important;
+}
+
+#menu.location-details-active .menu-toggle-handle:hover,
+.route-planner-close-handle:hover {
+  background: #1e293b;
+  color: #f87171 !important;
+  border-color: #f87171 !important;
+}
+
+.route-planner-close-handle .route-close-icon {
+  transform: none !important;
+}
+
+/* Stan zwinięty lewego panelu */
+#menu.collapsed {
+  transform: translateX(-100%);
+  box-shadow: none;
+}
+
+/* PRAWY WYBIERAK (NAWIGACJA I TRASY) */
+#menu-right {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  z-index: 10;
+  background: rgba(15, 23, 42, 0.96);
+  border-left: 1px solid #334155;
+  border-radius: 0;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  color: #f8fafc;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  width: 282px;
+  height: 100vh;
+  max-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.28s ease;
+}
+
+/* Stan zwinięty prawego panelu */
+#menu-right.collapsed {
+  transform: translateX(100%);
+  box-shadow: none;
+}
+
+#menu-right.collapsed .menu-toggle-handle .toggle-icon {
+  transform: rotate(180deg);
+}
+
+/* Uchwyt prawego wybieraka (półokrąg wystający w lewo) */
+.menu-toggle-handle-right {
+  left: auto !important;
+  right: 100% !important;
+  border: 1px solid #334155 !important;
+  border-right: none !important;
+  border-radius: 26px 0 0 26px !important;
+  box-shadow: -4px 0 12px rgba(0, 0, 0, 0.4) !important;
+}
+
+.menu-toggle-handle-right::after {
+  left: -10px !important;
+  right: -2px !important;
+}
+
+.menu-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #334155;
+  margin-bottom: 8px;
+  user-select: none;
+}
+
+.menu-header h3 {
+  margin: 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+}
+
+.panel-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.action-btn {
+  background: #1e293b;
+  border: 1px solid #475569;
+  color: #cbd5e1;
+  border-radius: 4px;
+  width: 24px;
+  height: 24px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+  transition: background 0.15s, color 0.15s;
+}
+
+.action-btn:hover {
+  background: #334155;
+  color: #ffffff;
+}
+
+.menu-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

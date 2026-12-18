@@ -1,0 +1,244 @@
+/* ==================== PRZYCISKI TRWAŁEGO USUWANIA PUNKTÓW ==================== */
+.btn-day-delete {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  margin-left: auto;
+  margin-right: 6px;
+  opacity: 0.55;
+  transition: all 0.15s ease;
+  line-height: 1;
+}
+
+.btn-day-delete:hover {
+  opacity: 1;
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.18);
+  transform: scale(1.15);
+}
+
+.point-actions-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #334155;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.btn-delete-epoch {
+  width: 100%;
+  background: #dc2626;
+  border: 1px solid #ef4444;
+  color: #ffffff;
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+  box-shadow: 0 2px 6px rgba(220, 38, 38, 0.25);
+}
+
+.btn-delete-epoch:hover {
+  background: #b91c1c;
+  border-color: #f87171;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.45);
+}
+
+.btn-delete-epoch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.point-actions-hint {
+  font-size: 10px;
+  color: #94a3b8;
+  text-align: center;
+  line-height: 1.3;
+}
+
+
+.auth-stats-box {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-top: 8px;
+}
+
+.auth-stats-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #38bdf8;
+  margin-bottom: 6px;
+}
+
+.auth-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.stat-item {
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 6px;
+  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.stat-item-wide {
+  grid-column: span 3;
+}
+
+.stat-label {
+  font-size: 9.5px;
+  color: #94a3b8;
+}
+
+.stat-val {
+  font-size: 11.5px;
+  color: #f8fafc;
+}
+
+
+/* ==========================================================================
+   V51 CLEAN UI: PEŁNA WYSOKOŚĆ PANELI BOCZNYCH, SIATKI 2-KOLUMNOWE,
+   CIEMNE PASKI PRZEWIJANIA, CZYTELNY PLANER TRAS I NOWY MODAL USTAWIEŃ
+   ========================================================================== */
+
+#menu,
+#menu-right,
+#route-planner-panel {
+  top: 0 !important;
+  bottom: 0 !important;
+  height: 100vh !important;
+  max-height: 100vh !important;
+  border-radius: 0 !important;
+  z-index: 100 !important;
+}
+
+#menu .menu-body,
+#menu-right .menu-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #334155 transparent;
+  padding-right: 2px;
+}
+
+
+/* Odchudzenie karty logowania / profilu w prawym panelu */
+#auth-panel-container .auth-card {
+  padding: 10px !important;
+  margin-bottom: 4px !important;
+  background: rgba(2, 6, 23, 0.5) !important;
+  border: 1px solid rgba(148, 163, 184, 0.16) !important;
+  border-radius: 8px !important;
+}
+
+#auth-panel-container .auth-avatar-box {
+  width: 50px !important;
+  height: 50px !important;
+}
+
+#auth-panel-container .auth-input {
+  background: #0f172a !important;
+  color: #f8fafc !important;
+  border: 1px solid #334155 !important;
+  border-radius: 6px !important;
+  padding: 6px 8px !important;
+  font-size: 12px !important;
+}
+
+#auth-panel-container .auth-input:focus {
+  border-color: #38bdf8 !important;
+}
+
+/* Grupa widoku i nakładek w lewym panelu (#menu) */
+.left-panel-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.left-panel-group-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748b;
+  padding: 0 2px;
+}
+
+.left-toggles-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.left-toggles-grid .menu-toggle-btn {
+  margin: 0 !important;
+  padding: 6px 8px !important;
+  font-size: 11px !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.left-toggles-grid .menu-toggle-label {
+  font-size: 11px !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.right-settings-btn {
+  margin-top: 2px !important;
+  padding: 7px 10px !important;
+  font-size: 11.5px !important;
+  background: rgba(56, 189, 248, 0.1) !important;
+  border-color: rgba(56, 189, 248, 0.3) !important;
+}
+
+.right-toggles-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.right-toggles-grid .menu-toggle-btn {
+  margin: 0 !important;
+  padding: 6px 8px !important;
+  font-size: 11px !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.right-toggles-grid .menu-toggle-label {
+  font-size: 11px !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
