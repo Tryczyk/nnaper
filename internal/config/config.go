@@ -86,6 +86,27 @@ func LoadConfig() *Config {
 		}
 	}
 
+	allowMobileSchemes := strings.ToLower(strings.TrimSpace(os.Getenv("CORS_ALLOW_MOBILE_SCHEMES")))
+	if allowMobileSchemes != "false" && allowMobileSchemes != "0" {
+		mobileSchemes := []string{
+			"capacitor://localhost",
+			"https://localhost",
+			"ionic://localhost",
+		}
+		for _, scheme := range mobileSchemes {
+			exists := false
+			for _, o := range corsOrigins {
+				if o == scheme {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				corsOrigins = append(corsOrigins, scheme)
+			}
+		}
+	}
+
 	trustedRaw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES"))
 	if trustedRaw == "" {
 		trustedRaw = "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"

@@ -453,20 +453,40 @@ func (s *Service) clearSessionCookies(w http.ResponseWriter) {
 	}
 }
 
-func (s *Service) createSession(ctx context.Context, userID string) (rawToken, csrfToken string, err error) {
+func sanitizeSessionMeta(deviceName, platform string) (string, string) {
+	trimmedName := strings.TrimSpace(deviceName)
+	if runes := []rune(trimmedName); len(runes) > 128 {
+		trimmedName = string(runes[:128])
+	}
+
+	normalizedPlatform := strings.ToLower(strings.TrimSpace(platform))
+	switch normalizedPlatform {
+	case "web", "android", "ios":
+	default:
+		normalizedPlatform = "web"
+	}
+	return trimmedName, normalizedPlatform
+}
+
+func (s *Service) createSessionWithMeta(ctx context.Context, userID, deviceName, platform string) (rawToken, csrfToken string, err error) {
 	rawToken = GenerateToken()
 	csrfToken = GenerateToken()
 	tokenHash := HashToken(rawToken)
 	expiresAt := time.Now().UTC().Add(s.sessionTTL)
+	cleanDevice, cleanPlatform := sanitizeSessionMeta(deviceName, platform)
 
 	_, err = s.pool.Exec(ctx, `
-		INSERT INTO user_sessions (token_hash, user_id, csrf_token, expires_at)
-		VALUES ($1, $2::uuid, $3, $4)
-	`, tokenHash, userID, csrfToken, expiresAt)
+		INSERT INTO user_sessions (token_hash, user_id, csrf_token, expires_at, device_name, platform, last_seen_at)
+		VALUES ($1, $2::uuid, $3, $4, $5, $6, CURRENT_TIMESTAMP)
+	`, tokenHash, userID, csrfToken, expiresAt, cleanDevice, cleanPlatform)
 	if err != nil {
 		return "", "", err
 	}
 	return rawToken, csrfToken, nil
+}
+
+func (s *Service) createSession(ctx context.Context, userID string) (rawToken, csrfToken string, err error) {
+	return s.createSessionWithMeta(ctx, userID, "", "web")
 }
 
 func (s *Service) notifyDataChanged(userID string) {
@@ -482,6 +502,8 @@ func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		Email         *string `json:"email"`
 		TermsAccepted bool    `json:"terms_accepted"`
 		TermsVersion  string  `json:"terms_version"`
+		DeviceName    string  `json:"device_name"`
+		Platform      string  `json:"platform"`
 	}
 
 	var req reqBody
@@ -576,7 +598,7 @@ func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawToken, csrfToken, err := s.createSession(ctx, userID)
+	rawToken, csrfToken, err := s.createSessionWithMeta(ctx, userID, req.DeviceName, req.Platform)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd tworzenia sesji.", err)
 		return
@@ -599,8 +621,10 @@ func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	type reqBody struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username   string `json:"username"`
+		Password   string `json:"password"`
+		DeviceName string `json:"device_name"`
+		Platform   string `json:"platform"`
 	}
 
 	var req reqBody
@@ -653,7 +677,7 @@ func (s *Service) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rawToken, csrfToken, err := s.createSession(ctx, u.UserID)
+	rawToken, csrfToken, err := s.createSessionWithMeta(ctx, u.UserID, req.DeviceName, req.Platform)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd zapisu sesji.", err)
 		return

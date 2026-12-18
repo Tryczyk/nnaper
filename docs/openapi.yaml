@@ -1,0 +1,483 @@
+openapi: 3.1.0
+info:
+  title: NNAPER API
+  version: 1.0.0
+  description: >-
+    API backendu NNAPER (Go + Chi + PostGIS + OSRM) dla aplikacji webowej PWA
+    oraz klientów mobilnych Android / iOS (Capacitor).
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:8080
+    description: Lokalny proxy Caddy (Web + API)
+  - url: https://{domain}
+    description: Środowisko produkcyjne
+    variables:
+      domain:
+        default: nnaper.example.com
+
+tags:
+  - name: Health
+  - name: Auth
+  - name: Sessions
+  - name: Telemetry
+  - name: Discovery
+  - name: Parser
+  - name: Routing
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Token sesji przekazywany przez klientów mobilnych Android/iOS w nagłówku Authorization.
+    CookieSessionAuth:
+      type: apiKey
+      in: cookie
+      name: nnaper_session
+      description: Sesyjne ciasteczko HttpOnly (wymaga nagłówka X-CSRF-Token dla metod modyfikujących).
+    CSRFHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        status:
+          type: integer
+    MobileTelemetryPoint:
+      type: object
+      required: [timestamp, lat, lon]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-12-18T10:15:30Z"
+        lat:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+        lon:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+        speed_kmh:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 2000
+          default: 0
+        altitude_m:
+          type: number
+          format: double
+          minimum: -1000
+          maximum: 90000
+        hdop:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 999
+        num_satellites:
+          type: integer
+          minimum: 0
+          maximum: 255
+    MobileTelemetryIngestRequest:
+      type: object
+      required: [profile_id, client_batch_id, points]
+      properties:
+        profile_id:
+          type: string
+          format: uuid
+        client_batch_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        points:
+          type: array
+          minItems: 1
+          maxItems: 5000
+          items:
+            $ref: '#/components/schemas/MobileTelemetryPoint'
+    SessionInfo:
+      type: object
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        device_name:
+          type: string
+        platform:
+          type: string
+          enum: [web, android, ios]
+        created_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        current:
+          type: boolean
+
+paths:
+  /api/health:
+    get:
+      tags: [Health]
+      summary: Podstawowy healthcheck procesu API
+      responses:
+        '200':
+          description: Aplikacja działa
+  /api/health/ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe sprawdzający PostGIS oraz OSRM
+      responses:
+        '200':
+          description: Baza PostGIS i silnik OSRM są dostępne
+        '503':
+          description: Co najmniej jedna zależność nie jest gotowa
+
+  /api/auth/register:
+    post:
+      tags: [Auth]
+      summary: Rejestracja nowego użytkownika (wymaga akceptacji Regulaminu i Polityki Prywatności)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, terms_accepted]
+              properties:
+                username:
+                  type: string
+                  minLength: 3
+                  maxLength: 64
+                password:
+                  type: string
+                  minLength: 8
+                email:
+                  type: string
+                  format: email
+                terms_accepted:
+                  type: boolean
+                  const: true
+                terms_version:
+                  type: string
+                device_name:
+                  type: string
+                  maxLength: 128
+                platform:
+                  type: string
+                  enum: [web, android, ios]
+                  default: web
+      responses:
+        '201':
+          description: Konto utworzone i zalogowane
+        '400':
+          description: Nieprawidłowe dane lub brak akceptacji regulaminu
+        '409':
+          description: Użytkownik lub e-mail już istnieje
+
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Logowanie użytkownika i utworzenie sesji urządzenia
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+                device_name:
+                  type: string
+                  maxLength: 128
+                platform:
+                  type: string
+                  enum: [web, android, ios]
+                  default: web
+      responses:
+        '200':
+          description: Zalogowano poprawnie (zwraca token, csrf_token i dane użytkownika)
+        '401':
+          description: Nieprawidłowe poświadczenia
+
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Wylogowanie bieżącej sesji
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      responses:
+        '200':
+          description: Wylogowano
+
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      summary: Informacje o zalogowanym użytkowniku i ustawieniach UI
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      responses:
+        '200':
+          description: Dane użytkownika
+        '401':
+          description: Brak ważnej sesji
+
+  /api/auth/sessions:
+    get:
+      tags: [Sessions]
+      summary: Lista aktywnych sesji urządzeń zalogowanego użytkownika
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      responses:
+        '200':
+          description: Lista aktywnych sesji (bez wrażliwych hashy tokenów)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SessionInfo'
+
+  /api/auth/sessions/{session_id}:
+    delete:
+      tags: [Sessions]
+      summary: Zdalne unieważnienie wybranej sesji urządzenia
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Sesja została unieważniona
+        '400':
+          description: Nieprawidłowy UUID sesji
+        '404':
+          description: Nie znaleziono sesji
+
+  /api/auth/account/export:
+    get:
+      tags: [Auth]
+      summary: Eksport danych konta (RODO Art. 20 — przenoszenie danych)
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      responses:
+        '200':
+          description: Załącznik JSON z metadanymi konta, profili, sesji i zadań parsera
+
+  /api/auth/account:
+    delete:
+      tags: [Auth]
+      summary: Trwałe usunięcie konta i wszystkich danych użytkownika
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      responses:
+        '200':
+          description: Konto zostało usunięte
+
+  /api/auth/profiles:
+    get:
+      tags: [Auth]
+      summary: Lista profili (pojazdów) użytkownika
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      responses:
+        '200':
+          description: Lista profili
+    post:
+      tags: [Auth]
+      summary: Utworzenie nowego profilu użytkownika
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      responses:
+        '201':
+          description: Profil utworzony
+
+  /api/auth/profiles/{profile_id}:
+    delete:
+      tags: [Auth]
+      summary: Usunięcie profilu użytkownika
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      parameters:
+        - name: profile_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Profil usunięty
+
+  /api/v1/telemetry/ingest:
+    post:
+      tags: [Telemetry]
+      summary: Idempotentny batchowy zapis telemetrii GPS z aplikacji mobilnych (offline-first)
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MobileTelemetryIngestRequest'
+      responses:
+        '201':
+          description: Paczka zapisana po raz pierwszy
+        '200':
+          description: Paczka została już wcześniej dostarczona (`duplicate=true`, `inserted=0`)
+        '400':
+          description: Błąd walidacji paczki lub współrzędnych
+        '404':
+          description: Profil nie istnieje lub nie należy do użytkownika
+        '413':
+          description: Przekroczono limit 5 MB żądania
+
+  /api/playback-day:
+    get:
+      tags: [Telemetry]
+      summary: Pobranie punktów telemetrii do odtwarzania trasy z wybranego dnia
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      parameters:
+        - name: date
+          in: query
+          required: true
+          schema:
+            type: string
+            example: "2026-12-18"
+        - name: profile_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Lista punktów wybranego dnia
+
+  /api/discovery/overview:
+    get:
+      tags: [Discovery]
+      summary: Podsumowanie odkrycia sieci dróg OSM dla profilu
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      parameters:
+        - name: profile_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Statystyki odkrycia dróg
+
+  /api/discovery/export-segments:
+    get:
+      tags: [Discovery]
+      summary: Strumieniowy eksport odwiedzonych segmentów dróg OSM (CSV / JSON / GeoJSON)
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      parameters:
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [csv, json, geojson]
+            default: csv
+        - name: profile_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: unit_id
+          in: query
+          schema:
+            type: integer
+        - name: street_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Plik ze wszystkimi odwiedzonymi segmentami
+
+  /api/parser/upload:
+    post:
+      tags: [Parser]
+      summary: Przesłanie plików GPS (NMEA/CSV/GPX/TXT) do kolejki parsowania w tle
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+          CSRFHeader: []
+      responses:
+        '200':
+          description: Zadanie przyjęte do przetworzenia
+
+  /api/parser/jobs:
+    get:
+      tags: [Parser]
+      summary: Lista zadań parsera dla zalogowanego użytkownika
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      responses:
+        '200':
+          description: Statusy zadań parsera
+
+  /api/route/plan:
+    post:
+      tags: [Routing]
+      summary: Wyznaczanie trasy i nawigacji OSRM między punktami
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Wyznaczona geometria trasy i instrukcje

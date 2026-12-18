@@ -221,6 +221,8 @@ func main() {
 			protected.Post("/auth/avatar", authService.HandleAvatar)
 			protected.Delete("/auth/avatar", authService.HandleAvatar)
 			protected.Post("/auth/logout", authService.HandleLogout)
+			protected.Get("/auth/sessions", authService.HandleListSessions)
+			protected.Delete("/auth/sessions/{session_id}", authService.HandleRevokeSession)
 			protected.Get("/auth/profiles", authService.HandleListProfiles)
 			protected.Post("/auth/profiles", authService.HandleCreateProfile)
 			protected.Delete("/auth/profiles/{profile_id}", authService.HandleDeleteProfile)
@@ -258,6 +260,7 @@ func main() {
 			protected.Post("/epochs/box-select", epochsService.HandleBoxSelectEpochs)
 			protected.Post("/epochs/translate-batch", epochsService.HandleTranslateEpochsBatch)
 			protected.Get("/playback-day", epochsService.HandlePlaybackDay)
+			protected.With(uploadLimiter.Middleware).Post("/v1/telemetry/ingest", epochsService.HandleMobileTelemetryIngest)
 
 			// Eksport danych (używany w panelu Playback)
 			protected.With(exportLimiter.Middleware).Get("/export-data", exportService.HandleExportData)

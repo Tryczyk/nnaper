@@ -115,6 +115,16 @@ function bootstrap() {
       return null;
     })
     .catch(() => {});
+
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    window.addEventListener(
+      'load',
+      () => {
+        navigator.serviceWorker.register('/web/sw.js', { scope: '/web/' }).catch(() => {});
+      },
+      { once: true }
+    );
+  }
 }
 
 if (document.readyState === 'loading') {

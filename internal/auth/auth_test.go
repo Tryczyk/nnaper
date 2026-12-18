@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/pbkdf2"
 )
 
@@ -225,5 +226,56 @@ func TestHandleExportAccountRequiresAuth(t *testing.T) {
 	svc.HandleExportAccount(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when unauthenticated, got %d", rec.Code)
+	}
+}
+
+func TestSanitizeSessionMeta(t *testing.T) {
+	name, plat := sanitizeSessionMeta("  Pixel 9 Pro  ", "Android")
+	if name != "Pixel 9 Pro" || plat != "android" {
+		t.Fatalf("unexpected sanitizeSessionMeta output: %q, %q", name, plat)
+	}
+	longName := strings.Repeat("ż", 150)
+	name2, plat2 := sanitizeSessionMeta(longName, "desktop-unknown")
+	if len([]rune(name2)) != 128 || plat2 != "web" {
+		t.Fatalf("expected rune len 128 and fallback web platform, got len=%d plat=%q", len([]rune(name2)), plat2)
+	}
+	_, plat3 := sanitizeSessionMeta("iPhone 16", "iOS")
+	if plat3 != "ios" {
+		t.Fatalf("expected ios platform, got %q", plat3)
+	}
+}
+
+func TestHandleListAndRevokeSessionsValidation(t *testing.T) {
+	svc := NewService(nil)
+
+	// Unauthenticated list -> 401
+	reqList := httptest.NewRequest(http.MethodGet, "/api/auth/sessions", nil)
+	recList := httptest.NewRecorder()
+	svc.HandleListSessions(recList, reqList)
+	if recList.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated list sessions, got %d", recList.Code)
+	}
+
+	// Unauthenticated revoke -> 401
+	reqRevokeNoAuth := httptest.NewRequest(http.MethodDelete, "/api/auth/sessions/11111111-2222-3333-4444-555555555555", nil)
+	recRevokeNoAuth := httptest.NewRecorder()
+	svc.HandleRevokeSession(recRevokeNoAuth, reqRevokeNoAuth)
+	if recRevokeNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated revoke session, got %d", recRevokeNoAuth.Code)
+	}
+
+	// Authenticated with invalid session UUID -> 400
+	r := chi.NewRouter()
+	r.Delete("/api/auth/sessions/{session_id}", svc.HandleRevokeSession)
+	reqInvalid := httptest.NewRequest(http.MethodDelete, "/api/auth/sessions/not-a-uuid", nil)
+	ctx := context.WithValue(reqInvalid.Context(), UserContextKey, &User{
+		UserID:   "11111111-2222-3333-4444-555555555555",
+		Username: "tester",
+		Role:     RoleUser,
+	})
+	recInvalid := httptest.NewRecorder()
+	r.ServeHTTP(recInvalid, reqInvalid.WithContext(ctx))
+	if recInvalid.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid session UUID, got %d (%s)", recInvalid.Code, recInvalid.Body.String())
 	}
 }

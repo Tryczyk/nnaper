@@ -88,3 +88,32 @@ func TestLoadConfigUploadDirOverrideAndFallback(t *testing.T) {
 		t.Fatalf("expected fallback UploadDir %q, got %q", fallback, got)
 	}
 }
+
+func TestLoadConfigMobileCORSSchemes(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("CORS_ORIGINS", "https://nnaper.example.com")
+	t.Setenv("CORS_ALLOW_MOBILE_SCHEMES", "")
+
+	cfg := LoadConfig()
+	has := func(origin string) bool {
+		for _, o := range cfg.CORSOrigins {
+			if o == origin {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{"https://nnaper.example.com", "capacitor://localhost", "https://localhost", "ionic://localhost"} {
+		if !has(want) {
+			t.Fatalf("expected CORSOrigins to include %q, got %v", want, cfg.CORSOrigins)
+		}
+	}
+
+	t.Setenv("CORS_ALLOW_MOBILE_SCHEMES", "false")
+	cfgDisabled := LoadConfig()
+	for _, o := range cfgDisabled.CORSOrigins {
+		if o == "capacitor://localhost" || o == "ionic://localhost" {
+			t.Fatalf("did not expect mobile scheme %q when disabled", o)
+		}
+	}
+}
