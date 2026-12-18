@@ -39,6 +39,8 @@ type Config struct {
 	GlobalGeocoderURL      string
 	GlobalOSRMURL          string
 	LocalRegionBbox        string
+	LogFormat              string
+	DiagnosticsToken       string
 }
 
 func LoadConfig() *Config {
@@ -249,6 +251,12 @@ func LoadConfig() *Config {
 		localRegionBbox = "14.05,48.95,24.20,54.90"
 	}
 
+	logFormat := strings.ToLower(strings.TrimSpace(os.Getenv("LOG_FORMAT")))
+	if logFormat != "json" {
+		logFormat = "text"
+	}
+	diagnosticsToken := strings.TrimSpace(os.Getenv("DIAGNOSTICS_TOKEN"))
+
 	return &Config{
 		Port:                   port,
 		DBURL:                  dbURL,
@@ -278,6 +286,8 @@ func LoadConfig() *Config {
 		GlobalGeocoderURL:      globalGeocoderURL,
 		GlobalOSRMURL:          globalOSRMURL,
 		LocalRegionBbox:        localRegionBbox,
+		LogFormat:              logFormat,
+		DiagnosticsToken:       diagnosticsToken,
 	}
 }
 

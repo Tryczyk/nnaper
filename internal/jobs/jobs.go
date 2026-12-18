@@ -170,6 +170,41 @@ func NewManager(pool *pgxpool.Pool, cfg *config.Config, tilesService *tiles.Serv
 	return mgr
 }
 
+type QueueStats struct {
+	Total         int `json:"total"`
+	Queued        int `json:"queued"`
+	Running       int `json:"running"`
+	Done          int `json:"done"`
+	Error         int `json:"error"`
+	PersistBuffer int `json:"persist_buffer"`
+}
+
+// QueueStats zwraca aktualne statystyki kolejki zadań parsera bez ujawniania danych użytkowników.
+func (m *Manager) QueueStats() QueueStats {
+	if m == nil {
+		return QueueStats{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	stats := QueueStats{
+		Total:         len(m.jobs),
+		PersistBuffer: len(m.persistCh),
+	}
+	for _, j := range m.jobs {
+		switch j.Status {
+		case "queued":
+			stats.Queued++
+		case "running":
+			stats.Running++
+		case "done":
+			stats.Done++
+		case "error":
+			stats.Error++
+		}
+	}
+	return stats
+}
+
 // Shutdown cancels active parsing jobs and drains ordered DB persistence cleanly.
 func (m *Manager) Shutdown(timeout time.Duration) {
 	if m == nil {

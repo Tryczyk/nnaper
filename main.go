@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -131,12 +134,14 @@ func main() {
 	uploadLimiter := httpx.NewRateLimiter(12, 4)
 	exportLimiter := httpx.NewRateLimiter(12, 4)
 
+	appLogger := httpx.NewLogger(cfg.LogFormat)
+
 	// Konfiguracja routera Chi
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
 	r.Use(httpx.TrustedRealIP(cfg.TrustedProxies))
-	r.Use(middleware.Logger)
+	r.Use(httpx.SlogRequestLogger(appLogger))
 	r.Use(middleware.Recoverer)
 
 	// Konfiguracja CORS
@@ -166,6 +171,37 @@ func main() {
 				return
 			}
 			httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ready", "db": "ok"})
+		})
+		api.Get("/internal/diagnostics", func(w http.ResponseWriter, r *http.Request) {
+			if !authorizeDiagnosticsRequest(r, cfg.DiagnosticsToken) {
+				httpx.WriteError(w, http.StatusForbidden, "Brak dostępu do diagnostyki wewnętrznej.")
+				return
+			}
+			pgStat := database.Pool.Stat()
+			tileEntries, tileBytes := tilesService.CacheStats()
+			featEntries, featBytes := featuresService.CacheStats()
+			httpx.WriteJSON(w, http.StatusOK, map[string]any{
+				"status": "ok",
+				"pg_pool": map[string]any{
+					"acquire_count":  pgStat.AcquireCount(),
+					"acquired_conns": pgStat.AcquiredConns(),
+					"idle_conns":     pgStat.IdleConns(),
+					"total_conns":    pgStat.TotalConns(),
+					"max_conns":      pgStat.MaxConns(),
+				},
+				"caches": map[string]any{
+					"routing": routingService.CacheStats(),
+					"tiles": map[string]any{
+						"entries": tileEntries,
+						"bytes":   tileBytes,
+					},
+					"features": map[string]any{
+						"entries": featEntries,
+						"bytes":   featBytes,
+					},
+				},
+				"parser_queue": jobsManager.QueueStats(),
+			})
 		})
 		api.With(authLimiter.Middleware).Post("/auth/register", authService.HandleRegister)
 		api.With(authLimiter.Middleware).Post("/auth/login", authService.HandleLogin)
@@ -335,4 +371,26 @@ func main() {
 	}
 
 	log.Println("[NNAPER] Serwer zatrzymany.")
+}
+
+func authorizeDiagnosticsRequest(r *http.Request, expectedToken string) bool {
+	if expectedToken != "" {
+		provided := strings.TrimSpace(r.Header.Get("X-Diagnostics-Token"))
+		if provided == "" {
+			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+			if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
+				provided = strings.TrimSpace(authHdr[7:])
+			}
+		}
+		if len(provided) == 0 || len(provided) != len(expectedToken) {
+			return false
+		}
+		return subtle.ConstantTimeCompare([]byte(provided), []byte(expectedToken)) == 1
+	}
+
+	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" {
+		return false
+	}
+	ip := net.ParseIP(httpx.ClientIP(r))
+	return ip != nil && ip.IsLoopback()
 }

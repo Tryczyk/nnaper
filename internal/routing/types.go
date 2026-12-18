@@ -58,6 +58,30 @@ func (s *Service) InvalidateUserTraversed(userID string) {
 	s.traversedCache.InvalidatePrefix(userID + "|")
 }
 
+// CacheMetrics przechowuje statystyki rozmiaru pojedynczej pamięci podręcznej LRU.
+type CacheMetrics struct {
+	Entries int   `json:"entries"`
+	Bytes   int64 `json:"bytes"`
+}
+
+// CacheStats zwraca aktualne metryki pamięci podręcznych serwisu trasowania.
+func (s *Service) CacheStats() map[string]CacheMetrics {
+	out := make(map[string]CacheMetrics, 3)
+	if s == nil {
+		return out
+	}
+	if s.subgraphCache != nil {
+		out["subgraph"] = CacheMetrics{Entries: s.subgraphCache.Len(), Bytes: s.subgraphCache.Bytes()}
+	}
+	if s.traversedCache != nil {
+		out["traversed"] = CacheMetrics{Entries: s.traversedCache.Len(), Bytes: s.traversedCache.Bytes()}
+	}
+	if s.globalCache != nil {
+		out["global"] = CacheMetrics{Entries: s.globalCache.Len(), Bytes: s.globalCache.Bytes()}
+	}
+	return out
+}
+
 // ConfigureGlobalFallback konfiguruje globalny routing OSRM poza lokalnym regionem.
 func (s *Service) ConfigureGlobalFallback(globalOSRMURL string, localBbox [4]float64) {
 	cleaned := strings.TrimRight(strings.TrimSpace(globalOSRMURL), "/")

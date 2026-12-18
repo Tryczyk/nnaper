@@ -51,6 +51,14 @@ func (s *Service) ClearUserCache(userID string) {
 	s.cache.InvalidatePrefix("u:" + userID + "|")
 }
 
+// CacheStats zwraca liczbę wpisów oraz szacowane zużycie pamięci cache kafelków tras.
+func (s *Service) CacheStats() (int, int64) {
+	if s == nil || s.cache == nil {
+		return 0, 0
+	}
+	return s.cache.Len(), s.cache.Bytes()
+}
+
 func (s *Service) HandleClearCache(w http.ResponseWriter, r *http.Request) {
 	userID := auth.GetAuthUserID(r.Context(), s.pool, "", r.Header.Get("Authorization"))
 	if userID == "" {
