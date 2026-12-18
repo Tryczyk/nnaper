@@ -145,6 +145,8 @@ func (s *Service) HandleExportAccount(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	RecordSecurityEvent(ctx, s.pool, r, user.UserID, "account_exported", nil)
+
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="nnaper_account_data_%s.json"`, user.UserID))

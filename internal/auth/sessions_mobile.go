@@ -112,6 +112,10 @@ func (s *Service) HandleRevokeSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	RecordSecurityEvent(r.Context(), s.pool, r, user.UserID, "session_revoked", map[string]any{
+		"session_id": sessionID,
+	})
+
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{
 		"status": "ok",
 	})

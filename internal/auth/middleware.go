@@ -152,11 +152,11 @@ func GetUserFromToken(ctx context.Context, pool *pgxpool.Pool, rawToken string) 
 	var u User
 	var email, avatar *string
 	err := pool.QueryRow(ctx, `
-		SELECT u.user_id::text, u.username, u.email, u.avatar_url, COALESCE(u.role, 'user'), u.created_at, s.csrf_token
+		SELECT u.user_id::text, u.username, u.email, u.avatar_url, COALESCE(u.role, 'user'), COALESCE(u.totp_enabled, FALSE), u.created_at, s.csrf_token
 		FROM user_sessions s
 		JOIN users u ON s.user_id = u.user_id
 		WHERE s.token_hash = $1 AND s.expires_at > CURRENT_TIMESTAMP
-	`, tokenHash).Scan(&u.UserID, &u.Username, &email, &avatar, &u.Role, &u.CreatedAt, &u.CSRFToken)
+	`, tokenHash).Scan(&u.UserID, &u.Username, &email, &avatar, &u.Role, &u.TOTPEnabled, &u.CreatedAt, &u.CSRFToken)
 
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

@@ -33,15 +33,16 @@ const (
 var dummyPasswordHash = HashPassword("nnaper-dummy-timing-shield-2026!")
 
 type User struct {
-	UserID     string    `json:"user_id"`
-	Username   string    `json:"username"`
-	Email      *string   `json:"email"`
-	AvatarURL  *string   `json:"avatar_url"`
-	Role       string    `json:"role"`
-	CreatedAt  time.Time `json:"created_at"`
-	CSRFToken  string    `json:"-"`
-	AuthMethod string    `json:"-"`
-	TokenHash  string    `json:"-"`
+	UserID      string    `json:"user_id"`
+	Username    string    `json:"username"`
+	Email       *string   `json:"email"`
+	AvatarURL   *string   `json:"avatar_url"`
+	Role        string    `json:"role"`
+	TOTPEnabled bool      `json:"totp_enabled"`
+	CreatedAt   time.Time `json:"created_at"`
+	CSRFToken   string    `json:"-"`
+	AuthMethod  string    `json:"-"`
+	TokenHash   string    `json:"-"`
 }
 
 type Profile struct {

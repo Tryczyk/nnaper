@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -127,11 +128,12 @@ func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		"token":      rawToken,
 		"csrf_token": csrfToken,
 		"user": map[string]any{
-			"user_id":    userID,
-			"username":   username,
-			"email":      normalizedEmail,
-			"avatar_url": avatarURL,
-			"role":       role,
+			"user_id":      userID,
+			"username":     username,
+			"email":        normalizedEmail,
+			"avatar_url":   avatarURL,
+			"role":         role,
+			"totp_enabled": false,
 		},
 	})
 }
@@ -140,6 +142,8 @@ func (s *Service) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	type reqBody struct {
 		Username   string `json:"username"`
 		Password   string `json:"password"`
+		TotpCode   string `json:"totp_code"`
+		BackupCode string `json:"backup_code"`
 		DeviceName string `json:"device_name"`
 		Platform   string `json:"platform"`
 	}
@@ -163,12 +167,14 @@ func (s *Service) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	var u User
-	var pwHash string
+	var pwHash, totpSecret string
+	var backupHashes []string
 	err := s.pool.QueryRow(ctx, `
-		SELECT user_id::text, username, email, password_hash, avatar_url, COALESCE(role, 'user'), created_at
+		SELECT user_id::text, username, email, password_hash, avatar_url, COALESCE(role, 'user'),
+		       COALESCE(totp_enabled, FALSE), COALESCE(totp_secret, ''), COALESCE(totp_backup_hashes, '{}'::text[]), created_at
 		FROM users
 		WHERE LOWER(username) = LOWER($1) OR (email IS NOT NULL AND LOWER(email) = LOWER($1))
-	`, ident).Scan(&u.UserID, &u.Username, &u.Email, &pwHash, &u.AvatarURL, &u.Role, &u.CreatedAt)
+	`, ident).Scan(&u.UserID, &u.Username, &u.Email, &pwHash, &u.AvatarURL, &u.Role, &u.TOTPEnabled, &totpSecret, &backupHashes, &u.CreatedAt)
 
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -182,8 +188,57 @@ func (s *Service) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !VerifyPassword(password, pwHash) {
+		RecordSecurityEvent(ctx, s.pool, r, u.UserID, "login_failed", nil)
 		httpx.WriteError(w, http.StatusUnauthorized, "Nieprawidłowa nazwa użytkownika lub hasło.")
 		return
+	}
+
+	usedBackupCode := false
+	if u.TOTPEnabled {
+		codeInput := strings.TrimSpace(req.TotpCode)
+		backupInput := strings.TrimSpace(req.BackupCode)
+		if codeInput == "" && backupInput == "" {
+			httpx.WriteJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":         "Wymagany kod weryfikacji dwuskładnikowej (2FA).",
+				"detail":        "Wymagany kod weryfikacji dwuskładnikowej (2FA).",
+				"code":          "TOTP_REQUIRED",
+				"totp_required": true,
+			})
+			return
+		}
+		ok := false
+		if codeInput != "" && VerifyTOTPCode(totpSecret, codeInput, time.Now().UTC()) {
+			ok = true
+		} else if candidate := backupInput; candidate != "" {
+			if matched, remaining := consumeBackupCode(backupHashes, candidate); matched {
+				ok = true
+				usedBackupCode = true
+				_, _ = s.pool.Exec(ctx, `
+					UPDATE users SET totp_backup_hashes = $1, updated_at = CURRENT_TIMESTAMP
+					WHERE user_id = $2::uuid
+				`, remaining, u.UserID)
+			}
+		} else if codeInput != "" {
+			// Also allow entering backup code into the primary 2FA code field for convenience.
+			if matched, remaining := consumeBackupCode(backupHashes, codeInput); matched {
+				ok = true
+				usedBackupCode = true
+				_, _ = s.pool.Exec(ctx, `
+					UPDATE users SET totp_backup_hashes = $1, updated_at = CURRENT_TIMESTAMP
+					WHERE user_id = $2::uuid
+				`, remaining, u.UserID)
+			}
+		}
+		if !ok {
+			RecordSecurityEvent(ctx, s.pool, r, u.UserID, "login_2fa_failed", nil)
+			httpx.WriteJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":         "Nieprawidłowy kod weryfikacji 2FA.",
+				"detail":        "Nieprawidłowy kod weryfikacji 2FA.",
+				"code":          "TOTP_INVALID",
+				"totp_required": true,
+			})
+			return
+		}
 	}
 
 	// Transparently upgrade legacy 100k PBKDF2 hashes to 600k on successful login.
@@ -200,17 +255,24 @@ func (s *Service) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	RecordSecurityEvent(ctx, s.pool, r, u.UserID, "login", map[string]any{
+		"two_factor":  u.TOTPEnabled,
+		"backup_used": usedBackupCode,
+		"platform":    strings.TrimSpace(req.Platform),
+	})
+
 	s.setSessionCookies(w, rawToken, csrfToken)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"status":     "ok",
 		"token":      rawToken,
 		"csrf_token": csrfToken,
 		"user": map[string]any{
-			"user_id":    u.UserID,
-			"username":   u.Username,
-			"email":      u.Email,
-			"avatar_url": u.AvatarURL,
-			"role":       u.Role,
+			"user_id":      u.UserID,
+			"username":     u.Username,
+			"email":        u.Email,
+			"avatar_url":   u.AvatarURL,
+			"role":         u.Role,
+			"totp_enabled": u.TOTPEnabled,
 		},
 	})
 }
@@ -233,11 +295,12 @@ func (s *Service) HandleMe(w http.ResponseWriter, r *http.Request) {
 		"authenticated": true,
 		"csrf_token":    user.CSRFToken,
 		"user": map[string]any{
-			"user_id":    user.UserID,
-			"username":   user.Username,
-			"email":      user.Email,
-			"avatar_url": user.AvatarURL,
-			"role":       user.Role,
+			"user_id":      user.UserID,
+			"username":     user.Username,
+			"email":        user.Email,
+			"avatar_url":   user.AvatarURL,
+			"role":         user.Role,
+			"totp_enabled": user.TOTPEnabled,
 		},
 	})
 }
