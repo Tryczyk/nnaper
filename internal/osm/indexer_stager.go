@@ -49,7 +49,7 @@ func newOSMBatchStager(ctx context.Context, tx pgx.Tx) (*osmBatchStager, error) 
 			oneway SMALLINT, highway TEXT, name TEXT, road_ref TEXT,
 			length_m DOUBLE PRECISION, speed_kmh DOUBLE PRECISION, duration_s DOUBLE PRECISION,
 			is_roundabout BOOLEAN, speed_bumps INT, crossings INT,
-			traffic_signals INT, is_intersection BOOLEAN, wkt TEXT
+			traffic_signals INT, is_intersection BOOLEAN, access_restricted BOOLEAN, wkt TEXT
 		) ON COMMIT DROP;
 	`); err != nil {
 		return nil, fmt.Errorf("tworzenie tabel tymczasowych OSM: %w", err)
@@ -203,21 +203,21 @@ func (s *osmBatchStager) flushEdges() error {
 	cols := []string{
 		"osm_way_id", "source_node", "target_node", "oneway", "highway", "name",
 		"road_ref", "length_m", "speed_kmh", "duration_s", "is_roundabout",
-		"speed_bumps", "crossings", "traffic_signals", "is_intersection", "wkt",
+		"speed_bumps", "crossings", "traffic_signals", "is_intersection", "access_restricted", "wkt",
 	}
 	if _, err := s.tx.CopyFrom(s.ctx, pgx.Identifier{"_stg_edges"}, cols, pgx.CopyFromSlice(len(s.edgeBuf), func(i int) ([]any, error) {
 		r := s.edgeBuf[i]
 		return []any{
 			r.osmWayID, r.sourceNode, r.targetNode, r.oneway, r.highway, r.name,
 			r.roadRef, r.lengthM, r.speedKMH, r.durationS, r.isRoundabout,
-			r.speedBumps, r.crossings, r.trafficSignals, r.isIntersection, r.wkt,
+			r.speedBumps, r.crossings, r.trafficSignals, r.isIntersection, r.accessRestricted, r.wkt,
 		}, nil
 	})); err != nil {
 		return fmt.Errorf("COPY _stg_edges: %w", err)
 	}
 	if _, err := s.tx.Exec(s.ctx, `
-		INSERT INTO osm_road_edges (osm_way_id, source_node, target_node, oneway, highway, name, road_ref, length_m, speed_kmh, duration_s, is_roundabout, speed_bumps, crossings, traffic_signals, is_intersection, geom)
-		SELECT osm_way_id, source_node, target_node, oneway, LEFT(highway, 32), name, NULLIF(road_ref, ''), length_m, speed_kmh, duration_s, is_roundabout, speed_bumps, crossings, traffic_signals, is_intersection, ST_GeomFromText(wkt, 4326)
+		INSERT INTO osm_road_edges (osm_way_id, source_node, target_node, oneway, highway, name, road_ref, length_m, speed_kmh, duration_s, is_roundabout, speed_bumps, crossings, traffic_signals, is_intersection, access_restricted, geom)
+		SELECT osm_way_id, source_node, target_node, oneway, LEFT(highway, 32), name, NULLIF(road_ref, ''), length_m, speed_kmh, duration_s, is_roundabout, speed_bumps, crossings, traffic_signals, is_intersection, access_restricted, ST_GeomFromText(wkt, 4326)
 		FROM _stg_edges;
 		TRUNCATE _stg_edges;
 	`); err != nil {

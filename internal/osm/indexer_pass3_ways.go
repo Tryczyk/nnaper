@@ -160,6 +160,7 @@ func runIndexPass3Ways(
 			speedKMH := parseRoadSpeed(hw, w.Tags["maxspeed"])
 			oneway := parseOneway(w.Tags, hw)
 			isRoundabout := w.Tags["junction"] == "roundabout" || w.Tags["junction"] == "circular"
+			accessRestricted := IsRestrictedRoadAccess(w.Tags)
 
 			segStart := 0
 			for i := 1; i < len(validNodeIDs); i++ {
@@ -224,9 +225,10 @@ func runIndexPass3Ways(
 					isRoundabout:   isRoundabout,
 					speedBumps:     bumps,
 					crossings:      crossings,
-					trafficSignals: signals,
-					isIntersection: isInter,
-					wkt:            lineStringWKT(segCoords),
+					trafficSignals:   signals,
+					isIntersection:   isInter,
+					accessRestricted: accessRestricted,
+					wkt:              lineStringWKT(segCoords),
 				}); err != nil {
 					pass3Err = err
 					return

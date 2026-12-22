@@ -84,8 +84,9 @@ type roadEdgeRecord struct {
 	speedBumps     int
 	crossings      int
 	trafficSignals int
-	isIntersection bool
-	wkt            string
+	isIntersection   bool
+	accessRestricted bool
+	wkt              string
 }
 
 const (
@@ -132,6 +133,9 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 		if edgeCount > 0 && (infraCount > 0 || poiCount > 0 || addrCount > 0) {
 			log.Printf("[OSM INDEXER] Indeks PostGIS dla %s jest aktualny (v%d, infra=%d, poi=%d, adresy=%d, krawędzie=%d).",
 				fileName, existingParserVer, infraCount, poiCount, addrCount, edgeCount)
+			if err := EnsureRoadAccessBackfilled(ctx, pool, pbfPath); err != nil {
+				log.Printf("[OSM INDEXER WARNING] Backfill access_restricted: %v", err)
+			}
 			return EnsureBoundariesIndexed(ctx, pool, pbfPath)
 		}
 	}
@@ -158,7 +162,8 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 			SET LOCAL work_mem = '64MB';
 			SET LOCAL maintenance_work_mem = '256MB';
 			TRUNCATE TABLE osm_infrastructure, osm_pois, osm_addresses, osm_road_edges,
-			               osm_road_edge_admin, osm_streets, osm_admin_units, profile_road_coverage, user_road_coverage
+			               osm_road_edge_admin, osm_streets, osm_admin_units, profile_road_coverage, user_road_coverage,
+			               osm_discovery_grid_chunks, osm_discovery_grid_meta
 			RESTART IDENTITY CASCADE;
 		`); err != nil {
 			return fmt.Errorf("błąd czyszczenia tabel OSM: %w", err)
@@ -212,11 +217,12 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 		}
 
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO osm_import_meta (file_name, file_size, parser_version, imported_at)
-			VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+			INSERT INTO osm_import_meta (file_name, file_size, parser_version, access_backfilled, imported_at)
+			VALUES ($1, $2, $3, TRUE, CURRENT_TIMESTAMP)
 			ON CONFLICT (file_name) DO UPDATE SET
 				file_size = EXCLUDED.file_size,
 				parser_version = EXCLUDED.parser_version,
+				access_backfilled = TRUE,
 				imported_at = CURRENT_TIMESTAMP
 		`, fileName, fileSize, currentParserVersion); err != nil {
 			return fmt.Errorf("błąd zapisu osm_import_meta: %w", err)
