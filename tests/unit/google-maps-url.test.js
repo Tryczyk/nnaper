@@ -78,4 +78,25 @@ describe('routing/google-maps-url', () => {
     expect(parsed[0].lat).toBeCloseTo(54.38, 3);
     expect(parsed[parsed.length - 1].lat).toBeCloseTo(54.38, 3);
   });
+
+  it('builds a shaped Google Maps URL for an open (non-loop) recreational route', () => {
+    const openPoly = [
+      [18.6000, 54.3500],
+      [18.5800, 54.3800],
+      [18.5500, 54.4100],
+      [18.5300, 54.4500],
+      [18.5305, 54.5189]
+    ];
+    const url = buildGoogleMapsRouteUrl(
+      [
+        { lat: 54.35, lon: 18.6 },
+        { lat: 54.5189, lon: 18.5305 }
+      ],
+      { coordinates: openPoly }
+    );
+    const parsed = parseGoogleMapsRouteUrl(url);
+    expect(parsed.length).toBeGreaterThan(2);
+    expect(parsed[0].lat).toBeCloseTo(54.35, 3);
+    expect(parsed[parsed.length - 1].lat).toBeCloseTo(54.5189, 3);
+  });
 });

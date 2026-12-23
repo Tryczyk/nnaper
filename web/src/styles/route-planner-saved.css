@@ -45,6 +45,17 @@
   gap: 8px;
 }
 
+.route-auto-export-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.route-auto-export-row[hidden] {
+  display: none;
+}
+
 .route-auto-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -1,3 +1,4 @@
+import { copyTextToClipboard, showToast } from '../../core/dom.js';
 import { events, EVENTS } from '../../core/events.js';
 import { readJSON, removeKey } from '../../core/storage.js';
 import { buildGoogleMapsRouteUrl, parseGoogleMapsRouteUrl } from './google-maps-url.js';
@@ -137,18 +138,28 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     if (btnRouteStartNav) btnRouteStartNav.disabled = !ready;
     if (btnRouteSimNav) btnRouteSimNav.disabled = !ready;
     if (btnRouteSaveOffline) btnRouteSaveOffline.disabled = !ready;
+    avoidControls?.setAutoExportVisible?.(Boolean(ready && lastCalculatedPlannedRoute?.isAuto));
   }
 
-  function updateGoogleMapsOutputIfVisible() {
-    if (!routeGoogleOutput || routeGoogleOutput.style.display === 'none') return;
+  function buildActiveGoogleMapsUrl() {
     let sourcePlaces = inlineRouteState.points.map((p) => p?.place).filter(Boolean);
     if (sourcePlaces.length < 2 && Array.isArray(lastCalculatedPlannedRoute?.points)) {
       sourcePlaces = lastCalculatedPlannedRoute.points;
     }
-    const url = buildGoogleMapsRouteUrl(sourcePlaces, {
+    return buildGoogleMapsRouteUrl(sourcePlaces, {
       coordinates: lastCalculatedPlannedRoute?.coordinates,
       legs: lastCalculatedPlannedRoute?.segmentRoutes
     });
+  }
+
+  function updateGoogleMapsOutputIfVisible(forceVisibility) {
+    if (!routeGoogleOutput) return;
+    const url = buildActiveGoogleMapsUrl();
+    if (typeof forceVisibility === 'boolean') {
+      routeGoogleOutput.style.display = (forceVisibility && url) ? 'block' : 'none';
+    } else if (routeGoogleOutput.style.display === 'none') {
+      return;
+    }
     if (routeGoogleUrl) routeGoogleUrl.value = url || '';
     if (btnOpenGoogleUrl) {
       if (url) btnOpenGoogleUrl.href = url;
@@ -258,11 +269,12 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       onRouteResolved: (resolved) => {
         lastCalculatedPlannedRoute = resolved;
         syncNavButtonsState();
-        updateGoogleMapsOutputIfVisible();
+        updateGoogleMapsOutputIfVisible(true);
       },
       onRouteCleared: () => {
         lastCalculatedPlannedRoute = null;
         syncNavButtonsState();
+        updateGoogleMapsOutputIfVisible(false);
       }
     });
   }
@@ -310,6 +322,26 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
         inlineRouteState.points = [validPts[0], validPts[validPts.length - 1]];
       }
       await calculateInlineRoute(true);
+    },
+    onOpenAutoGoogleMaps: () => {
+      const url = buildActiveGoogleMapsUrl();
+      if (!url) {
+        if (routePlannerStats) routePlannerStats.textContent = 'Najpierw wygeneruj trasę rekreacyjną.';
+        return;
+      }
+      updateGoogleMapsOutputIfVisible(true);
+      window.open(url, '_blank', 'noopener,noreferrer');
+    },
+    onCopyAutoGoogleMaps: () => {
+      const url = buildActiveGoogleMapsUrl();
+      if (!url) {
+        if (routePlannerStats) routePlannerStats.textContent = 'Najpierw wygeneruj trasę rekreacyjną.';
+        return;
+      }
+      updateGoogleMapsOutputIfVisible(true);
+      copyTextToClipboard(url)
+        .then(() => showToast('Skopiowano link Google Maps trasy rekreacyjnej'))
+        .catch(() => {});
     }
   });
 
