@@ -20,9 +20,9 @@ function buildGlobalVectorLayers() {
     ['global-alt-rail', 'transportation', 'line', ['in', 'class', 'rail', 'transit'], { 'line-color': '#cbd5e1', 'line-width': 1.6, 'line-dasharray': [3, 2], 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
     ['global-alt-ferry', 'transportation', 'line', ['==', 'class', 'ferry'], { 'line-color': '#67e8f9', 'line-width': 1.4, 'line-dasharray': [3, 2], 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
     ['global-boundary', 'boundary', 'line', null, { 'line-color': '#ec4899', 'line-width': 1.4, 'line-dasharray': [4, 2], 'line-opacity': 0.55 }, {}],
-    ['global-labels-streets', 'transportation_name', 'symbol', null, { 'text-color': '#f8fafc', 'text-halo-color': '#090d16', 'text-halo-width': 1.8, 'text-halo-blur': 0.35 }, { 'symbol-placement': 'line', 'symbol-spacing': 320, 'text-max-angle': 30, 'text-field': ['get', 'name'], 'text-size': ['interpolate', ['linear'], ['zoom'], 12, 11.5, 15, 13.5, 18, 15.5], 'text-letter-spacing': 0.02, 'text-font': ['Overpass SemiBold'] }],
-    ['global-labels-places', 'place', 'symbol', ['in', 'class', 'town', 'village', 'hamlet', 'suburb'], { 'text-color': '#f1f5f9', 'text-halo-color': '#020617', 'text-halo-width': 2.0, 'text-halo-blur': 0.45 }, { 'text-field': ['get', 'name'], 'text-size': ['interpolate', ['linear'], ['zoom'], 9, ['match', ['get', 'class'], 'town', 13, 'suburb', 12, 11.5], 13, ['match', ['get', 'class'], 'town', 16, 'suburb', 14, 13], 16, ['match', ['get', 'class'], 'town', 18, 'suburb', 15.5, 14.5]], 'text-letter-spacing': 0.02, 'text-max-width': 9, 'text-font': ['Overpass SemiBold'] }],
-    ['global-labels-cities', 'place', 'symbol', ['==', 'class', 'city'], { 'text-color': '#ffffff', 'text-halo-color': '#020617', 'text-halo-width': 2.3, 'text-halo-blur': 0.5 }, { 'text-field': ['get', 'name'], 'text-size': ['interpolate', ['linear'], ['zoom'], 6, 13.5, 10, 17, 13, 21], 'text-letter-spacing': 0.04, 'text-padding': 4, 'text-font': ['Overpass Bold'] }]
+    ['global-labels-streets', 'transportation_name', 'symbol', null, { 'text-color': '#f8fafc', 'text-halo-color': '#090d16', 'text-halo-width': 2.2, 'text-halo-blur': 0.4 }, { 'symbol-placement': 'line', 'symbol-spacing': 320, 'text-max-angle': 30, 'text-field': ['get', 'name'], 'text-size': ['interpolate', ['linear'], ['zoom'], 11, 11.5, 13, 13, 15, 14.5, 18, 16.5], 'text-letter-spacing': 0.02, 'text-font': ['Overpass SemiBold'] }],
+    ['global-labels-places', 'place', 'symbol', ['in', 'class', 'town', 'village', 'hamlet', 'suburb'], { 'text-color': '#f1f5f9', 'text-halo-color': '#020617', 'text-halo-width': 2.3, 'text-halo-blur': 0.45 }, { 'text-field': ['get', 'name'], 'text-size': ['interpolate', ['linear'], ['zoom'], 9, ['match', ['get', 'class'], 'town', 13.5, 'suburb', 12.5, 12], 12, ['match', ['get', 'class'], 'town', 16.5, 'suburb', 15, 14], 16, ['match', ['get', 'class'], 'town', 19, 'suburb', 16.5, 15.5]], 'text-letter-spacing': 0.02, 'text-max-width': 9, 'text-font': ['Overpass SemiBold'] }],
+    ['global-labels-cities', 'place', 'symbol', ['==', 'class', 'city'], { 'text-color': '#ffffff', 'text-halo-color': '#020617', 'text-halo-width': 2.6, 'text-halo-blur': 0.5 }, { 'text-field': ['get', 'name'], 'text-size': ['interpolate', ['linear'], ['zoom'], 6, 14, 10, 18.5, 13, 22.5], 'text-letter-spacing': 0.04, 'text-padding': 4, 'text-font': ['Overpass Bold'] }]
   ];
   return specs.map(([id, sourceLayer, type, filter, paint, layout]) => {
     const def = { id, source: GLOBAL_BASEMAP_SOURCE_ID, 'source-layer': sourceLayer, type, layout, paint };
@@ -374,11 +374,11 @@ export function buildMapStyle() {
           'symbol-spacing': 320,
           'text-max-angle': 30,
           'text-field': ['get', 'name'],
-          'text-size': ['interpolate', ['linear'], ['zoom'], 12, 11.5, 15, 13.5, 18, 15.5],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 11, 11.5, 13, 13, 15, 14.5, 18, 16.5],
           'text-letter-spacing': 0.02,
           'text-font': ['Overpass SemiBold']
         },
-        paint: { 'text-color': '#f8fafc', 'text-halo-color': '#090d16', 'text-halo-width': 1.8, 'text-halo-blur': 0.35 }
+        paint: { 'text-color': '#f8fafc', 'text-halo-color': '#090d16', 'text-halo-width': 2.2, 'text-halo-blur': 0.4 }
       },
       {
         id: 'Granice i Etykiety/Miejscowości',
@@ -388,12 +388,12 @@ export function buildMapStyle() {
         type: 'symbol',
         layout: {
           'text-field': ['get', 'name'],
-          'text-size': ['interpolate', ['linear'], ['zoom'], 9, ['match', ['get', 'class'], 'town', 13, 'suburb', 12, 11.5], 13, ['match', ['get', 'class'], 'town', 16, 'suburb', 14, 13], 16, ['match', ['get', 'class'], 'town', 18, 'suburb', 15.5, 14.5]],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 9, ['match', ['get', 'class'], 'town', 13.5, 'suburb', 12.5, 12], 12, ['match', ['get', 'class'], 'town', 16.5, 'suburb', 15, 14], 16, ['match', ['get', 'class'], 'town', 19, 'suburb', 16.5, 15.5]],
           'text-letter-spacing': 0.02,
           'text-max-width': 9,
           'text-font': ['Overpass SemiBold']
         },
-        paint: { 'text-color': '#f1f5f9', 'text-halo-color': '#020617', 'text-halo-width': 2.0, 'text-halo-blur': 0.45 }
+        paint: { 'text-color': '#f1f5f9', 'text-halo-color': '#020617', 'text-halo-width': 2.3, 'text-halo-blur': 0.45 }
       },
       {
         id: 'Granice i Etykiety/Miasta',
@@ -403,12 +403,12 @@ export function buildMapStyle() {
         type: 'symbol',
         layout: {
           'text-field': ['get', 'name'],
-          'text-size': ['interpolate', ['linear'], ['zoom'], 6, 13.5, 10, 17, 13, 21],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 6, 14, 10, 18.5, 13, 22.5],
           'text-letter-spacing': 0.04,
           'text-padding': 4,
           'text-font': ['Overpass Bold']
         },
-        paint: { 'text-color': '#ffffff', 'text-halo-color': '#020617', 'text-halo-width': 2.3, 'text-halo-blur': 0.5 }
+        paint: { 'text-color': '#ffffff', 'text-halo-color': '#020617', 'text-halo-width': 2.6, 'text-halo-blur': 0.5 }
       }
     ]
   };

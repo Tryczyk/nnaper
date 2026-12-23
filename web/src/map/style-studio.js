@@ -427,9 +427,9 @@ export function createStyleStudioController(map, { updateTrackPaintProperty, syn
       const rawTs = raw.layout?.['text-size'];
       const defaultTs = typeof rawTs === 'number'
         ? rawTs
-        : (layerId.includes('Miasta') ? 17 : layerId.includes('Miejscowości') ? 14 : 13);
+        : (layerId.includes('Miasta') ? 18.5 : layerId.includes('Miejscowości') ? 15 : 13.5);
       const ts = saved.textSize !== undefined ? Number(saved.textSize) : defaultTs;
-      const hw = saved.haloWidth !== undefined ? Number(saved.haloWidth) : (Number(raw.paint?.['text-halo-width']) || 1.8);
+      const hw = saved.haloWidth !== undefined ? Number(saved.haloWidth) : (Number(raw.paint?.['text-halo-width']) || 2.2);
       const hc = saved.haloColor || raw.paint?.['text-halo-color'] || '#090d16';
       const tsSlider = document.getElementById('studio-text-size-slider');
       const tsVal = document.getElementById('studio-text-size-val');
@@ -543,14 +543,14 @@ export function createStyleStudioController(map, { updateTrackPaintProperty, syn
         map.setPaintProperty(layerId, 'fill-extrusion-color', defColor);
       } else if (lType === 'symbol') {
         map.setPaintProperty(layerId, 'text-color', defColor);
-        map.setLayoutProperty(layerId, 'text-size', raw.layout?.['text-size'] ?? 13);
-        map.setPaintProperty(layerId, 'text-halo-width', raw.paint?.['text-halo-width'] ?? 1.8);
+        map.setLayoutProperty(layerId, 'text-size', raw.layout?.['text-size'] ?? 13.5);
+        map.setPaintProperty(layerId, 'text-halo-width', raw.paint?.['text-halo-width'] ?? 2.2);
         map.setPaintProperty(layerId, 'text-halo-color', raw.paint?.['text-halo-color'] ?? '#090d16');
         const mirrorId = GLOBAL_LAYER_MIRROR[layerId];
         if (mirrorId && map.getLayer(mirrorId)) {
           map.setPaintProperty(mirrorId, 'text-color', defColor);
-          map.setLayoutProperty(mirrorId, 'text-size', raw.layout?.['text-size'] ?? 13);
-          map.setPaintProperty(mirrorId, 'text-halo-width', raw.paint?.['text-halo-width'] ?? 1.8);
+          map.setLayoutProperty(mirrorId, 'text-size', raw.layout?.['text-size'] ?? 13.5);
+          map.setPaintProperty(mirrorId, 'text-halo-width', raw.paint?.['text-halo-width'] ?? 2.2);
           map.setPaintProperty(mirrorId, 'text-halo-color', raw.paint?.['text-halo-color'] ?? '#090d16');
         }
       }

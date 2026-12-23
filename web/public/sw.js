@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'nnaper-shell-v2';
+const SHELL_CACHE = 'nnaper-shell-v3';
 const SHELL_URLS = ['/web/', '/web/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {

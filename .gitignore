@@ -19,6 +19,9 @@ data/
 
 # Dane map i kafelki wektorowe
 *.pbf
+!glyphs/
+!glyphs/**/
+!glyphs/**/*.pbf
 *.pmtiles
 *.gz
 *.zip

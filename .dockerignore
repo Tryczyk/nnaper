@@ -5,6 +5,9 @@ node_modules/
 tests/
 plots/
 *.pbf
+!glyphs/
+!glyphs/**/
+!glyphs/**/*.pbf
 *.pmtiles
 *.osrm*
 *.exe
