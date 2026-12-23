@@ -38,7 +38,7 @@
   },
   "homepage": "https://github.com/Tryczyk/nnaper#readme",
   "dependencies": {
-    "@capacitor-community/background-geolocation": "^2.0.0",
+    "@capacitor-community/background-geolocation": "^2.0.1",
     "@capacitor/app": "^9.0.2",
     "@capacitor/core": "^9.2.0",
     "@capacitor/geolocation": "^9.0.1",
@@ -58,7 +58,7 @@
     "globals": "^16.0.0",
     "jsdom": "^29.1.1",
     "typescript": "^7.1.2",
-    "vite": "^8.3.8",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
 }
