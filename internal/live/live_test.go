@@ -564,3 +564,89 @@ func TestHandleRouteBriefingWeatherAndValidation(t *testing.T) {
 		t.Fatalf("unexpected route briefing response: %+v", resp)
 	}
 }
+
+func TestClassifyAndDeduplicateBriefingHits(t *testing.T) {
+	// Northbound Gdynia -> Gdansk corridor segment along meridian 18.55
+	route := [][2]float64{
+		{18.5500, 54.4000},
+		{18.5500, 54.4500},
+		{18.5500, 54.5000},
+	}
+
+	hits := []rawBriefingHit{
+		// 1. Unverified TRISTAR / monitoring_station without maxspeed sign -> rejected completely
+		{
+			groupKey: "speed_camera|osm:node:100",
+			category: "speed_camera",
+			name:     "Portal pomiarowy TRISTAR",
+			operator: "TRISTAR Gdynia",
+			manMade:  "monitoring_station",
+			source:   "OpenStreetMap",
+			geomType: "ST_Point",
+			lon:      18.5500, lat: 54.4100, frac: 0.1, distM: 4.0,
+		},
+		// 2. Bare OSM speed_camera node without sign (maxspeed) and without CANARD ref -> rejected
+		{
+			groupKey: "speed_camera|osm:node:101",
+			category: "speed_camera",
+			name:     "Fotoradar",
+			source:   "OpenStreetMap",
+			geomType: "ST_Point",
+			lon:      18.5501, lat: 54.4150, frac: 0.15, distM: 6.0,
+		},
+		// 3. Multi-way OPP relation split across 2 ways along the route -> merged into 1 on-route OPP
+		{
+			groupKey: normalizeEnforcementGroupKey("osm:rel:777:w0", "average_speed", "OPP Sopot", "DW468"),
+			category: "average_speed",
+			name:     "OPP Sopot",
+			roadRef:  "DW468",
+			maxspeed: "50",
+			hasSign:  true,
+			source:   "CANARD (OSM)",
+			geomType: "ST_LineString",
+			lon:      18.5500, lat: 54.4300, frac: 0.30, distM: 2.0, overlapM: 45.0,
+		},
+		{
+			groupKey: normalizeEnforcementGroupKey("osm:rel:777:w1", "average_speed", "OPP Sopot", "DW468"),
+			category: "average_speed",
+			name:     "OPP Sopot",
+			roadRef:  "DW468",
+			maxspeed: "50",
+			hasSign:  true,
+			source:   "CANARD (OSM)",
+			geomType: "ST_LineString",
+			lon:      18.5500, lat: 54.4400, frac: 0.40, distM: 2.5, overlapM: 80.0,
+		},
+		// 4. Cross-street camera at intersection facing East (90° vs northbound 0° route) -> nearby, not on_route
+		{
+			groupKey:  "speed_camera|osm:node:202",
+			category:  "speed_camera",
+			name:      "Fotoradar poprzeczny",
+			maxspeed:  "50",
+			direction: "90",
+			hasSign:   true,
+			source:    "CANARD GITD",
+			geomType:  "ST_Point",
+			lon:       18.5501, lat: 54.4600, frac: 0.60, distM: 10.0,
+		},
+		// 5. Camera on parallel side road 38m away -> nearby, not on_route
+		{
+			groupKey: "speed_camera|osm:node:203",
+			category: "speed_camera",
+			name:     "Fotoradar ulica boczna",
+			maxspeed: "50",
+			hasSign:  true,
+			source:   "CANARD GITD",
+			geomType: "ST_Point",
+			lon:      18.5506, lat: 54.4800, frac: 0.80, distM: 38.0,
+		},
+	}
+
+	onRoute, nearby := classifyAndDeduplicateBriefingHits(hits, route, 11.1)
+	if len(onRoute) != 1 || onRoute[0].Category != "average_speed" || !onRoute[0].OnRoute {
+		t.Fatalf("expected exactly 1 on-route OPP, got %+v", onRoute)
+	}
+	if len(nearby) != 2 || nearby[0].OnRoute || nearby[1].OnRoute {
+		t.Fatalf("expected 2 nearby cameras (cross-street + parallel road), got %+v", nearby)
+	}
+}

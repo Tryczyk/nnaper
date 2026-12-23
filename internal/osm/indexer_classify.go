@@ -50,7 +50,7 @@ func classifyNodeInfrastructure(tags map[string]string) (category, subtype strin
 	if enf == "traffic_signals" {
 		return "red_light", "traffic_signals"
 	}
-	if hw == "speed_camera" || enf == "maxspeed" || (tags["man_made"] == "monitoring_station" && tags["monitoring:speed"] == "yes") {
+	if hw == "speed_camera" || enf == "maxspeed" {
 		return "speed_camera", firstNonEmpty(enf, "maxspeed")
 	}
 	if tags["contact:webcam"] != "" || tags["url:webcam"] != "" ||

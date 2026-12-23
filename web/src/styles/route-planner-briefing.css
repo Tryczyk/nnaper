@@ -179,6 +179,30 @@
   color: #ffffff;
 }
 
+.route-briefing-cam-nearby {
+  opacity: 0.82;
+  border-style: dashed;
+  color: #94a3b8;
+}
+
+.route-briefing-nearby-details {
+  margin-top: 2px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  padding-top: 4px;
+}
+
+.route-briefing-nearby-summary {
+  font-size: 10px;
+  color: #94a3b8;
+  cursor: pointer;
+  user-select: none;
+  margin-bottom: 4px;
+}
+
+.route-briefing-nearby-summary:hover {
+  color: #cbd5e1;
+}
+
 /* ==================== PRZYWRÓCONE STYLE: UNIKANIE, GENERATOR, STATYSTYKI, POGODA ==================== */
 .inline-avoid-marker {
   width: 22px;

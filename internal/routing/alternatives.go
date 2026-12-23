@@ -37,7 +37,16 @@ func loadCamerasInRouteBBox(ctx context.Context, pool *pgxpool.Pool, coords [][2
 	rows, err := pool.Query(ctx, `
 		SELECT ST_X(ST_Centroid(geom)), ST_Y(ST_Centroid(geom))
 		FROM osm_infrastructure
-		WHERE category IN ('speed_camera', 'average_speed', 'average_speed_point', 'red_light')
+		WHERE category IN ('speed_camera', 'average_speed', 'red_light')
+		  AND COALESCE(tags->>'man_made', '') <> 'monitoring_station'
+		  AND COALESCE(tags->>'operator', '') !~* 'tristar|gddkia|zdiz'
+		  AND (
+		    category <> 'speed_camera'
+		    OR COALESCE(maxspeed, '') <> ''
+		    OR COALESCE(tags->>'maxspeed', '') <> ''
+		    OR COALESCE(tags->>'ref:canard', '') <> ''
+		    OR COALESCE(tags->>'relation_id', '') <> ''
+		  )
 		  AND geom && ST_MakeEnvelope($1, $2, $3, $4, 4326)
 	`, minLon-pad, minLat-pad, maxLon+pad, maxLat+pad)
 	if err != nil {
@@ -59,13 +68,22 @@ func countCamerasNearRoute(coords [][2]float64, cams []speedCameraCoord) int {
 	if len(coords) < 2 || len(cams) == 0 {
 		return 0
 	}
-	cnt := 0
+	var matched []speedCameraCoord
 	for _, cam := range cams {
-		if minDistPolylineToPointM(coords, cam.lat, cam.lon) <= 45.0 {
-			cnt++
+		if minDistPolylineToPointM(coords, cam.lat, cam.lon) <= 18.0 {
+			dup := false
+			for _, m := range matched {
+				if haversineM(m.lat, m.lon, cam.lat, cam.lon) < 150.0 {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				matched = append(matched, cam)
+			}
 		}
 	}
-	return cnt
+	return len(matched)
 }
 
 func alternativeSignature(resp RoutePlanResponse) string {

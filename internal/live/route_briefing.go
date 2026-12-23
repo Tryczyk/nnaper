@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +30,8 @@ type RouteBriefingCamera struct {
 	Lon         float64 `json:"lon"`
 	Lat         float64 `json:"lat"`
 	KmFromStart float64 `json:"km_from_start"`
+	DistanceM   float64 `json:"distance_m"`
+	OnRoute     bool    `json:"on_route"`
 }
 
 type RouteBriefingWeather struct {
@@ -52,17 +56,47 @@ type RouteBriefingWarning struct {
 }
 
 type RouteBriefingResponse struct {
-	TotalKm           float64                `json:"total_km"`
-	SpeedCamerasCount int                    `json:"speed_cameras_count"`
-	OPPCount          int                    `json:"opp_count"`
-	RedLightCount     int                    `json:"red_light_count"`
-	Cameras           []RouteBriefingCamera  `json:"cameras"`
-	WeatherPoints     []RouteBriefingWeather `json:"weather_points"`
-	Warnings          []RouteBriefingWarning `json:"warnings"`
+	TotalKm            float64                `json:"total_km"`
+	SpeedCamerasCount  int                    `json:"speed_cameras_count"`
+	OPPCount           int                    `json:"opp_count"`
+	RedLightCount      int                    `json:"red_light_count"`
+	NearbyCamerasCount int                    `json:"nearby_cameras_count"`
+	Cameras            []RouteBriefingCamera  `json:"cameras"`
+	NearbyCameras      []RouteBriefingCamera  `json:"nearby_cameras,omitempty"`
+	WeatherPoints      []RouteBriefingWeather `json:"weather_points"`
+	Warnings           []RouteBriefingWarning `json:"warnings"`
 }
 
-// HandleRouteBriefing analyzes a planned route polyline and returns a muszejechac.pl-style
-// driver briefing: speed cameras, OPP sections, RedLight intersections along the corridor (PostGIS),
+type rawBriefingHit struct {
+	groupKey    string
+	category    string
+	name        string
+	roadRef     string
+	locality    string
+	maxspeed    string
+	deviceModel string
+	direction   string
+	canardRef   string
+	operator    string
+	manMade     string
+	enforcement string
+	hasSign     bool
+	source      string
+	geomType    string
+	lon         float64
+	lat         float64
+	frac        float64
+	distM       float64
+	overlapM    float64
+}
+
+var oppWaySuffixRe = regexp.MustCompile(`:w\d+$`)
+
+var nonEnforcementOperatorRe = regexp.MustCompile(`(?i)\b(tristar|gddkia|zdiz|zarz[aą]d dr[oó]g|utrzymanie|via ?toll|e-?toll)\b`)
+var canardAuthorityRe = regexp.MustCompile(`(?i)\b(canard|gitd|g[łl][oó]wny inspektorat transportu)\b`)
+
+// HandleRouteBriefing analyzes a planned route polyline and returns a driver briefing:
+// verified speed cameras, OPP sections, and RedLight intersections split into on-route vs nearby,
 // plus live IMGW-PIB weather conditions and active severe weather alerts along the route.
 func (s *Service) HandleRouteBriefing(w http.ResponseWriter, r *http.Request) {
 	var req RouteBriefingRequest
@@ -87,7 +121,7 @@ func (s *Service) HandleRouteBriefing(w http.ResponseWriter, r *http.Request) {
 	}
 
 	totalKm := computePolylineKm(valid)
-	sampled := downsampleRouteCoords(valid, 400)
+	sampled := downsampleRouteCoords(valid, 2500)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -95,16 +129,19 @@ func (s *Service) HandleRouteBriefing(w http.ResponseWriter, r *http.Request) {
 	resp := RouteBriefingResponse{
 		TotalKm:       math.Round(totalKm*10) / 10,
 		Cameras:       []RouteBriefingCamera{},
+		NearbyCameras: []RouteBriefingCamera{},
 		WeatherPoints: []RouteBriefingWeather{},
 		Warnings:      []RouteBriefingWarning{},
 	}
 
 	// 1. PostGIS corridor scan for CANARD + OSM speed cameras, OPP, and RedLight cameras
 	if s.pool != nil {
-		cams, err := s.queryRouteEnforcementCameras(ctx, sampled, totalKm)
+		onRoute, nearby, err := s.queryRouteEnforcementCameras(ctx, sampled, totalKm)
 		if err == nil {
-			resp.Cameras = cams
-			for _, c := range cams {
+			resp.Cameras = onRoute
+			resp.NearbyCameras = nearby
+			resp.NearbyCamerasCount = len(nearby)
+			for _, c := range onRoute {
 				switch c.Category {
 				case "speed_camera":
 					resp.SpeedCamerasCount++
@@ -172,7 +209,11 @@ func (s *Service) HandleRouteBriefing(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-func (s *Service) queryRouteEnforcementCameras(ctx context.Context, coords [][2]float64, totalKm float64) ([]RouteBriefingCamera, error) {
+func (s *Service) queryRouteEnforcementCameras(
+	ctx context.Context,
+	coords [][2]float64,
+	totalKm float64,
+) ([]RouteBriefingCamera, []RouteBriefingCamera, error) {
 	var b strings.Builder
 	b.Grow(len(coords) * 24)
 	b.WriteString("LINESTRING(")
@@ -187,54 +228,88 @@ func (s *Service) queryRouteEnforcementCameras(ctx context.Context, coords [][2]
 
 	const sqlQuery = `
 		WITH route AS (
-			SELECT ST_GeomFromText($1, 4326) AS g
+			SELECT
+				ST_GeomFromText($1, 4326) AS g,
+				ST_Buffer(ST_GeomFromText($1, 4326)::geography, 18) AS corridor18
 		),
 		canard_hits AS (
 			SELECT
+				COALESCE(c.external_id, '') AS ext_id,
 				c.category,
 				COALESCE(c.name, '') AS name,
 				COALESCE(c.road_ref, '') AS road_ref,
 				COALESCE(c.locality, '') AS locality,
 				COALESCE(c.maxspeed, '') AS maxspeed,
 				COALESCE(c.device_model, '') AS device_model,
-				'CANARD GITD'::text AS source,
-				ST_X(ST_Centroid(c.geom)) AS lon,
-				ST_Y(ST_Centroid(c.geom)) AS lat,
-				ST_LineLocatePoint(r.g, ST_Centroid(c.geom)) AS frac
+				COALESCE(c.direction, COALESCE(c.tags->>'direction', '')) AS direction,
+				COALESCE(c.canard_ref, COALESCE(c.tags->>'ref:canard', c.tags->>'ref:gitd', '')) AS canard_ref,
+				COALESCE(c.tags->>'operator', '') AS operator,
+				COALESCE(c.tags->>'man_made', '') AS man_made,
+				COALESCE(c.tags->>'enforcement', '') AS enforcement,
+				(COALESCE(c.maxspeed, '') <> '' OR COALESCE(c.tags->>'maxspeed', '') <> '' OR COALESCE(c.tags->>'relation_id', '') <> '' OR c.source = 'canard_seed' OR c.source = 'canard_import') AS has_sign,
+				CASE
+					WHEN c.source IN ('canard_seed', 'canard_import') THEN 'CANARD GITD'
+					WHEN COALESCE(c.canard_ref, '') <> '' OR COALESCE(c.tags->>'operator', '') ~* 'canard|gitd|inspekcja' THEN 'CANARD (OSM)'
+					ELSE 'OpenStreetMap'
+				END AS source,
+				GeometryType(c.geom) AS geom_type,
+				ST_X(ST_ClosestPoint(c.geom, r.g)) AS lon,
+				ST_Y(ST_ClosestPoint(c.geom, r.g)) AS lat,
+				ST_LineLocatePoint(r.g, ST_ClosestPoint(c.geom, r.g)) AS frac,
+				ST_Distance(c.geom::geography, r.g::geography) AS dist_m,
+				CASE
+					WHEN GeometryType(c.geom) LIKE '%LINESTRING%'
+						THEN ST_Length(ST_Intersection(c.geom::geography, r.corridor18))
+					ELSE 0
+				END AS overlap_m
 			FROM canard_devices c
 			CROSS JOIN route r
 			WHERE c.is_active = TRUE
 			  AND c.category IN ('speed_camera', 'average_speed', 'red_light')
-			  AND c.geom && ST_Expand(r.g, 0.002)
-			  AND ST_DWithin(c.geom::geography, r.g::geography, 75)
+			  AND c.geom && ST_Expand(r.g, 0.0015)
+			  AND ST_DWithin(c.geom::geography, r.g::geography, 65)
 		),
 		osm_hits AS (
 			SELECT
+				COALESCE('osm:' || i.osm_type || ':' || i.osm_id::text, '') AS ext_id,
 				i.category,
 				COALESCE(i.name, '') AS name,
 				COALESCE(i.tags->>'ref', i.tags->>'road_ref', '') AS road_ref,
 				COALESCE(i.tags->>'addr:city', i.tags->>'is_in:city', '') AS locality,
-				COALESCE(i.maxspeed, '') AS maxspeed,
+				COALESCE(i.maxspeed, COALESCE(i.tags->>'maxspeed', '')) AS maxspeed,
 				COALESCE(i.tags->>'device:model', i.tags->>'camera:type', '') AS device_model,
+				COALESCE(i.tags->>'direction', '') AS direction,
+				COALESCE(i.tags->>'ref:canard', i.tags->>'ref:gitd', '') AS canard_ref,
+				COALESCE(i.tags->>'operator', '') AS operator,
+				COALESCE(i.tags->>'man_made', '') AS man_made,
+				COALESCE(i.tags->>'enforcement', '') AS enforcement,
+				(COALESCE(i.maxspeed, '') <> '' OR COALESCE(i.tags->>'maxspeed', '') <> '' OR COALESCE(i.tags->>'relation_id', '') <> '') AS has_sign,
 				CASE
 					WHEN COALESCE(i.tags->>'ref:canard', '') <> '' OR COALESCE(i.tags->>'operator', '') ~* 'canard|gitd|inspekcja'
 						THEN 'CANARD (OSM)'
 					ELSE 'OpenStreetMap'
 				END AS source,
-				ST_X(ST_Centroid(i.geom)) AS lon,
-				ST_Y(ST_Centroid(i.geom)) AS lat,
-				ST_LineLocatePoint(r.g, ST_Centroid(i.geom)) AS frac
+				GeometryType(i.geom) AS geom_type,
+				ST_X(ST_ClosestPoint(i.geom, r.g)) AS lon,
+				ST_Y(ST_ClosestPoint(i.geom, r.g)) AS lat,
+				ST_LineLocatePoint(r.g, ST_ClosestPoint(i.geom, r.g)) AS frac,
+				ST_Distance(i.geom::geography, r.g::geography) AS dist_m,
+				CASE
+					WHEN GeometryType(i.geom) LIKE '%LINESTRING%'
+						THEN ST_Length(ST_Intersection(i.geom::geography, r.corridor18))
+					ELSE 0
+				END AS overlap_m
 			FROM osm_infrastructure i
 			CROSS JOIN route r
 			WHERE i.category IN ('speed_camera', 'average_speed', 'red_light')
-			  AND i.geom && ST_Expand(r.g, 0.002)
-			  AND ST_DWithin(i.geom::geography, r.g::geography, 75)
+			  AND i.geom && ST_Expand(r.g, 0.0015)
+			  AND ST_DWithin(i.geom::geography, r.g::geography, 65)
 			  AND NOT EXISTS (
 				SELECT 1 FROM canard_devices cd
 				WHERE cd.is_active = TRUE
 				  AND cd.category = i.category
-				  AND ST_DWithin(cd.geom, i.geom, 0.0015)
-				  AND ST_DWithin(cd.geom::geography, i.geom::geography, 100)
+				  AND ST_DWithin(cd.geom, i.geom, 0.0018)
+				  AND ST_DWithin(cd.geom::geography, i.geom::geography, 120)
 			  )
 		),
 		combined AS (
@@ -242,26 +317,162 @@ func (s *Service) queryRouteEnforcementCameras(ctx context.Context, coords [][2]
 			UNION ALL
 			SELECT * FROM osm_hits
 		)
-		SELECT category, name, road_ref, locality, maxspeed, device_model, source, lon, lat, frac
+		SELECT ext_id, category, name, road_ref, locality, maxspeed, device_model, direction,
+		       canard_ref, operator, man_made, enforcement, has_sign, source, geom_type,
+		       lon, lat, frac, dist_m, overlap_m
 		FROM combined
-		ORDER BY frac ASC
-		LIMIT 100;
+		ORDER BY frac ASC, dist_m ASC
+		LIMIT 150;
 	`
 
 	rows, err := s.pool.Query(ctx, sqlQuery, wkt)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 
-	var out []RouteBriefingCamera
+	hits := make([]rawBriefingHit, 0, 16)
 	for rows.Next() {
-		var c RouteBriefingCamera
-		var frac float64
-		if err := rows.Scan(&c.Category, &c.Name, &c.RoadRef, &c.Locality, &c.Maxspeed, &c.DeviceModel, &c.Source, &c.Lon, &c.Lat, &frac); err != nil {
+		var h rawBriefingHit
+		var extID string
+		if err := rows.Scan(
+			&extID, &h.category, &h.name, &h.roadRef, &h.locality, &h.maxspeed,
+			&h.deviceModel, &h.direction, &h.canardRef, &h.operator, &h.manMade,
+			&h.enforcement, &h.hasSign, &h.source, &h.geomType,
+			&h.lon, &h.lat, &h.frac, &h.distM, &h.overlapM,
+		); err != nil {
 			continue
 		}
-		c.KmFromStart = math.Round(frac*totalKm*10) / 10
+		h.groupKey = normalizeEnforcementGroupKey(extID, h.category, h.name, h.roadRef)
+		hits = append(hits, h)
+	}
+
+	onRoute, nearby := classifyAndDeduplicateBriefingHits(hits, coords, totalKm)
+	return onRoute, nearby, nil
+}
+
+func normalizeEnforcementGroupKey(extID, category, name, roadRef string) string {
+	base := oppWaySuffixRe.ReplaceAllString(strings.TrimSpace(extID), "")
+	if category == "average_speed" {
+		if strings.HasPrefix(base, "osm:rel:") || strings.HasPrefix(base, "canard-seed:") {
+			return category + "|" + base
+		}
+		cleanName := strings.ToLower(strings.TrimSpace(name))
+		if cleanName != "" && cleanName != "odcinkowy pomiar prędkości" {
+			return category + "|name:" + cleanName + "|" + strings.ToLower(strings.TrimSpace(roadRef))
+		}
+	}
+	if base != "" {
+		return category + "|" + base
+	}
+	return ""
+}
+
+func isEligibleEnforcementCamera(h rawBriefingHit) bool {
+	if nonEnforcementOperatorRe.MatchString(h.operator) || nonEnforcementOperatorRe.MatchString(h.deviceModel) || nonEnforcementOperatorRe.MatchString(h.name) {
+		return false
+	}
+	isVerifiedCanard := h.source == "CANARD GITD" || h.canardRef != "" || canardAuthorityRe.MatchString(h.operator)
+	if strings.EqualFold(h.manMade, "monitoring_station") && !isVerifiedCanard && h.enforcement == "" {
+		return false
+	}
+	// Reject unverified side speed-camera nodes that lack both a speed-limit sign (maxspeed / enforcement relation)
+	// and any CANARD/GITD attribution (typical ANPR/telemetry/municipal portals tagged bare highway=speed_camera).
+	if h.category == "speed_camera" && !isVerifiedCanard && !h.hasSign && strings.TrimSpace(h.maxspeed) == "" && h.enforcement != "maxspeed" {
+		return false
+	}
+	return true
+}
+
+func classifyBriefingCameraPlacement(h rawBriefingHit, coords [][2]float64) (onRoute bool, keepNearby bool) {
+	isLine := strings.Contains(strings.ToUpper(h.geomType), "LINESTRING")
+	switch h.category {
+	case "average_speed":
+		if isLine {
+			if h.overlapM >= 60.0 {
+				return true, false
+			}
+			return false, h.distM <= 65.0
+		}
+		if h.distM <= 18.0 && cameraAxisAlignedWithRoute(coords, h.frac, h.direction) {
+			return true, false
+		}
+		return false, h.distM <= 65.0
+
+	case "red_light":
+		if h.distM <= 22.0 && cameraAxisAlignedWithRoute(coords, h.frac, h.direction) {
+			return true, false
+		}
+		return false, h.distM <= 65.0
+
+	default: // speed_camera
+		if h.distM <= 16.0 && cameraAxisAlignedWithRoute(coords, h.frac, h.direction) {
+			return true, false
+		}
+		return false, h.distM <= 65.0
+	}
+}
+
+func classifyAndDeduplicateBriefingHits(
+	hits []rawBriefingHit,
+	coords [][2]float64,
+	totalKm float64,
+) ([]RouteBriefingCamera, []RouteBriefingCamera) {
+	// First merge multi-segment records sharing a groupKey (e.g. multi-way OPP relations):
+	// sum overlapM, keep minimum distM and earliest frac along the route.
+	type mergedEntry struct {
+		hit rawBriefingHit
+	}
+	merged := make([]rawBriefingHit, 0, len(hits))
+	groupIdx := make(map[string]int, len(hits))
+
+	for _, h := range hits {
+		if !isEligibleEnforcementCamera(h) {
+			continue
+		}
+		if h.groupKey != "" {
+			if idx, exists := groupIdx[h.groupKey]; exists {
+				prev := &merged[idx]
+				prev.overlapM += h.overlapM
+				if h.distM < prev.distM {
+					prev.distM = h.distM
+					prev.lon = h.lon
+					prev.lat = h.lat
+				}
+				if h.frac < prev.frac {
+					prev.frac = h.frac
+				}
+				if prev.maxspeed == "" && h.maxspeed != "" {
+					prev.maxspeed = h.maxspeed
+				}
+				if prev.roadRef == "" && h.roadRef != "" {
+					prev.roadRef = h.roadRef
+				}
+				continue
+			}
+			groupIdx[h.groupKey] = len(merged)
+		}
+		merged = append(merged, h)
+	}
+
+	onRoute := make([]RouteBriefingCamera, 0, len(merged))
+	nearby := make([]RouteBriefingCamera, 0, len(merged))
+
+	toCam := func(h rawBriefingHit, isOnRoute bool) RouteBriefingCamera {
+		c := RouteBriefingCamera{
+			Category:    h.category,
+			Name:        h.name,
+			RoadRef:     h.roadRef,
+			Locality:    h.locality,
+			Maxspeed:    h.maxspeed,
+			DeviceModel: h.deviceModel,
+			Source:      h.source,
+			Lon:         h.lon,
+			Lat:         h.lat,
+			KmFromStart: math.Round(h.frac*totalKm*10) / 10,
+			DistanceM:   math.Round(h.distM),
+			OnRoute:     isOnRoute,
+		}
 		switch c.Category {
 		case "speed_camera":
 			c.Label = "Fotoradar"
@@ -279,20 +490,141 @@ func (s *Service) queryRouteEnforcementCameras(ctx context.Context, coords [][2]
 				c.Name = "Kamera RedLight"
 			}
 		}
-		// Deduplicate nearby identical category entries along overlapping OSM/CANARD ways
-		dup := false
-		for _, prev := range out {
-			if prev.Category == c.Category && haversineKm(prev.Lat, prev.Lon, c.Lat, c.Lon) < 0.12 {
-				dup = true
-				break
+		return c
+	}
+
+	isSpatialDup := func(list []RouteBriefingCamera, cand RouteBriefingCamera, radiusKm float64) bool {
+		for _, prev := range list {
+			if prev.Category == cand.Category && haversineKm(prev.Lat, prev.Lon, cand.Lat, cand.Lon) < radiusKm {
+				return true
+			}
+			if cand.Category == "average_speed" && prev.Category == "average_speed" &&
+				cand.Name != "" && strings.EqualFold(prev.Name, cand.Name) && math.Abs(prev.KmFromStart-cand.KmFromStart) < 5.0 {
+				return true
 			}
 		}
-		if !dup {
-			out = append(out, c)
+		return false
+	}
+
+	for _, h := range merged {
+		isOn, keepNear := classifyBriefingCameraPlacement(h, coords)
+		if isOn {
+			cam := toCam(h, true)
+			if !isSpatialDup(onRoute, cam, 0.16) {
+				onRoute = append(onRoute, cam)
+			}
+		} else if keepNear {
+			cam := toCam(h, false)
+			if !isSpatialDup(onRoute, cam, 0.16) && !isSpatialDup(nearby, cam, 0.16) {
+				nearby = append(nearby, cam)
+			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].KmFromStart < out[j].KmFromStart })
-	return out, nil
+
+	// Ensure no nearby entry duplicates an onRoute entry added later in the loop
+	filteredNearby := nearby[:0]
+	for _, nc := range nearby {
+		if !isSpatialDup(onRoute, nc, 0.18) {
+			filteredNearby = append(filteredNearby, nc)
+		}
+	}
+
+	sort.Slice(onRoute, func(i, j int) bool { return onRoute[i].KmFromStart < onRoute[j].KmFromStart })
+	sort.Slice(filteredNearby, func(i, j int) bool { return filteredNearby[i].KmFromStart < filteredNearby[j].KmFromStart })
+	return onRoute, filteredNearby
+}
+
+// cameraAxisAlignedWithRoute checks whether an OSM `direction` tag (if numeric compass degrees)
+// aligns with the route's travel axis (either front-facing or rear-facing, <= 48° off axis).
+// Cameras pointing perpendicularly (cross-street enforcement at an intersection) return false.
+func cameraAxisAlignedWithRoute(coords [][2]float64, frac float64, rawDir string) bool {
+	s := strings.TrimSpace(rawDir)
+	if s == "" || len(coords) < 2 {
+		return true
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == ';' || r == ',' || r == '/' })
+	var azimuths []float64
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		switch strings.ToUpper(p) {
+		case "N":
+			azimuths = append(azimuths, 0)
+		case "NE":
+			azimuths = append(azimuths, 45)
+		case "E":
+			azimuths = append(azimuths, 90)
+		case "SE":
+			azimuths = append(azimuths, 135)
+		case "S":
+			azimuths = append(azimuths, 180)
+		case "SW":
+			azimuths = append(azimuths, 225)
+		case "W":
+			azimuths = append(azimuths, 270)
+		case "NW":
+			azimuths = append(azimuths, 315)
+		default:
+			if deg, err := strconv.ParseFloat(strings.TrimSuffix(p, "°"), 64); err == nil && deg >= 0 && deg <= 360 {
+				azimuths = append(azimuths, deg)
+			}
+		}
+	}
+	if len(azimuths) == 0 {
+		return true
+	}
+
+	routeBearing := routeBearingAtFraction(coords, frac)
+	for _, az := range azimuths {
+		diff := math.Mod(math.Abs(az-routeBearing), 360)
+		if diff > 180 {
+			diff = 360 - diff
+		}
+		// Front-facing (~180° from travel) or rear-facing (~0° from travel) are both <= 48° from the road axis
+		axisDiff := math.Min(diff, math.Abs(180-diff))
+		if axisDiff <= 48.0 {
+			return true
+		}
+	}
+	return false
+}
+
+func routeBearingAtFraction(coords [][2]float64, frac float64) float64 {
+	if len(coords) < 2 {
+		return 0
+	}
+	if frac < 0 {
+		frac = 0
+	}
+	if frac > 1 {
+		frac = 1
+	}
+	idx := int(math.Round(frac * float64(len(coords)-1)))
+	i0 := idx - 1
+	i1 := idx + 1
+	if i0 < 0 {
+		i0 = 0
+	}
+	if i1 >= len(coords) {
+		i1 = len(coords) - 1
+	}
+	if i0 == i1 {
+		if i0 > 0 {
+			i0--
+		} else if i1+1 < len(coords) {
+			i1++
+		}
+	}
+	return compassBearingDeg(coords[i0][1], coords[i0][0], coords[i1][1], coords[i1][0])
+}
+
+func compassBearingDeg(lat1, lon1, lat2, lon2 float64) float64 {
+	phi1 := lat1 * math.Pi / 180.0
+	phi2 := lat2 * math.Pi / 180.0
+	dLam := (lon2 - lon1) * math.Pi / 180.0
+	y := math.Sin(dLam) * math.Cos(phi2)
+	x := math.Cos(phi1)*math.Sin(phi2) - math.Sin(phi1)*math.Cos(phi2)*math.Cos(dLam)
+	brng := math.Atan2(y, x) * 180.0 / math.Pi
+	return math.Mod(brng+360.0, 360.0)
 }
 
 func computePolylineKm(coords [][2]float64) float64 {
