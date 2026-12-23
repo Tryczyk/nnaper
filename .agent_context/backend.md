@@ -16,3 +16,4 @@
 ## Historia decyzji i ustaleń
 - 2026-12-09: Utworzenie kontekstu bazowego.
 - 2026-12-18: Zastąpiono ładowanie całej tabeli `osm_road_edges` do RAM zapytaniem przestrzennym bbox (`a7d92db`), dodano nisko-RAM indeksowanie całej Polski (`7d44fc1`) i fallback katalogu uploadów (`1bade09`), wdrożono TrustedRealIP, zgody RODO/eksport konta, sesje mobilne oraz idempotentny ingest `/api/v1/telemetry/ingest`.
+- 2026-12-23: Wdrożono orientację kierunku lotu po `heading`/śladzie i guard trójkątów (`internal/live/aviation_aircraft_details.go`), radialny splatting Gaussa `pad=4` dla kafelków heatmapy (`internal/features/features.go`) oraz scalony eksport przejechanych segmentów OSM `geojson_line` / `gpx_line` przez `ST_LineMerge(ST_Collect(geom))` (`internal/discovery/service_export.go`).

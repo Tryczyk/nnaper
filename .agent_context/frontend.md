@@ -13,3 +13,4 @@
 ## Historia decyzji i ustaleń
 - 2026-12-09: Utworzenie kontekstu bazowego.
 - 2026-12-18: Przywrócono 69 brakujących klas CSS z sprzed refaktoru (`a1fd082`), usunięto zduplikowane elementy Live DOM (`2796d2c`), naprawiono polling `/api/parser/jobs` (`1a5da35`), wdrożono responsywny tryb mobilny (`f4fc5f1`), PWA oraz dokumenty prawne/RODO (`bb449f7`, `36fb72b`).
+- 2026-12-23: Naprawiono cofanie radaru 2h (`live-weather-roads.js`: 512px warstwy per klatka + debounce), zawijanie tabel popupów statków (`panel-poi-popups.css`) i link Wikipedii w portach (`live-popups.js`), przekazywanie `heading` samolotów (`live-aviation.js`), widoczność heatmapy i komunikat dla gościa (`heatmap.js`) oraz eksport scalonych linii OSM (`discovery-manager.js`, `web/index.html`).
