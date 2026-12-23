@@ -52,8 +52,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     aversion_above_speed: 0, avoid_above_speed_kmh: 90, avoid_above_speed: false,
     aversion_speed_bumps: 0, aversion_intersections: 0, aversion_crossings: 0,
     aversion_roundabouts: 0, aversion_traffic_signals: 0,
-    avoid_traversed: false, avoid_highways: false,
-    prefer_unvisited: false, discovery_bias: 0.5
+    avoid_traversed: false, avoid_highways: false
   };
   const routeAlternativesContainer = document.getElementById('route-alternatives-container');
   const autoRouteConfig = { enabled: false, target_km: 25, target_minutes: 35, return_to_start: true };

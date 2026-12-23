@@ -251,12 +251,3 @@
     min-height: 44px;
   }
 }
-
-/* Tryb Discovery Route i karty wariantów alternatywnych */
-.route-discovery-mode-box {
-  background: rgba(14, 116, 144, 0.14);
-  border: 1px solid rgba(56, 189, 248, 0.3);
-  border-radius: 7px;
-  padding: 7px 9px;
-  margin-bottom: 8px;
-}

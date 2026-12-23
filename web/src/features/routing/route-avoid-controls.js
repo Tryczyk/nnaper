@@ -183,7 +183,7 @@ export function createRouteAvoidControls({
 
     const dragIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="8" cy="5" r="2"/><circle cx="16" cy="5" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="19" r="2"/><circle cx="16" cy="19" r="2"/></svg>';
     const rowsHtml = [
-      ['rng-av-traversed', 'chk-av-traversed', '<label for="chk-av-traversed" class="route-compact-slider-label">Przebyte już drogi</label>'],
+      ['rng-av-traversed', 'chk-av-traversed', '<label for="chk-av-traversed" class="route-compact-slider-label">Przebyte już drogi (odkrywaj nowe)</label>'],
       ['rng-av-highways', 'chk-av-highways', '<label for="chk-av-highways" class="route-compact-slider-label">Autostrady i ekspresówki</label>'],
       ['rng-av-slow', 'chk-av-slow', '<div class="route-compact-slider-label route-slider-label-speed"><span>Drogi &lt;</span><input type="number" id="inp-av-min-speed" class="route-inline-speed-input" min="10" max="140" step="5" value="50" /><span>km/h</span></div>'],
       ['rng-av-fast', 'chk-av-fast', '<div class="route-compact-slider-label route-slider-label-speed"><span>Drogi &gt;</span><input type="number" id="inp-av-max-speed" class="route-inline-speed-input" min="10" max="140" step="5" value="90" /><span>km/h</span></div>'],
@@ -194,7 +194,7 @@ export function createRouteAvoidControls({
       ['rng-av-round', 'chk-av-round', '<label for="chk-av-round" class="route-compact-slider-label">Ronda</label>']
     ].map(([id, chkId, html]) => `<div class="route-compact-slider-row" data-avoid-id="${id}"><button type="button" class="route-drag-handle route-avoid-drag-handle" title="Przeciągnij, aby zmienić priorytet" aria-label="Zmień priorytet">${dragIcon}</button><input type="checkbox" id="${chkId}" class="route-avoid-checkbox" />${html}</div>`).join('');
 
-    box.innerHTML = `<div class="route-quick-actions-row"><button type="button" id="btn-route-use-my-loc" class="route-clean-btn route-clean-btn-blue">Moja lokalizacja</button><button type="button" id="btn-route-pick-avoid" class="route-clean-btn route-clean-btn-red">+ Punkt unikania</button></div><div id="route-avoid-section" class="route-clean-section" style="display:none;"><div class="route-avoid-header"><span class="route-clean-section-title route-avoid-title">Punkty unikania</span></div><div id="route-avoid-list" class="route-avoid-list"></div></div><div class="route-discovery-mode-box"><label class="route-clean-subtoggle"><input type="checkbox" id="chk-route-prefer-unvisited" /><span>Odkrywaj nowe drogi (Discovery Route)</span></label><div class="route-discovery-bias-row" id="route-discovery-bias-row" hidden><span>Waga odkrycia:</span><input type="range" id="rng-route-discovery-bias" min="0.1" max="1" step="0.05" value="0.5" /><strong id="val-route-discovery-bias">50%</strong></div></div><details id="route-prefs-details" class="route-advanced-box route-clean-details" open><summary class="route-clean-summary">Wagi unikania przeszkód i dróg (0–9)</summary><div class="route-clean-sliders-list">${rowsHtml}</div></details><div class="route-clean-section" id="route-recreation-generator-section"><div class="route-recreation-head"><span class="route-recreation-title">Generator trasy rekreacyjnej</span><input type="checkbox" id="chk-route-auto-mode" checked hidden /></div><div id="route-auto-params" class="route-auto-params"><div class="route-auto-grid"><label class="route-clean-metric-field"><span>Długość km</span><input type="number" id="inp-route-target-km" min="1" max="500" step="1" value="25" class="route-clean-num-input" /></label><label class="route-clean-metric-field"><span>Czas min</span><input type="number" id="inp-route-target-min" min="1" max="600" step="1" value="35" class="route-clean-num-input" /></label></div><label class="route-clean-subtoggle"><input type="checkbox" id="chk-route-auto-loop" checked /><span>Pętla powrotna do startu</span></label><button type="button" id="btn-route-generate-auto" class="route-clean-primary-btn"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Generuj</span></button></div></div>`;
+    box.innerHTML = `<div class="route-quick-actions-row"><button type="button" id="btn-route-use-my-loc" class="route-clean-btn route-clean-btn-blue">Moja lokalizacja</button><button type="button" id="btn-route-pick-avoid" class="route-clean-btn route-clean-btn-red">+ Punkt unikania</button></div><div id="route-avoid-section" class="route-clean-section" style="display:none;"><div class="route-avoid-header"><span class="route-clean-section-title route-avoid-title">Punkty unikania</span></div><div id="route-avoid-list" class="route-avoid-list"></div></div><details id="route-prefs-details" class="route-advanced-box route-clean-details" open><summary class="route-clean-summary">Wagi unikania przeszkód i dróg (0–9)</summary><div class="route-clean-sliders-list">${rowsHtml}</div></details><div class="route-clean-section" id="route-recreation-generator-section"><div class="route-recreation-head"><span class="route-recreation-title">Generator trasy rekreacyjnej</span><input type="checkbox" id="chk-route-auto-mode" checked hidden /></div><div id="route-auto-params" class="route-auto-params"><div class="route-auto-grid"><label class="route-clean-metric-field"><span>Długość km</span><input type="number" id="inp-route-target-km" min="1" max="500" step="1" value="25" class="route-clean-num-input" /></label><label class="route-clean-metric-field"><span>Czas min</span><input type="number" id="inp-route-target-min" min="1" max="600" step="1" value="35" class="route-clean-num-input" /></label></div><label class="route-clean-subtoggle"><input type="checkbox" id="chk-route-auto-loop" checked /><span>Pętla powrotna do startu</span></label><button type="button" id="btn-route-generate-auto" class="route-clean-primary-btn"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Generuj</span></button></div></div>`;
 
     const listSec = routePlannerPanel.querySelector('.route-list-section');
     if (listSec?.parentNode) listSec.parentNode.insertBefore(box, listSec.nextSibling);
@@ -286,30 +286,6 @@ export function createRouteAvoidControls({
     bindSpeedInput(box.querySelector('#inp-av-min-speed'), 'avoid_below_speed_kmh', 'aversion_below_speed', 'avoid_below_speed', 50);
     bindSpeedInput(box.querySelector('#inp-av-max-speed'), 'avoid_above_speed_kmh', 'aversion_above_speed', 'avoid_above_speed', 90);
 
-    const chkPreferUnvisited = box.querySelector('#chk-route-prefer-unvisited');
-    const rngBias = box.querySelector('#rng-route-discovery-bias');
-    const biasRow = box.querySelector('#route-discovery-bias-row');
-    const biasValEl = box.querySelector('#val-route-discovery-bias');
-    const syncDiscoveryControls = () => {
-      if (chkPreferUnvisited) chkPreferUnvisited.checked = Boolean(routePreferences.prefer_unvisited);
-      if (biasRow) biasRow.hidden = !routePreferences.prefer_unvisited;
-      const bias = Number(routePreferences.discovery_bias) || 0.5;
-      if (rngBias) rngBias.value = String(bias);
-      if (biasValEl) biasValEl.textContent = `${Math.round(bias * 100)}%`;
-    };
-    syncDiscoveryControls();
-    chkPreferUnvisited?.addEventListener('change', () => {
-      routePreferences.prefer_unvisited = Boolean(chkPreferUnvisited.checked);
-      if (biasRow) biasRow.hidden = !routePreferences.prefer_unvisited;
-      scheduleCalculation();
-    });
-    rngBias?.addEventListener('input', () => {
-      const bias = Math.max(0.1, Math.min(1, parseFloat(rngBias.value) || 0.5));
-      routePreferences.discovery_bias = bias;
-      if (biasValEl) biasValEl.textContent = `${Math.round(bias * 100)}%`;
-    });
-    rngBias?.addEventListener('change', () => scheduleCalculation());
-
     const listContainer = box.querySelector('.route-clean-sliders-list');
     if (listContainer) {
       listContainer.querySelectorAll('.route-compact-slider-row').forEach((row) => {
@@ -358,16 +334,12 @@ export function createRouteAvoidControls({
       });
       if (prefs.avoid_below_speed_kmh !== undefined) routePreferences.avoid_below_speed_kmh = Number(prefs.avoid_below_speed_kmh) || 50;
       if (prefs.avoid_above_speed_kmh !== undefined) routePreferences.avoid_above_speed_kmh = Number(prefs.avoid_above_speed_kmh) || 90;
-      if (prefs.prefer_unvisited !== undefined) routePreferences.prefer_unvisited = Boolean(prefs.prefer_unvisited);
-      if (prefs.discovery_bias !== undefined) routePreferences.discovery_bias = Number(prefs.discovery_bias) || 0.5;
-      const chkPU = document.getElementById('chk-route-prefer-unvisited');
-      const rngB = document.getElementById('rng-route-discovery-bias');
-      const bRow = document.getElementById('route-discovery-bias-row');
-      const bVal = document.getElementById('val-route-discovery-bias');
-      if (chkPU) chkPU.checked = Boolean(routePreferences.prefer_unvisited);
-      if (bRow) bRow.hidden = !routePreferences.prefer_unvisited;
-      if (rngB) rngB.value = String(routePreferences.discovery_bias || 0.5);
-      if (bVal) bVal.textContent = `${Math.round((Number(routePreferences.discovery_bias) || 0.5) * 100)}%`;
+      // Migrate legacy Discovery Route flag into the unified 'Przebyte już drogi' obstacle weight
+      if (prefs.prefer_unvisited && !routePreferences.avoid_traversed && !(routePreferences.aversion_traversed > 0)) {
+        routePreferences.avoid_traversed = true;
+        routePreferences.aversion_traversed = Math.max(1, Math.min(9, Math.round((Number(prefs.discovery_bias) || 0.5) * 9)));
+      }
+      routePreferences.prefer_unvisited = false;
       if (list) {
         list.querySelectorAll('.route-compact-slider-row').forEach((row) => {
           const cfg = AVERSION_SLIDERS_CONFIG.find((c) => c.rngId === row.dataset.avoidId);
