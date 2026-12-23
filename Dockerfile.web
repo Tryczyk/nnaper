@@ -12,6 +12,7 @@ FROM caddy:2-alpine
 
 COPY --from=web-builder /app/dist /usr/share/caddy/web
 COPY --from=web-builder /app/assets /usr/share/caddy/assets
+COPY glyphs /usr/share/caddy/glyphs
 COPY Caddyfile /etc/caddy/Caddyfile
 
 EXPOSE 8080

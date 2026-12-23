@@ -79,7 +79,7 @@ export function ensureSatelliteLayers(map) {
         'text-size': 11,
         'text-offset': [0, 1.2],
         'text-anchor': 'top',
-        'text-font': ['Open Sans Bold']
+        'text-font': ['Overpass Regular']
       },
       paint: {
         'text-color': '#fef08a',

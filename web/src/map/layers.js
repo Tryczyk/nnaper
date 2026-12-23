@@ -20,9 +20,9 @@ function buildGlobalVectorLayers() {
     ['global-alt-rail', 'transportation', 'line', ['in', 'class', 'rail', 'transit'], { 'line-color': '#cbd5e1', 'line-width': 1.6, 'line-dasharray': [3, 2], 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
     ['global-alt-ferry', 'transportation', 'line', ['==', 'class', 'ferry'], { 'line-color': '#67e8f9', 'line-width': 1.4, 'line-dasharray': [3, 2], 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
     ['global-boundary', 'boundary', 'line', null, { 'line-color': '#ec4899', 'line-width': 1.4, 'line-dasharray': [4, 2], 'line-opacity': 0.55 }, {}],
-    ['global-labels-streets', 'transportation_name', 'symbol', null, { 'text-color': '#cbd5e1', 'text-halo-color': '#0f172a', 'text-halo-width': 1.5 }, { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-size': 11, 'text-font': ['Open Sans Regular'] }],
-    ['global-labels-places', 'place', 'symbol', ['in', 'class', 'town', 'village', 'hamlet', 'suburb'], { 'text-color': '#e2e8f0', 'text-halo-color': '#020617', 'text-halo-width': 2 }, { 'text-field': ['get', 'name'], 'text-size': 12, 'text-font': ['Open Sans Regular'] }],
-    ['global-labels-cities', 'place', 'symbol', ['==', 'class', 'city'], { 'text-color': '#ffffff', 'text-halo-color': '#000000', 'text-halo-width': 2.5 }, { 'text-field': ['get', 'name'], 'text-size': 15, 'text-font': ['Open Sans Bold'] }]
+    ['global-labels-streets', 'transportation_name', 'symbol', null, { 'text-color': '#cbd5e1', 'text-halo-color': '#0f172a', 'text-halo-width': 1.5 }, { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-size': 11, 'text-font': ['YG Droge', 'Overpass Regular'] }],
+    ['global-labels-places', 'place', 'symbol', ['in', 'class', 'town', 'village', 'hamlet', 'suburb'], { 'text-color': '#e2e8f0', 'text-halo-color': '#020617', 'text-halo-width': 2 }, { 'text-field': ['get', 'name'], 'text-size': 12, 'text-font': ['YG Droge', 'Overpass Regular'] }],
+    ['global-labels-cities', 'place', 'symbol', ['==', 'class', 'city'], { 'text-color': '#ffffff', 'text-halo-color': '#000000', 'text-halo-width': 2.5 }, { 'text-field': ['get', 'name'], 'text-size': 15, 'text-font': ['YG Droge', 'Overpass Regular'] }]
   ];
   return specs.map(([id, sourceLayer, type, filter, paint, layout]) => {
     const def = { id, source: GLOBAL_BASEMAP_SOURCE_ID, 'source-layer': sourceLayer, type, layout, paint };
@@ -369,7 +369,7 @@ export function buildMapStyle() {
         source: BASEMAP_SOURCE_ID,
         'source-layer': 'transportation_name',
         type: 'symbol',
-        layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-size': 11, 'text-font': ['Open Sans Regular'] },
+        layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-size': 11, 'text-font': ['YG Droge', 'Overpass Regular'] },
         paint: { 'text-color': '#cbd5e1', 'text-halo-color': '#0f172a', 'text-halo-width': 1.5 }
       },
       {
@@ -378,7 +378,7 @@ export function buildMapStyle() {
         'source-layer': 'place',
         filter: ['in', 'class', 'town', 'village', 'hamlet', 'suburb'],
         type: 'symbol',
-        layout: { 'text-field': ['get', 'name'], 'text-size': 12, 'text-font': ['Open Sans Regular'] },
+        layout: { 'text-field': ['get', 'name'], 'text-size': 12, 'text-font': ['YG Droge', 'Overpass Regular'] },
         paint: { 'text-color': '#e2e8f0', 'text-halo-color': '#020617', 'text-halo-width': 2 }
       },
       {
@@ -387,7 +387,7 @@ export function buildMapStyle() {
         'source-layer': 'place',
         filter: ['==', 'class', 'city'],
         type: 'symbol',
-        layout: { 'text-field': ['get', 'name'], 'text-size': 15, 'text-font': ['Open Sans Bold'] },
+        layout: { 'text-field': ['get', 'name'], 'text-size': 15, 'text-font': ['YG Droge', 'Overpass Regular'] },
         paint: { 'text-color': '#ffffff', 'text-halo-color': '#000000', 'text-halo-width': 2.5 }
       }
     ]

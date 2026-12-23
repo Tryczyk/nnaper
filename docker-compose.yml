@@ -154,6 +154,7 @@ services:
       - "${TILES_PORT:-8080}:8080"
     volumes:
       - ./osm_data:/usr/share/caddy/osm_data:ro
+      - ./glyphs:/usr/share/caddy/glyphs:ro
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     environment:
       - API_PUBLIC_URL=${API_PUBLIC_URL:-}

@@ -36,6 +36,7 @@ services:
     volumes:
       - ./Caddyfile.prod:/etc/caddy/Caddyfile:ro
       - ./osm_data:/usr/share/caddy/osm_data:ro
+      - ./glyphs:/usr/share/caddy/glyphs:ro
       - nnaper_caddy_data:/data
       - nnaper_caddy_config:/config
 

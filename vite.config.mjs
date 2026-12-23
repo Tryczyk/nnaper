@@ -5,6 +5,7 @@ import { defineConfig } from 'vite';
 function nnaperDevAssetsPlugin() {
   const rootDir = import.meta.dirname;
   const assetsDir = resolve(rootDir, 'assets');
+  const glyphsDir = resolve(rootDir, 'glyphs');
   const localConfigPath = resolve(rootDir, 'web/runtime-config.local.js');
 
   return {
@@ -31,6 +32,16 @@ function nnaperDevAssetsPlugin() {
               `});\n`
           );
           return;
+        }
+
+        if (reqPath.startsWith('/glyphs/')) {
+          const rel = decodeURIComponent(reqPath.slice('/glyphs/'.length));
+          const candidate = resolve(glyphsDir, rel);
+          if (candidate.startsWith(glyphsDir) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            res.setHeader('Content-Type', 'application/x-protobuf');
+            fs.createReadStream(candidate).pipe(res);
+            return;
+          }
         }
 
         if (reqPath.startsWith('/assets/')) {

@@ -13,7 +13,7 @@ const DEFAULT_CONFIG = Object.freeze({
   PMTILES_FILE: 'poland.pmtiles',
   GLOBAL_HYBRID_ENABLED: true,
   GLOBAL_TILES_URL: 'https://tiles.openfreemap.org/planet',
-  GLYPHS_URL: 'https://fonts.openmaptiles.org/{fontstack}/{range}.pbf',
+  GLYPHS_URL: '/glyphs/{fontstack}/{range}.pbf',
   TERRAIN_TILES_URL: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
 });
 
