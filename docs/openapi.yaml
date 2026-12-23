@@ -861,6 +861,25 @@ paths:
         '200':
           description: Stacje i odczyty AQI
 
+  /api/live/sor:
+    get:
+      tags: [Telemetry]
+      summary: Kolejki na Szpitalnych Oddziałach Ratunkowych (TOPSOR / pacjent.gov.pl)
+      parameters:
+        - name: bbox
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: GeoJSON FeatureCollection z placówkami SOR i czasem oczekiwania
+
   /api/live/transit:
     get:
       tags: [Telemetry]

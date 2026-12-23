@@ -118,6 +118,9 @@ func main() {
 	// Uruchomienie harmonogramu automatycznych aktualizacji przyrostowych PBF (anacron / catch-up / nocne)
 	osmUpdater.StartScheduler(ctx)
 
+	// Okresowa synchronizacja kolejek SOR z systemu TOPSOR (pacjent.gov.pl, co 5 minut)
+	liveService.StartSORAutoSync(ctx, &bgWG)
+
 	// Okresowe czyszczenie wygasłych sesji użytkowników (co 1h)
 	bgWG.Add(1)
 	go func() {
@@ -247,6 +250,7 @@ func main() {
 		api.With(liveLimiter.Middleware).Get("/live/radar", liveService.HandleRadar)
 		api.With(liveLimiter.Middleware).Get("/live/weather", liveService.HandleWeather)
 		api.With(liveLimiter.Middleware).Get("/live/air-quality", liveService.HandleAirQuality)
+		api.With(liveLimiter.Middleware).Get("/live/sor", liveService.HandleSOR)
 		api.With(liveLimiter.Middleware).Get("/live/transit", liveService.HandleTransit)
 		api.With(liveLimiter.Middleware).Get("/live/transit/stops", liveService.HandleTransitStops)
 		api.With(liveLimiter.Middleware).Get("/live/transit/departures", liveService.HandleTransitDepartures)

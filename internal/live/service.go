@@ -197,6 +197,14 @@ type Service struct {
 	gdyniaTUMu     sync.RWMutex
 	gdyniaTUDelays map[string]int32
 	gdyniaTUAt     time.Time
+
+	sorPageURL             string
+	sorDefaultDirectoryURL string
+	sorAPIBaseURL          string
+	sorCache               *cache.LRU[[]byte]
+	sorDirMu               sync.RWMutex
+	sorDirList             []sorHospitalMeta
+	sorDirAt               time.Time
 }
 
 func NewService(pool *pgxpool.Pool, opts Options) *Service {
@@ -288,6 +296,12 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 			return int64(len(e.Body)) + 64
 		}),
 		shipBBoxCache: cache.NewLRU[[]byte](64, 16<<20, 20*time.Second, func(b []byte) int64 {
+			return int64(len(b))
+		}),
+		sorPageURL:             defaultSORPageURL,
+		sorDefaultDirectoryURL: defaultSORDirectoryURL,
+		sorAPIBaseURL:          defaultSORAPIBaseURL,
+		sorCache: cache.NewLRU[[]byte](64, 8<<20, 60*time.Second, func(b []byte) int64 {
 			return int64(len(b))
 		}),
 		shipDetailCache: cache.NewLRU[[]byte](256, 4<<20, 30*time.Second, func(b []byte) int64 {
