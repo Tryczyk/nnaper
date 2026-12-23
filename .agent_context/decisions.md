@@ -1,0 +1,8 @@
+# Kluczowe decyzje architektoniczne
+
+- **2026-12-09 (zastąpione 2026-12-23):** Kontekst między czatami i reguły projektu były pierwotnie przechowywane poza gitem w `C:\sync\napper\` i podpinane przez `setup_links.ps1` oraz `.git/info/exclude`.
+- **2026-12-18:** Węzły komunikacyjne i graf drogowy dla całej Polski (`5,44 mln` krawędzi) w PostGIS muszą być indeksowane strumieniowo w małych porcjach i odpytywane przez routing wyłącznie przestrzennie (`ST_MakeEnvelope` + indeks GIST) zamiast ładowania całej tabeli do RAM.
+- **2026-12-18:** Pełny offline `planet.osm.pbf` (~80 GB PBF, 128–256 GB RAM dla OSRM, ~1 TB PostGIS) nie mieści się w zasobach obecnego hosta (15.64 GB RAM / 10 GB WSL2 / ~269 GB dysku); w razie potrzeby pokrycia globalnego należy wdrożyć Global Hybrid Mode (OpenFreeMap + zdalny fallback geokodowania/OSRM poza Polską).
+- **2026-12-18:** Publikacja webowa i natywne aplikacje Capacitor wymagają idempotentnego batchowego API telemetrii (`POST /api/v1/telemetry/ingest` z `mobile_ingest_batches`) umożliwiającego bezpieczne ponawianie paczek offline z lokalnego bufora SQLite bez duplikowania punktów GPS.
+- **2026-12-18:** Dokumenty prawne w `web/public/legal/` używają jawnych placeholderów (`[NAZWA OPERATORA]`, `[ADRES]`, `[EMAIL KONTAKTOWY]`, `[DOMENA]`) i są serwowane jako statyczne zasoby niezależne od kontenera API.
+- **2026-12-23:** Przeniesiono pliki agentowe (`AGENTS.md`, `.antigravity/rules.md`, `.agent_state.md`, `.agent_context/*.md`) z dowiązań Syncthinga do repozytorium git (usunięto je z `.gitignore` i `.git/info/exclude`), aby zasady, stan i kontekst były współdzielone bezpośrednio przez git; `graphify-out` pozostaje poza gitem.

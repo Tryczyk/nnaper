@@ -32,7 +32,6 @@ dist/
 dist-mobile/
 playwright-report/
 test-results/
-.agent_state.md
 
 # Natywne artefakty Android / iOS
 android/.gradle/

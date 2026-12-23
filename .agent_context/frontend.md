@@ -1,0 +1,15 @@
+# Kontekst tematyczny: Frontend (Web UI)
+
+## Kluczowe moduły
+- Modułowy JavaScript (ES modules, Vite z podziałem `vendor-map`) + MapLibre GL JS + CSS w `web/src/`.
+- PWA & dokumenty prawne: `web/public/manifest.webmanifest`, `web/public/sw.js` (tylko app shell `/web/` i `/assets/`), `assets/icon-{192,512}.png`, `web/public/legal/{terms,privacy,cookies,attributions}.html`.
+- `web/src/features/auth/{auth-panel,session,settings-modal}.js`: checkbox akceptacji regulaminu przy rejestracji, stopka `.auth-legal-footer` z linkami prawnymi oraz przycisk eksportu danych konta `#btn-export-account-data` w ustawieniach.
+- `web/src/map/mobile-nav.js` + `web/src/styles/responsive.css`: dolny pasek nawigacji mobilnej `#mobile-bottom-nav` (5 kart), wzajemnie wykluczające się szuflady i pełnoekranowe arkusze modali z obsługą `100dvh` i `env(safe-area-inset-*)`.
+- `web/src/features/discovery/{discovery-manager,discovery-ui}.js` + `web/src/styles/discovery.css`: modal statystyk odkrycia (9 poziomów) oraz eksport odwiedzonych segmentów OSM (`#discovery-export-format`, `#btn-discovery-export`).
+- `web/src/features/parser/parser-manager.js` + `web/src/styles/parser.css`: import GPS, polling `GET /api/parser/jobs` (`{jobs, active_jobs, history}`), wariant błędu `.parser-success-box.is-error`.
+- `web/src/styles/{panels,route-planner,discovery}.css`: pełny zestaw klas przywróconych po modularnym refaktorze `7315deb`.
+- `web/src/map/layers.js`: konfiguracja warstw MVT/PMTiles i ikon SVG.
+
+## Historia decyzji i ustaleń
+- 2026-12-09: Utworzenie kontekstu bazowego.
+- 2026-12-18: Przywrócono 69 brakujących klas CSS z sprzed refaktoru (`a1fd082`), usunięto zduplikowane elementy Live DOM (`2796d2c`), naprawiono polling `/api/parser/jobs` (`1a5da35`), wdrożono responsywny tryb mobilny (`f4fc5f1`), PWA oraz dokumenty prawne/RODO (`bb449f7`, `36fb72b`).
