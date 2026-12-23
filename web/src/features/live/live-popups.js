@@ -313,7 +313,7 @@ export function buildAirportPopup(props, coords) {
   return box;
 }
 
-export function buildPortPopup(props, coords) {
+export function buildPortPopup(props) {
   const box = document.createElement('div');
   box.className = 'poi-click-card';
   const cat = document.createElement('div');
@@ -321,9 +321,14 @@ export function buildPortPopup(props, coords) {
   cat.textContent = props.port_size_pl || 'Port morski';
   const title = document.createElement('div');
   title.className = 'poi-click-title';
-  title.textContent = props.name || 'Port morski';
+  const portName = String(props.name || 'Port morski').trim();
+  title.textContent = portName;
 
   const depthFmt = (v) => (Number(v) > 0 ? `${Number(v).toFixed(1)} m` : '');
+  const safeWiki = sanitizeHttpUrl(props.wikipedia_url);
+  const wikiQuery = /^port\b/i.test(portName) ? portName : `Port ${portName}`;
+  const wikiUrl = safeWiki || `https://pl.wikipedia.org/w/index.php?search=${encodeURIComponent(wikiQuery)}`;
+
   box.append(cat, title, buildLiveTable([
     ['Kraj', props.country],
     ['Region', props.state],
@@ -333,7 +338,7 @@ export function buildPortPopup(props, coords) {
     ['Terminal paliwowy', depthFmt(props.oil_terminal_depth_m)],
     ['Kotwicowisko', depthFmt(props.anchorage_depth_m)],
     ['Pływy (śr.)', Number(props.tidal_range_m) > 0 ? `${props.tidal_range_m} m` : ''],
-    ['Pozycja', formatLatLon(coords[1], coords[0], 4)],
+    ['Wikipedia', { href: wikiUrl, text: 'Otwórz artykuł ↗' }],
     ['Źródło', props.source || 'NGA World Port Index']
   ]));
   return box;

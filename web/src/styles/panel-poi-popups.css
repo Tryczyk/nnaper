@@ -115,6 +115,9 @@
   font-size: 12px;
   color: #e2e8f0;
   line-height: 1.4;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
 }
 
 .poi-click-cat {
@@ -130,31 +133,41 @@
   font-weight: 700;
   margin: 2px 0 6px;
   color: #f8fafc;
+  overflow-wrap: anywhere;
 }
 
 .poi-click-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
 }
 
 .poi-click-key {
-  padding: 2px 6px 2px 0;
+  width: 42%;
+  padding: 2px 8px 2px 0;
   color: #94a3b8;
   font-size: 11px;
   vertical-align: top;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .poi-click-val {
+  width: 58%;
   padding: 2px 0;
   color: #f1f5f9;
   font-size: 11px;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
 .poi-click-link {
   color: #38bdf8;
   text-decoration: underline;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: inline-block;
+  max-width: 100%;
 }
 
 .flight-dynamic-slot {

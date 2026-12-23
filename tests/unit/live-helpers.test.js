@@ -14,6 +14,7 @@ import {
 } from '../../web/src/features/live/live-helpers.js';
 import {
   buildAirQualityPopup,
+  buildPortPopup,
   buildWeatherPopup
 } from '../../web/src/features/live/live-popups.js';
 import { createWeatherRadarController } from '../../web/src/features/live/live-weather-roads.js';
@@ -168,5 +169,17 @@ describe('features/live/live-helpers', () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('builds port popup with Wikipedia link and without position coordinates', () => {
+    const portEl = buildPortPopup(
+      { name: 'Gdynia', country: 'PL', port_size_pl: 'Duży port', channel_depth_m: 13.5 },
+      [18.55, 54.53]
+    );
+    expect(portEl.textContent).toContain('Gdynia');
+    expect(portEl.textContent).not.toContain('Pozycja:');
+    const link = portEl.querySelector('a.poi-click-link');
+    expect(link?.getAttribute('href')).toContain('pl.wikipedia.org');
+    expect(link?.getAttribute('href')).toContain('Port%20Gdynia');
   });
 });
