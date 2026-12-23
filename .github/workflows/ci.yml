@@ -27,7 +27,7 @@ jobs:
           --health-retries 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
       - name: gofmt
@@ -76,7 +76,7 @@ jobs:
         run: docker compose config -q
       - name: Build Go API image
         run: docker build -f Dockerfile -t nnaper-api:ci .
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
       - name: OSM update tool inside the API image
