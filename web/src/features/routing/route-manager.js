@@ -4,7 +4,10 @@ import { readJSON, removeKey } from '../../core/storage.js';
 import { buildGoogleMapsRouteUrl, parseGoogleMapsRouteUrl } from './google-maps-url.js';
 import { createRouteAvoidControls } from './route-avoid-controls.js';
 import { createRouteBriefingRenderer } from './route-briefing.js';
-import { executeRouteCalculation } from './route-calculator.js';
+import {
+  executeRouteCalculation,
+  filterAlternativesForSelectedObstacles
+} from './route-calculator.js';
 import { bindRouteContextAndExport } from './route-context-export.js';
 import { createRouteGeocoder } from './route-geocoder.js';
 import { assignPointColor, extractPlannedRouteExportData, normalizePointTypes } from './route-geometry.js';
@@ -208,7 +211,11 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       ? alt.legs
       : [{ distance_m: alt.distance_m, duration_s: alt.duration_s, coordinates: alt.coordinates }];
     const segmentRoutes = layerRenderer.renderCalculatedLegs(legs, false, inlineRouteState.points.filter((p) => p?.place));
-    const alts = lastCalculatedPlannedRoute?.alternatives || [];
+    const alts = filterAlternativesForSelectedObstacles(
+      lastCalculatedPlannedRoute?.alternatives || [],
+      routePreferences,
+      routeAvoidPoints
+    );
     layerRenderer.renderAlternativePolylines(alts, alt.id, selectAlternativeRoute);
     renderRouteAlternativesCards({
       container: routeAlternativesContainer,

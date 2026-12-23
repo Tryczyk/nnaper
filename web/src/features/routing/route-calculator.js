@@ -39,13 +39,36 @@ function appendWarningBanner(routePlannerStats, messages, critical = false) {
   routePlannerStats.appendChild(banner);
 }
 
+export function hasUserSelectedObstacles(prefs = {}, avoidPoints = []) {
+  if (Array.isArray(avoidPoints) && avoidPoints.length > 0) return true;
+  if (!prefs || typeof prefs !== 'object') return false;
+  return Boolean(
+    prefs.avoid_highways ||
+    prefs.avoid_below_speed ||
+    prefs.avoid_above_speed ||
+    Number(prefs.aversion_highways) > 0 ||
+    Number(prefs.aversion_below_speed) > 0 ||
+    Number(prefs.aversion_above_speed) > 0 ||
+    Number(prefs.aversion_speed_bumps) > 0 ||
+    Number(prefs.aversion_intersections) > 0 ||
+    Number(prefs.aversion_crossings) > 0 ||
+    Number(prefs.aversion_traffic_signals) > 0 ||
+    Number(prefs.aversion_roundabouts) > 0
+  );
+}
+
+export function filterAlternativesForSelectedObstacles(alternatives, prefs = {}, avoidPoints = []) {
+  const list = Array.isArray(alternatives) ? alternatives : [];
+  if (hasUserSelectedObstacles(prefs, avoidPoints)) return list;
+  return list.filter((alt) => alt && alt.id !== 'calm' && alt.label !== 'Bez przeszkód');
+}
+
 function hasActiveCustomPreferences(prefs = {}) {
   return Boolean(
-    prefs.avoid_highways || prefs.avoid_traversed || prefs.prefer_unvisited ||
-    prefs.avoid_below_speed || prefs.avoid_above_speed ||
-    Number(prefs.aversion_highways) > 0 || Number(prefs.aversion_traversed) > 0 ||
-    Number(prefs.aversion_speed_bumps) > 0 || Number(prefs.aversion_crossings) > 0 ||
-    Number(prefs.aversion_traffic_signals) > 0 || Number(prefs.aversion_roundabouts) > 0
+    hasUserSelectedObstacles(prefs, []) ||
+    prefs.avoid_traversed ||
+    prefs.prefer_unvisited ||
+    Number(prefs.aversion_traversed) > 0
   );
 }
 
@@ -195,7 +218,7 @@ export async function executeRouteCalculation({
       }
       appendWarningBanner(routePlannerStats, warnings, isStraightLine);
 
-      const alts = Array.isArray(planData.alternatives) ? planData.alternatives : [];
+      const alts = filterAlternativesForSelectedObstacles(planData.alternatives, routePreferences, routeAvoidPoints);
       const activeAltId = alts[0]?.id || '';
       if (alts.length >= 2) {
         layerRenderer.renderAlternativePolylines(alts, activeAltId, onSelectAlternative);
