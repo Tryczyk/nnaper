@@ -34,8 +34,8 @@ export function createRouteBriefingRenderer({ map, routePlannerStats, getCalcId,
         span.textContent = text;
         badges.appendChild(span);
       };
-      addBadge(`Fotoradary: ${data.speed_cameras_count || 0}`, data.speed_cameras_count > 0 ? 'warn' : 'ok');
-      addBadge(`OPP: ${data.opp_count || 0}`, data.opp_count > 0 ? 'opp' : 'ok');
+      addBadge(`Fotoradary punktowe: ${data.speed_cameras_count || 0}`, data.speed_cameras_count > 0 ? 'warn' : 'ok');
+      addBadge(`Odcinkowe (OPP): ${data.opp_count || 0}`, data.opp_count > 0 ? 'opp' : 'ok');
       addBadge(`RedLight: ${data.red_light_count || 0}`, data.red_light_count > 0 ? 'danger' : 'ok');
       targetBox.appendChild(badges);
 
@@ -63,24 +63,27 @@ export function createRouteBriefingRenderer({ map, routePlannerStats, getCalcId,
       }
 
       const cams = (Array.isArray(data.cameras) ? data.cameras : []).filter((c) => c.on_route !== false);
-      const nearbyCams = Array.isArray(data.nearby_cameras)
-        ? data.nearby_cameras
-        : (Array.isArray(data.cameras) ? data.cameras.filter((c) => c.on_route === false) : []);
       if (!calculationId || calculationId === getCalcId()) {
         onCamerasLoaded?.(cams);
       }
 
-      const makeCameraButton = (cam, isNearby = false) => {
+      const makeCameraButton = (cam) => {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = isNearby ? 'route-briefing-cam-item route-briefing-cam-nearby' : 'route-briefing-cam-item';
-        const parts = [`${Number(cam.km_from_start || 0).toFixed(1)} km`, cam.label];
+        const isSectional = cam.measurement_type === 'sectional' || cam.category === 'average_speed';
+        btn.className = isSectional
+          ? 'route-briefing-cam-item route-briefing-cam-sectional'
+          : 'route-briefing-cam-item route-briefing-cam-point';
+        const typeLabel = cam.label || (isSectional ? 'Odcinkowy (OPP)' : 'Fotoradar punktowy');
+        const parts = [`${Number(cam.km_from_start || 0).toFixed(1)} km`, typeLabel];
+        if (isSectional && Number(cam.section_length_m) >= 50) {
+          parts.push(`odcinek ${(Number(cam.section_length_m) / 1000).toFixed(1)} km`);
+        }
         if (cam.road_ref) parts.push(cam.road_ref);
         if (cam.maxspeed) parts.push(`${cam.maxspeed} km/h`);
         if (cam.locality) parts.push(cam.locality);
-        if (isNearby && Number(cam.distance_m) > 0) parts.push(`~${Math.round(Number(cam.distance_m))} m obok`);
         btn.textContent = parts.join(' · ');
-        btn.title = `${cam.name || cam.label} (${cam.source})${isNearby ? ' — kamera w pobliżu / droga boczna' : ''} — kliknij, aby przybliżyć`;
+        btn.title = `${cam.name || typeLabel} (${cam.source}) — kliknij, aby przybliżyć`;
         btn.addEventListener('click', () => {
           if (Number.isFinite(Number(cam.lon)) && Number.isFinite(Number(cam.lat))) {
             map.flyTo({ center: [Number(cam.lon), Number(cam.lat)], zoom: 16, duration: 750 });
@@ -92,22 +95,8 @@ export function createRouteBriefingRenderer({ map, routePlannerStats, getCalcId,
       if (cams.length > 0) {
         const camList = document.createElement('div');
         camList.className = 'route-briefing-cam-list';
-        cams.forEach((cam) => camList.appendChild(makeCameraButton(cam, false)));
+        cams.forEach((cam) => camList.appendChild(makeCameraButton(cam)));
         targetBox.appendChild(camList);
-      }
-
-      if (nearbyCams.length > 0) {
-        const nearDetails = document.createElement('details');
-        nearDetails.className = 'route-briefing-nearby-details';
-        const nearSummary = document.createElement('summary');
-        nearSummary.className = 'route-briefing-nearby-summary';
-        nearSummary.textContent = `W pobliżu trasy (${nearbyCams.length} poza osią przejazdu)`;
-        nearDetails.appendChild(nearSummary);
-        const nearList = document.createElement('div');
-        nearList.className = 'route-briefing-cam-list';
-        nearbyCams.forEach((cam) => nearList.appendChild(makeCameraButton(cam, true)));
-        nearDetails.appendChild(nearList);
-        targetBox.appendChild(nearDetails);
       }
     } catch {
       const targetBox = routePlannerStats?.querySelector('#route-briefing-box');

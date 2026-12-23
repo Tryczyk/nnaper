@@ -596,7 +596,7 @@ func TestClassifyAndDeduplicateBriefingHits(t *testing.T) {
 		},
 		// 3. Multi-way OPP relation split across 2 ways along the route -> merged into 1 on-route OPP
 		{
-			groupKey: normalizeEnforcementGroupKey("osm:rel:777:w0", "average_speed", "OPP Sopot", "DW468"),
+			groupKey: normalizeEnforcementGroupKey("osm:rel:777:w0", "average_speed", "OPP Sopot", "DW468", ""),
 			category: "average_speed",
 			name:     "OPP Sopot",
 			roadRef:  "DW468",
@@ -607,7 +607,7 @@ func TestClassifyAndDeduplicateBriefingHits(t *testing.T) {
 			lon:      18.5500, lat: 54.4300, frac: 0.30, distM: 2.0, overlapM: 45.0,
 		},
 		{
-			groupKey: normalizeEnforcementGroupKey("osm:rel:777:w1", "average_speed", "OPP Sopot", "DW468"),
+			groupKey: normalizeEnforcementGroupKey("osm:rel:777:w1", "average_speed", "OPP Sopot", "DW468", ""),
 			category: "average_speed",
 			name:     "OPP Sopot",
 			roadRef:  "DW468",
@@ -642,11 +642,78 @@ func TestClassifyAndDeduplicateBriefingHits(t *testing.T) {
 		},
 	}
 
-	onRoute, nearby := classifyAndDeduplicateBriefingHits(hits, route, 11.1)
-	if len(onRoute) != 1 || onRoute[0].Category != "average_speed" || !onRoute[0].OnRoute {
-		t.Fatalf("expected exactly 1 on-route OPP, got %+v", onRoute)
+	onRoute := classifyAndDeduplicateBriefingHits(hits, route, 11.1)
+	if len(onRoute) != 1 || onRoute[0].Category != "average_speed" || onRoute[0].MeasurementType != "sectional" || !onRoute[0].OnRoute {
+		t.Fatalf("expected exactly 1 on-route sectional OPP (cross-street and side-road excluded), got %+v", onRoute)
 	}
-	if len(nearby) != 2 || nearby[0].OnRoute || nearby[1].OnRoute {
-		t.Fatalf("expected 2 nearby cameras (cross-street + parallel road), got %+v", nearby)
+}
+
+func TestGdyniaGdanskRouteBriefingShowsExactlyTwoSectionalOPP(t *testing.T) {
+	route := [][2]float64{
+		{18.5388, 54.5189},
+		{18.4815, 54.4835},
+		{18.4860, 54.4097},
+		{18.5188, 54.3474},
+		{18.6466, 54.3520},
+	}
+	hits := []rawBriefingHit{
+		{
+			groupKey: "speed_camera|osm:node:100", category: "speed_camera",
+			name: "Portal TRISTAR", operator: "TRISTAR Gdynia", manMade: "monitoring_station",
+			source: "OpenStreetMap", geomType: "ST_Point", lon: 18.5300, lat: 54.5000, frac: 0.08, distM: 4.0,
+		},
+		{
+			groupKey: "speed_camera|osm:node:101", category: "speed_camera",
+			name: "Fotoradar", source: "OpenStreetMap", geomType: "ST_Point",
+			lon: 18.4830, lat: 54.4700, frac: 0.18, distM: 6.0,
+		},
+		{
+			groupKey: "speed_camera|osm:node:203", category: "speed_camera",
+			name: "Fotoradar ulica boczna", maxspeed: "50", hasSign: true,
+			source: "CANARD GITD", geomType: "ST_Point", lon: 18.5600, lat: 54.3510, frac: 0.85, distM: 28.0,
+		},
+		{
+			groupKey: normalizeEnforcementGroupKey("osm:rel:20775573:w0", "average_speed", "Odcinkowy pomiar prędkości", "PLN.O.2.014", "PLN.O.2.014"),
+			category: "average_speed", name: "Odcinkowy pomiar prędkości", roadRef: "PLN.O.2.014", canardRef: "PLN.O.2.014",
+			maxspeed: "120", hasSign: true, source: "CANARD (OSM)", geomType: "ST_LineString",
+			lon: 18.4859, lat: 54.4200, frac: 0.45, distM: 1.5, overlapM: 13.0, sectionLenM: 3370,
+		},
+		{
+			groupKey: normalizeEnforcementGroupKey("osm:rel:20775573:w1", "average_speed", "Odcinkowy pomiar prędkości", "PLN.O.2.014", "PLN.O.2.014"),
+			category: "average_speed", name: "Odcinkowy pomiar prędkości", roadRef: "PLN.O.2.014", canardRef: "PLN.O.2.014",
+			maxspeed: "120", hasSign: true, source: "CANARD (OSM)", geomType: "ST_LineString",
+			lon: 18.4860, lat: 54.4097, frac: 0.47, distM: 0.8, overlapM: 3375.0, sectionLenM: 3370,
+		},
+		{
+			groupKey: normalizeEnforcementGroupKey("osm:rel:20775574:w1", "average_speed", "Odcinkowy pomiar prędkości", "PLN.O.2.014", "PLN.O.2.014"),
+			category: "average_speed", name: "Odcinkowy pomiar prędkości", roadRef: "PLN.O.2.014", canardRef: "PLN.O.2.014",
+			maxspeed: "120", hasSign: true, source: "CANARD (OSM)", geomType: "ST_LineString",
+			lon: 18.4862, lat: 54.4097, frac: 0.47, distM: 14.5, overlapM: 0.0, sectionLenM: 3385,
+		},
+		{
+			groupKey: normalizeEnforcementGroupKey("osm:rel:21004527:w4", "average_speed", "Odcinkowy pomiar prędkości", "PLN.O.2.015", "PLN.O.2.015"),
+			category: "average_speed", name: "Odcinkowy pomiar prędkości", roadRef: "PLN.O.2.015", canardRef: "PLN.O.2.015",
+			maxspeed: "120", hasSign: true, source: "CANARD (OSM)", geomType: "ST_LineString",
+			lon: 18.5188, lat: 54.3474, frac: 0.63, distM: 0.5, overlapM: 1398.0, sectionLenM: 3781,
+		},
+		{
+			groupKey: normalizeEnforcementGroupKey("osm:rel:21004527:w8", "average_speed", "Odcinkowy pomiar prędkości", "PLN.O.2.015", "PLN.O.2.015"),
+			category: "average_speed", name: "Odcinkowy pomiar prędkości", roadRef: "PLN.O.2.015", canardRef: "PLN.O.2.015",
+			maxspeed: "120", hasSign: true, source: "CANARD (OSM)", geomType: "ST_LineString",
+			lon: 18.5194, lat: 54.3591, frac: 0.66, distM: 0.9, overlapM: 1338.0, sectionLenM: 3781,
+		},
+	}
+
+	onRoute := classifyAndDeduplicateBriefingHits(hits, route, 34.75)
+	if len(onRoute) != 2 {
+		t.Fatalf("expected exactly 2 on-route sectional OPP cameras on Gdynia-Gdansk, got %d: %+v", len(onRoute), onRoute)
+	}
+	for i, cam := range onRoute {
+		if cam.Category != "average_speed" || cam.MeasurementType != "sectional" || !cam.OnRoute || cam.SectionLengthM < 3300 {
+			t.Fatalf("expected camera #%d to be sectional OPP >= 3300m, got %+v", i, cam)
+		}
+	}
+	if onRoute[0].RoadRef != "PLN.O.2.014" || onRoute[1].RoadRef != "PLN.O.2.015" {
+		t.Fatalf("expected PLN.O.2.014 then PLN.O.2.015, got %q then %q", onRoute[0].RoadRef, onRoute[1].RoadRef)
 	}
 }

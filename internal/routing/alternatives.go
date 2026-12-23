@@ -4,13 +4,16 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type speedCameraCoord struct {
-	lon float64
-	lat float64
+	lon      float64
+	lat      float64
+	category string
+	groupKey string
 }
 
 func loadCamerasInRouteBBox(ctx context.Context, pool *pgxpool.Pool, coords [][2]float64) []speedCameraCoord {
@@ -33,10 +36,35 @@ func loadCamerasInRouteBBox(ctx context.Context, pool *pgxpool.Pool, coords [][2
 			maxLat = c[1]
 		}
 	}
-	pad := 0.002
+	pad := 0.0004
 	rows, err := pool.Query(ctx, `
-		SELECT ST_X(ST_Centroid(geom)), ST_Y(ST_Centroid(geom))
-		FROM osm_infrastructure
+		SELECT
+			ST_X(CASE WHEN GeometryType(geom) = 'LINESTRING' THEN ST_LineInterpolatePoint(geom, sample.frac) ELSE ST_PointOnSurface(geom) END),
+			ST_Y(CASE WHEN GeometryType(geom) = 'LINESTRING' THEN ST_LineInterpolatePoint(geom, sample.frac) ELSE ST_PointOnSurface(geom) END),
+			category,
+			COALESCE(
+				NULLIF(canard_ref, ''),
+				CASE WHEN COALESCE(road_ref, '') LIKE 'PLN.%' THEN road_ref ELSE NULL END,
+				CASE WHEN COALESCE(tags->>'ref', '') LIKE 'PLN.%' THEN tags->>'ref' ELSE NULL END,
+				regexp_replace(COALESCE(external_id, ''), ':w[0-9]+$', '')
+			) AS grp
+		FROM canard_devices
+		CROSS JOIN LATERAL (VALUES (0.15), (0.5), (0.85)) AS sample(frac)
+		WHERE is_active = TRUE
+		  AND category IN ('speed_camera', 'average_speed', 'red_light')
+		  AND geom && ST_MakeEnvelope($1, $2, $3, $4, 4326)
+		UNION ALL
+		SELECT
+			ST_X(ST_PointOnSurface(geom)),
+			ST_Y(ST_PointOnSurface(geom)),
+			category,
+			COALESCE(
+				NULLIF(tags->>'ref:canard', ''),
+				CASE WHEN COALESCE(tags->>'ref', '') LIKE 'PLN.%' THEN tags->>'ref' ELSE NULL END,
+				NULLIF(tags->>'relation_id', ''),
+				osm_type || ':' || osm_id::text
+			) AS grp
+		FROM osm_infrastructure i
 		WHERE category IN ('speed_camera', 'average_speed', 'red_light')
 		  AND COALESCE(tags->>'man_made', '') <> 'monitoring_station'
 		  AND COALESCE(tags->>'operator', '') !~* 'tristar|gddkia|zdiz'
@@ -48,6 +76,12 @@ func loadCamerasInRouteBBox(ctx context.Context, pool *pgxpool.Pool, coords [][2
 		    OR COALESCE(tags->>'relation_id', '') <> ''
 		  )
 		  AND geom && ST_MakeEnvelope($1, $2, $3, $4, 4326)
+		  AND NOT EXISTS (
+		    SELECT 1 FROM canard_devices cd
+		    WHERE cd.is_active = TRUE
+		      AND cd.category = i.category
+		      AND ST_DWithin(cd.geom, i.geom, 0.0018)
+		  )
 	`, minLon-pad, minLat-pad, maxLon+pad, maxLat+pad)
 	if err != nil {
 		return nil
@@ -57,33 +91,65 @@ func loadCamerasInRouteBBox(ctx context.Context, pool *pgxpool.Pool, coords [][2
 	out := make([]speedCameraCoord, 0, 16)
 	for rows.Next() {
 		var cam speedCameraCoord
-		if err := rows.Scan(&cam.lon, &cam.lat); err == nil {
+		if err := rows.Scan(&cam.lon, &cam.lat, &cam.category, &cam.groupKey); err == nil {
 			out = append(out, cam)
 		}
 	}
 	return out
 }
 
-func countCamerasNearRoute(coords [][2]float64, cams []speedCameraCoord) int {
+func countCamerasNearRoute(coords [][2]float64, cams []speedCameraCoord) (pointCount int, oppCount int) {
 	if len(coords) < 2 || len(cams) == 0 {
-		return 0
+		return 0, 0
 	}
-	var matched []speedCameraCoord
+	var matchedPoints []speedCameraCoord
+	seenOPPGroups := make(map[string]bool)
+	var matchedOPP []speedCameraCoord
+
 	for _, cam := range cams {
-		if minDistPolylineToPointM(coords, cam.lat, cam.lon) <= 18.0 {
+		maxDist := 15.0
+		if cam.category == "red_light" {
+			maxDist = 20.0
+		} else if cam.category == "average_speed" {
+			maxDist = 16.0
+		}
+		if minDistPolylineToPointM(coords, cam.lat, cam.lon) > maxDist {
+			continue
+		}
+		if cam.category == "average_speed" {
+			gk := strings.ToUpper(strings.TrimSpace(cam.groupKey))
+			if gk != "" {
+				if seenOPPGroups[gk] {
+					continue
+				}
+				seenOPPGroups[gk] = true
+				matchedOPP = append(matchedOPP, cam)
+				continue
+			}
 			dup := false
-			for _, m := range matched {
-				if haversineM(m.lat, m.lon, cam.lat, cam.lon) < 150.0 {
+			for _, m := range matchedOPP {
+				if haversineM(m.lat, m.lon, cam.lat, cam.lon) < 500.0 {
 					dup = true
 					break
 				}
 			}
 			if !dup {
-				matched = append(matched, cam)
+				matchedOPP = append(matchedOPP, cam)
+			}
+			continue
+		}
+		dup := false
+		for _, m := range matchedPoints {
+			if haversineM(m.lat, m.lon, cam.lat, cam.lon) < 150.0 {
+				dup = true
+				break
 			}
 		}
+		if !dup {
+			matchedPoints = append(matchedPoints, cam)
+		}
 	}
-	return len(matched)
+	return len(matchedPoints), len(matchedOPP)
 }
 
 func alternativeSignature(resp RoutePlanResponse) string {
@@ -91,6 +157,7 @@ func alternativeSignature(resp RoutePlanResponse) string {
 }
 
 func toAlternativeVariant(id, label string, resp RoutePlanResponse, cams []speedCameraCoord) RouteAlternative {
+	pointCams, oppCams := countCamerasNearRoute(resp.Coordinates, cams)
 	return RouteAlternative{
 		ID:                id,
 		Label:             label,
@@ -102,7 +169,8 @@ func toAlternativeVariant(id, label string, resp RoutePlanResponse, cams []speed
 		Obstacles:         resp.Obstacles,
 		NewRoadsM:         resp.NewRoadsM,
 		NewRoadsPercent:   resp.Obstacles.NewRoadsPercent,
-		SpeedCamerasCount: countCamerasNearRoute(resp.Coordinates, cams),
+		SpeedCamerasCount: pointCams,
+		OPPCount:          oppCams,
 	}
 }
 

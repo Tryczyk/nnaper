@@ -114,3 +114,24 @@ func TestBuildAlternativeRoutesVariantsAndNewRoads(t *testing.T) {
 		t.Fatalf("expected calm ('Bez przeszkód') and fastest ('Najszybsza') variants when obstacles are checked, got %+v", bumpAlts)
 	}
 }
+
+func TestCountCamerasNearRouteSplitsPointAndSectionalOPP(t *testing.T) {
+	route := [][2]float64{
+		{18.4859, 54.4200},
+		{18.4860, 54.4097},
+		{18.5188, 54.3474},
+	}
+	cams := []speedCameraCoord{
+		// 3 sub-ways of PLN.O.2.014 + 2 sub-ways of PLN.O.2.015 + 1 off-route speed camera 45m away
+		{lon: 18.4859, lat: 54.4190, category: "average_speed", groupKey: "PLN.O.2.014"},
+		{lon: 18.48595, lat: 54.4120, category: "average_speed", groupKey: "PLN.O.2.014"},
+		{lon: 18.4860, lat: 54.4097, category: "average_speed", groupKey: "PLN.O.2.014"},
+		{lon: 18.5188, lat: 54.3474, category: "average_speed", groupKey: "PLN.O.2.015"},
+		{lon: 18.5188, lat: 54.3475, category: "average_speed", groupKey: "PLN.O.2.015"},
+		{lon: 18.5200, lat: 54.3474, category: "speed_camera", groupKey: "node:999"}, // > 45m off route
+	}
+	points, opp := countCamerasNearRoute(route, cams)
+	if points != 0 || opp != 2 {
+		t.Fatalf("expected 0 point cameras and 2 sectional OPP on S6 Gdynia-Gdansk, got points=%d opp=%d", points, opp)
+	}
+}

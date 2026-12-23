@@ -35,7 +35,11 @@ export function renderRouteAlternativesCards({
     const min = Math.max(1, Math.round((Number(alt.duration_s) || 0) / 60));
     const newKm = ((Number(alt.new_roads_m) || 0) / 1000).toFixed(1);
     const cams = Number(alt.speed_cameras_count || 0);
+    const opp = Number(alt.opp_count || 0);
     const bumps = Number(alt.obstacles?.speed_bumps || 0);
+    const camMeta = opp > 0
+      ? `Fotoradary: ${cams} · OPP: ${opp} · Progi: ${bumps}`
+      : `Fotoradary: ${cams} · Progi: ${bumps}`;
 
     const card = document.createElement('button');
     card.type = 'button';
@@ -49,7 +53,7 @@ export function renderRouteAlternativesCards({
       </div>
       <div class="route-alt-card-meta">
         <span class="route-alt-new">+${newKm} km nowych (${Math.round(Number(alt.new_roads_percent || 0))}%)</span>
-        <span>Fotoradary: ${cams} · Progi: ${bumps}</span>
+        <span>${camMeta}</span>
       </div>
     `;
     card.addEventListener('click', () => onSelect?.(alt));

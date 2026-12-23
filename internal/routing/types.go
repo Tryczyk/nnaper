@@ -190,6 +190,7 @@ type RouteAlternative struct {
 	NewRoadsM         float64              `json:"new_roads_m"`
 	NewRoadsPercent   float64              `json:"new_roads_percent"`
 	SpeedCamerasCount int                  `json:"speed_cameras_count"`
+	OPPCount          int                  `json:"opp_count"`
 }
 
 type RoutePlanResponse struct {

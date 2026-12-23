@@ -19,19 +19,21 @@ type RouteBriefingRequest struct {
 }
 
 type RouteBriefingCamera struct {
-	Category    string  `json:"category"`
-	Label       string  `json:"label"`
-	Name        string  `json:"name"`
-	RoadRef     string  `json:"road_ref,omitempty"`
-	Locality    string  `json:"locality,omitempty"`
-	Maxspeed    string  `json:"maxspeed,omitempty"`
-	DeviceModel string  `json:"device_model,omitempty"`
-	Source      string  `json:"source"`
-	Lon         float64 `json:"lon"`
-	Lat         float64 `json:"lat"`
-	KmFromStart float64 `json:"km_from_start"`
-	DistanceM   float64 `json:"distance_m"`
-	OnRoute     bool    `json:"on_route"`
+	Category        string  `json:"category"`
+	MeasurementType string  `json:"measurement_type"` // "sectional" | "point"
+	Label           string  `json:"label"`
+	Name            string  `json:"name"`
+	RoadRef         string  `json:"road_ref,omitempty"`
+	Locality        string  `json:"locality,omitempty"`
+	Maxspeed        string  `json:"maxspeed,omitempty"`
+	SectionLengthM  int     `json:"section_length_m,omitempty"`
+	DeviceModel     string  `json:"device_model,omitempty"`
+	Source          string  `json:"source"`
+	Lon             float64 `json:"lon"`
+	Lat             float64 `json:"lat"`
+	KmFromStart     float64 `json:"km_from_start"`
+	DistanceM       float64 `json:"distance_m"`
+	OnRoute         bool    `json:"on_route"`
 }
 
 type RouteBriefingWeather struct {
@@ -57,6 +59,8 @@ type RouteBriefingWarning struct {
 
 type RouteBriefingResponse struct {
 	TotalKm            float64                `json:"total_km"`
+	TotalCamerasCount  int                    `json:"total_cameras_count"`
+	PointCamerasCount  int                    `json:"point_cameras_count"`
 	SpeedCamerasCount  int                    `json:"speed_cameras_count"`
 	OPPCount           int                    `json:"opp_count"`
 	RedLightCount      int                    `json:"red_light_count"`
@@ -88,6 +92,7 @@ type rawBriefingHit struct {
 	frac        float64
 	distM       float64
 	overlapM    float64
+	sectionLenM float64
 }
 
 var oppWaySuffixRe = regexp.MustCompile(`:w\d+$`)
@@ -134,21 +139,22 @@ func (s *Service) HandleRouteBriefing(w http.ResponseWriter, r *http.Request) {
 		Warnings:      []RouteBriefingWarning{},
 	}
 
-	// 1. PostGIS corridor scan for CANARD + OSM speed cameras, OPP, and RedLight cameras
+	// 1. PostGIS route-geometry scan for CANARD + OSM point cameras (speed_camera, red_light) and sectional OPP (average_speed)
 	if s.pool != nil {
-		onRoute, nearby, err := s.queryRouteEnforcementCameras(ctx, sampled, totalKm)
+		onRoute, err := s.queryRouteEnforcementCameras(ctx, sampled, totalKm)
 		if err == nil {
 			resp.Cameras = onRoute
-			resp.NearbyCameras = nearby
-			resp.NearbyCamerasCount = len(nearby)
+			resp.TotalCamerasCount = len(onRoute)
 			for _, c := range onRoute {
 				switch c.Category {
 				case "speed_camera":
 					resp.SpeedCamerasCount++
+					resp.PointCamerasCount++
 				case "average_speed":
 					resp.OPPCount++
 				case "red_light":
 					resp.RedLightCount++
+					resp.PointCamerasCount++
 				}
 			}
 		}
@@ -213,7 +219,7 @@ func (s *Service) queryRouteEnforcementCameras(
 	ctx context.Context,
 	coords [][2]float64,
 	totalKm float64,
-) ([]RouteBriefingCamera, []RouteBriefingCamera, error) {
+) ([]RouteBriefingCamera, error) {
 	var b strings.Builder
 	b.Grow(len(coords) * 24)
 	b.WriteString("LINESTRING(")
@@ -230,7 +236,7 @@ func (s *Service) queryRouteEnforcementCameras(
 		WITH route AS (
 			SELECT
 				ST_GeomFromText($1, 4326) AS g,
-				ST_Buffer(ST_GeomFromText($1, 4326)::geography, 18) AS corridor18
+				ST_Buffer(ST_GeomFromText($1, 4326)::geography, 12) AS corridor12
 		),
 		canard_hits AS (
 			SELECT
@@ -242,7 +248,7 @@ func (s *Service) queryRouteEnforcementCameras(
 				COALESCE(c.maxspeed, '') AS maxspeed,
 				COALESCE(c.device_model, '') AS device_model,
 				COALESCE(c.direction, COALESCE(c.tags->>'direction', '')) AS direction,
-				COALESCE(c.canard_ref, COALESCE(c.tags->>'ref:canard', c.tags->>'ref:gitd', '')) AS canard_ref,
+				COALESCE(c.canard_ref, COALESCE(c.tags->>'ref:canard', c.tags->>'ref:gitd', COALESCE(c.tags->>'ref', ''))) AS canard_ref,
 				COALESCE(c.tags->>'operator', '') AS operator,
 				COALESCE(c.tags->>'man_made', '') AS man_made,
 				COALESCE(c.tags->>'enforcement', '') AS enforcement,
@@ -259,19 +265,23 @@ func (s *Service) queryRouteEnforcementCameras(
 				ST_Distance(c.geom::geography, r.g::geography) AS dist_m,
 				CASE
 					WHEN GeometryType(c.geom) LIKE '%LINESTRING%'
-						THEN ST_Length(ST_Intersection(c.geom::geography, r.corridor18))
+						THEN ST_Length(ST_Intersection(c.geom::geography, r.corridor12))
 					ELSE 0
-				END AS overlap_m
+				END AS overlap_m,
+				COALESCE(NULLIF(regexp_replace(COALESCE(c.tags->>'length', ''), '[^0-9.]', '', 'g'), '')::double precision, ST_Length(c.geom::geography)) AS section_len_m
 			FROM canard_devices c
 			CROSS JOIN route r
 			WHERE c.is_active = TRUE
 			  AND c.category IN ('speed_camera', 'average_speed', 'red_light')
-			  AND c.geom && ST_Expand(r.g, 0.0015)
-			  AND ST_DWithin(c.geom::geography, r.g::geography, 65)
+			  AND c.geom && ST_Expand(r.g, 0.00035)
+			  AND ST_DWithin(c.geom::geography, r.g::geography, 20)
 		),
 		osm_hits AS (
 			SELECT
-				COALESCE('osm:' || i.osm_type || ':' || i.osm_id::text, '') AS ext_id,
+				COALESCE(
+					CASE WHEN COALESCE(i.tags->>'relation_id', '') <> '' THEN 'osm:rel:' || (i.tags->>'relation_id') ELSE 'osm:' || i.osm_type || ':' || i.osm_id::text END,
+					''
+				) AS ext_id,
 				i.category,
 				COALESCE(i.name, '') AS name,
 				COALESCE(i.tags->>'ref', i.tags->>'road_ref', '') AS road_ref,
@@ -279,7 +289,7 @@ func (s *Service) queryRouteEnforcementCameras(
 				COALESCE(i.maxspeed, COALESCE(i.tags->>'maxspeed', '')) AS maxspeed,
 				COALESCE(i.tags->>'device:model', i.tags->>'camera:type', '') AS device_model,
 				COALESCE(i.tags->>'direction', '') AS direction,
-				COALESCE(i.tags->>'ref:canard', i.tags->>'ref:gitd', '') AS canard_ref,
+				COALESCE(i.tags->>'ref:canard', i.tags->>'ref:gitd', COALESCE(i.tags->>'ref', '')) AS canard_ref,
 				COALESCE(i.tags->>'operator', '') AS operator,
 				COALESCE(i.tags->>'man_made', '') AS man_made,
 				COALESCE(i.tags->>'enforcement', '') AS enforcement,
@@ -296,14 +306,15 @@ func (s *Service) queryRouteEnforcementCameras(
 				ST_Distance(i.geom::geography, r.g::geography) AS dist_m,
 				CASE
 					WHEN GeometryType(i.geom) LIKE '%LINESTRING%'
-						THEN ST_Length(ST_Intersection(i.geom::geography, r.corridor18))
+						THEN ST_Length(ST_Intersection(i.geom::geography, r.corridor12))
 					ELSE 0
-				END AS overlap_m
+				END AS overlap_m,
+				COALESCE(NULLIF(regexp_replace(COALESCE(i.tags->>'length', ''), '[^0-9.]', '', 'g'), '')::double precision, ST_Length(i.geom::geography)) AS section_len_m
 			FROM osm_infrastructure i
 			CROSS JOIN route r
 			WHERE i.category IN ('speed_camera', 'average_speed', 'red_light')
-			  AND i.geom && ST_Expand(r.g, 0.0015)
-			  AND ST_DWithin(i.geom::geography, r.g::geography, 65)
+			  AND i.geom && ST_Expand(r.g, 0.00035)
+			  AND ST_DWithin(i.geom::geography, r.g::geography, 20)
 			  AND NOT EXISTS (
 				SELECT 1 FROM canard_devices cd
 				WHERE cd.is_active = TRUE
@@ -319,7 +330,7 @@ func (s *Service) queryRouteEnforcementCameras(
 		)
 		SELECT ext_id, category, name, road_ref, locality, maxspeed, device_model, direction,
 		       canard_ref, operator, man_made, enforcement, has_sign, source, geom_type,
-		       lon, lat, frac, dist_m, overlap_m
+		       lon, lat, frac, dist_m, overlap_m, section_len_m
 		FROM combined
 		ORDER BY frac ASC, dist_m ASC
 		LIMIT 150;
@@ -327,7 +338,7 @@ func (s *Service) queryRouteEnforcementCameras(
 
 	rows, err := s.pool.Query(ctx, sqlQuery, wkt)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -339,21 +350,28 @@ func (s *Service) queryRouteEnforcementCameras(
 			&extID, &h.category, &h.name, &h.roadRef, &h.locality, &h.maxspeed,
 			&h.deviceModel, &h.direction, &h.canardRef, &h.operator, &h.manMade,
 			&h.enforcement, &h.hasSign, &h.source, &h.geomType,
-			&h.lon, &h.lat, &h.frac, &h.distM, &h.overlapM,
+			&h.lon, &h.lat, &h.frac, &h.distM, &h.overlapM, &h.sectionLenM,
 		); err != nil {
 			continue
 		}
-		h.groupKey = normalizeEnforcementGroupKey(extID, h.category, h.name, h.roadRef)
+		h.groupKey = normalizeEnforcementGroupKey(extID, h.category, h.name, h.roadRef, h.canardRef)
 		hits = append(hits, h)
 	}
 
-	onRoute, nearby := classifyAndDeduplicateBriefingHits(hits, coords, totalKm)
-	return onRoute, nearby, nil
+	onRoute := classifyAndDeduplicateBriefingHits(hits, coords, totalKm)
+	return onRoute, nil
 }
 
-func normalizeEnforcementGroupKey(extID, category, name, roadRef string) string {
+func normalizeEnforcementGroupKey(extID, category, name, roadRef, canardRef string) string {
 	base := oppWaySuffixRe.ReplaceAllString(strings.TrimSpace(extID), "")
 	if category == "average_speed" {
+		// Group dual-carriageway or multi-way CANARD OPP sections sharing an official CANARD ref (e.g. PLN.O.2.014)
+		for _, code := range []string{canardRef, roadRef} {
+			trimmed := strings.ToUpper(strings.TrimSpace(code))
+			if strings.HasPrefix(trimmed, "PLN.") {
+				return category + "|canard:" + trimmed
+			}
+		}
 		if strings.HasPrefix(base, "osm:rel:") || strings.HasPrefix(base, "canard-seed:") {
 			return category + "|" + base
 		}
@@ -384,32 +402,20 @@ func isEligibleEnforcementCamera(h rawBriefingHit) bool {
 	return true
 }
 
-func classifyBriefingCameraPlacement(h rawBriefingHit, coords [][2]float64) (onRoute bool, keepNearby bool) {
+func isCameraOnRouteGeometry(h rawBriefingHit, coords [][2]float64) bool {
 	isLine := strings.Contains(strings.ToUpper(h.geomType), "LINESTRING")
 	switch h.category {
 	case "average_speed":
 		if isLine {
-			if h.overlapM >= 60.0 {
-				return true, false
-			}
-			return false, h.distM <= 65.0
+			return h.distM <= 12.0 && h.overlapM >= 50.0
 		}
-		if h.distM <= 18.0 && cameraAxisAlignedWithRoute(coords, h.frac, h.direction) {
-			return true, false
-		}
-		return false, h.distM <= 65.0
+		return h.distM <= 15.0 && cameraAxisAlignedWithRoute(coords, h.frac, h.direction)
 
 	case "red_light":
-		if h.distM <= 22.0 && cameraAxisAlignedWithRoute(coords, h.frac, h.direction) {
-			return true, false
-		}
-		return false, h.distM <= 65.0
+		return h.distM <= 20.0 && cameraAxisAlignedWithRoute(coords, h.frac, h.direction)
 
 	default: // speed_camera
-		if h.distM <= 16.0 && cameraAxisAlignedWithRoute(coords, h.frac, h.direction) {
-			return true, false
-		}
-		return false, h.distM <= 65.0
+		return h.distM <= 15.0 && cameraAxisAlignedWithRoute(coords, h.frac, h.direction)
 	}
 }
 
@@ -417,12 +423,9 @@ func classifyAndDeduplicateBriefingHits(
 	hits []rawBriefingHit,
 	coords [][2]float64,
 	totalKm float64,
-) ([]RouteBriefingCamera, []RouteBriefingCamera) {
-	// First merge multi-segment records sharing a groupKey (e.g. multi-way OPP relations):
-	// sum overlapM, keep minimum distM and earliest frac along the route.
-	type mergedEntry struct {
-		hit rawBriefingHit
-	}
+) []RouteBriefingCamera {
+	// Merge multi-segment records sharing a groupKey (e.g. multi-way OPP relations or CANARD PLN.O.* code):
+	// sum overlapM on close segments (<= 12m), keep minimum distM and earliest frac along the route.
 	merged := make([]rawBriefingHit, 0, len(hits))
 	groupIdx := make(map[string]int, len(hits))
 
@@ -433,13 +436,18 @@ func classifyAndDeduplicateBriefingHits(
 		if h.groupKey != "" {
 			if idx, exists := groupIdx[h.groupKey]; exists {
 				prev := &merged[idx]
-				prev.overlapM += h.overlapM
+				if h.distM <= 12.0 {
+					prev.overlapM += h.overlapM
+				}
+				if h.sectionLenM > prev.sectionLenM {
+					prev.sectionLenM = h.sectionLenM
+				}
 				if h.distM < prev.distM {
 					prev.distM = h.distM
 					prev.lon = h.lon
 					prev.lat = h.lat
 				}
-				if h.frac < prev.frac {
+				if h.distM <= 12.0 && h.frac < prev.frac {
 					prev.frac = h.frac
 				}
 				if prev.maxspeed == "" && h.maxspeed != "" {
@@ -456,36 +464,44 @@ func classifyAndDeduplicateBriefingHits(
 	}
 
 	onRoute := make([]RouteBriefingCamera, 0, len(merged))
-	nearby := make([]RouteBriefingCamera, 0, len(merged))
 
-	toCam := func(h rawBriefingHit, isOnRoute bool) RouteBriefingCamera {
+	toCam := func(h rawBriefingHit) RouteBriefingCamera {
 		c := RouteBriefingCamera{
-			Category:    h.category,
-			Name:        h.name,
-			RoadRef:     h.roadRef,
-			Locality:    h.locality,
-			Maxspeed:    h.maxspeed,
-			DeviceModel: h.deviceModel,
-			Source:      h.source,
-			Lon:         h.lon,
-			Lat:         h.lat,
-			KmFromStart: math.Round(h.frac*totalKm*10) / 10,
-			DistanceM:   math.Round(h.distM),
-			OnRoute:     isOnRoute,
+			Category:        h.category,
+			MeasurementType: "point",
+			Name:            h.name,
+			RoadRef:         h.roadRef,
+			Locality:        h.locality,
+			Maxspeed:        h.maxspeed,
+			DeviceModel:     h.deviceModel,
+			Source:          h.source,
+			Lon:             h.lon,
+			Lat:             h.lat,
+			KmFromStart:     math.Round(h.frac*totalKm*10) / 10,
+			DistanceM:       math.Round(h.distM),
+			OnRoute:         true,
 		}
 		switch c.Category {
 		case "speed_camera":
-			c.Label = "Fotoradar"
+			c.Label = "Fotoradar punktowy"
 			if c.Name == "" {
-				c.Name = "Fotoradar"
+				c.Name = "Fotoradar punktowy"
 			}
 		case "average_speed":
-			c.Label = "OPP"
+			c.MeasurementType = "sectional"
+			c.Label = "Odcinkowy (OPP)"
 			if c.Name == "" {
 				c.Name = "Odcinkowy pomiar prędkości"
 			}
+			secLen := h.sectionLenM
+			if secLen <= 0 {
+				secLen = h.overlapM
+			}
+			if secLen >= 50 {
+				c.SectionLengthM = int(math.Round(secLen))
+			}
 		case "red_light":
-			c.Label = "RedLight"
+			c.Label = "RedLight (punktowy)"
 			if c.Name == "" {
 				c.Name = "Kamera RedLight"
 			}
@@ -499,7 +515,8 @@ func classifyAndDeduplicateBriefingHits(
 				return true
 			}
 			if cand.Category == "average_speed" && prev.Category == "average_speed" &&
-				cand.Name != "" && strings.EqualFold(prev.Name, cand.Name) && math.Abs(prev.KmFromStart-cand.KmFromStart) < 5.0 {
+				cand.RoadRef != "" && strings.EqualFold(prev.RoadRef, cand.RoadRef) &&
+				strings.HasPrefix(strings.ToUpper(cand.RoadRef), "PLN.") {
 				return true
 			}
 		}
@@ -507,31 +524,16 @@ func classifyAndDeduplicateBriefingHits(
 	}
 
 	for _, h := range merged {
-		isOn, keepNear := classifyBriefingCameraPlacement(h, coords)
-		if isOn {
-			cam := toCam(h, true)
+		if isCameraOnRouteGeometry(h, coords) {
+			cam := toCam(h)
 			if !isSpatialDup(onRoute, cam, 0.16) {
 				onRoute = append(onRoute, cam)
 			}
-		} else if keepNear {
-			cam := toCam(h, false)
-			if !isSpatialDup(onRoute, cam, 0.16) && !isSpatialDup(nearby, cam, 0.16) {
-				nearby = append(nearby, cam)
-			}
-		}
-	}
-
-	// Ensure no nearby entry duplicates an onRoute entry added later in the loop
-	filteredNearby := nearby[:0]
-	for _, nc := range nearby {
-		if !isSpatialDup(onRoute, nc, 0.18) {
-			filteredNearby = append(filteredNearby, nc)
 		}
 	}
 
 	sort.Slice(onRoute, func(i, j int) bool { return onRoute[i].KmFromStart < onRoute[j].KmFromStart })
-	sort.Slice(filteredNearby, func(i, j int) bool { return filteredNearby[i].KmFromStart < filteredNearby[j].KmFromStart })
-	return onRoute, filteredNearby
+	return onRoute
 }
 
 // cameraAxisAlignedWithRoute checks whether an OSM `direction` tag (if numeric compass degrees)
