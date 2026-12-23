@@ -346,10 +346,12 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   });
 
   function openPanelCommon() {
-    document.getElementById('live-center-panel')?.classList.remove('active');
-    document.getElementById('btn-search-open-live')?.classList.remove('active');
-    document.getElementById('menu')?.classList.remove('live-center-open');
-    document.body.classList.remove('live-center-open');
+    if (document.getElementById('live-center-panel')?.classList.contains('active')) {
+      document.getElementById('btn-live-center-close')?.click();
+    } else {
+      document.getElementById('live-status-pill')?.classList.add('hidden');
+      document.getElementById('live-radar-player')?.classList.add('hidden');
+    }
     document.getElementById('menu')?.classList.add('route-planner-open');
     events.emit(EVENTS.MENU_COLLAPSE_RIGHT);
     routePlannerPanel?.classList.remove('collapsed');

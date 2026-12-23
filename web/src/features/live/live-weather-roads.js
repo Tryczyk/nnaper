@@ -86,7 +86,9 @@ export function createWeatherRadarController({ map, state, isMapStyleReady, upda
       : (data.tile_url ? [{ time: data.latest_time, tile_url: data.tile_url }] : []);
     radarMaxZoom = Number(data.maxzoom) > 0 ? Number(data.maxzoom) : 7;
     if (radarFrames.length === 0) return;
-    radarPlayer.classList.remove('hidden');
+    if (document.getElementById('live-center-panel')?.classList.contains('active')) {
+      radarPlayer.classList.remove('hidden');
+    }
     applyRadarFrame(radarFrames.length - 1);
   }
 
@@ -106,6 +108,14 @@ export function createWeatherRadarController({ map, state, isMapStyleReady, upda
     fetchRadar,
     resetRadarOnDisable,
     stopRadarAnimation,
+    setPlayerVisible: (visible) => {
+      if (!visible) {
+        stopRadarAnimation();
+        radarPlayer.classList.add('hidden');
+      } else if (state.radar && radarFrames.length > 0) {
+        radarPlayer.classList.remove('hidden');
+      }
+    },
     getTimeLabel: () => radarTimeLabel
   };
 }

@@ -291,6 +291,7 @@
 .live-cat-card[data-accent="maritime"] { border-left: 3px solid #10b981; }
 .live-cat-card[data-accent="transit"]  { border-left: 3px solid #f59e0b; }
 .live-cat-card[data-accent="weather"]  { border-left: 3px solid #a855f7; }
+.live-cat-card[data-accent="sor"]      { border-left: 3px solid #f43f5e; }
 .live-cat-card[data-accent="roads"]    { border-left: 3px solid #fb923c; }
 
 .live-cat-summary {

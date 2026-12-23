@@ -79,12 +79,13 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   };
 
   let radarCtrl = null;
+  const isLivePanelOpen = () => Boolean(panelEl?.classList.contains('active'));
   function updateStatusPill() {
     const activeKeys = Object.keys(state).filter((k) => state[k]);
     const n = activeKeys.length;
     if (launcherBadge) { launcherBadge.textContent = n > 0 ? `LIVE · ${n}` : '0 aktywnych'; launcherBadge.classList.toggle('has-active', n > 0); }
     if (panelBadge) { panelBadge.textContent = String(n); panelBadge.classList.toggle('has-active', n > 0); }
-    if (n === 0) { statusPill.classList.add('hidden'); return; }
+    if (n === 0 || !isLivePanelOpen()) { statusPill.classList.add('hidden'); return; }
     statusPill.textContent = `LIVE · ${activeKeys.map((k) => (k === 'radar' ? `Radar: ${radarCtrl?.getTimeLabel() || 'aktywny'}` : `${LIVE_LAYERS[k].label}: ${counts[k] || 0}`)).join('  |  ')}`;
     statusPill.classList.remove('hidden');
   }
@@ -183,14 +184,18 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
 
   const openLiveCenter = () => {
     if (!panelEl) return;
-    if (document.getElementById('route-planner-panel')?.classList.contains('active')) document.getElementById('btn-close-route-planner')?.click();
+    if (document.getElementById('route-planner-panel')?.classList.contains('active')) document.getElementById('btn-toggle-route-planner')?.click();
     panelEl.classList.add('active'); menuEl?.classList.add('live-center-open'); document.body.classList.add('live-center-open');
     events.emit(EVENTS.MENU_COLLAPSE_LEFT); btnOpenFromSearch?.classList.add('active');
+    if (state.radar) radarCtrl.setPlayerVisible(true);
+    updateStatusPill();
   };
   const closeLiveCenter = () => {
     if (!panelEl) return;
     panelEl.classList.remove('active'); menuEl?.classList.remove('live-center-open'); document.body.classList.remove('live-center-open');
     btnOpenFromSearch?.classList.remove('active'); searchCtrl.abortAndClose();
+    statusPill.classList.add('hidden');
+    radarCtrl.setPlayerVisible(false);
   };
   const toggleLiveCenter = () => (panelEl?.classList.contains('active') ? closeLiveCenter() : openLiveCenter());
 

@@ -199,11 +199,14 @@ body {
 
   .live-status-pill {
     top: calc(10px + env(safe-area-inset-top)) !important;
+    bottom: auto !important;
+    height: auto !important;
     max-width: calc(100vw - 20px);
   }
 
   body.mobile-search-open .live-status-pill {
     top: calc(64px + env(safe-area-inset-top)) !important;
+    bottom: auto !important;
   }
 
   #playback-top-bar {

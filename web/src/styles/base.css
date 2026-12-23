@@ -343,6 +343,7 @@ body.playback-mode .maplibregl-ctrl-bottom-left {
   box-sizing: border-box;
 }
 
+[hidden],
 .hidden,
 .live-status-pill.hidden,
 .live-status-pill:empty {
