@@ -1639,9 +1639,11 @@
             <option value="">Wszystkie profile</option>
           </select>
           <select id="discovery-export-format" class="discovery-select discovery-export-select" title="Format eksportu odwiedzonych segmentów OSM" aria-label="Format eksportu odwiedzonych segmentów OSM">
+            <option value="geojson_line">GeoJSON (1 linia)</option>
+            <option value="gpx_line">GPX (1 linia)</option>
+            <option value="geojson">GeoJSON (segmenty)</option>
             <option value="csv">CSV</option>
             <option value="json">JSON</option>
-            <option value="geojson">GeoJSON</option>
           </select>
           <button type="button" id="btn-discovery-export" class="discovery-btn" title="Eksportuj odwiedzone segmenty OSM">Eksportuj OSM</button>
           <button type="button" id="btn-discovery-refresh" class="discovery-btn" title="Przelicz i odśwież pokrycie">Odśwież</button>

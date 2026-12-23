@@ -52,8 +52,12 @@ func (s *Service) HandleExportVisitedSegments(w http.ResponseWriter, r *http.Req
 	if format == "" {
 		format = "csv"
 	}
-	if format != "csv" && format != "json" && format != "geojson" {
-		writeDetailError(w, http.StatusBadRequest, "Nieprawidłowy format eksportu (dozwolone: csv, json, geojson).")
+	mergedParam := strings.EqualFold(strings.TrimSpace(q.Get("merged")), "true") || strings.TrimSpace(q.Get("merged")) == "1"
+	if format == "geojson" && mergedParam {
+		format = "geojson_line"
+	}
+	if format != "csv" && format != "json" && format != "geojson" && format != "geojson_line" && format != "gpx_line" {
+		writeDetailError(w, http.StatusBadRequest, "Nieprawidłowy format eksportu (dozwolone: csv, json, geojson, geojson_line, gpx_line).")
 		return
 	}
 
@@ -114,6 +118,11 @@ func (s *Service) HandleExportVisitedSegments(w http.ResponseWriter, r *http.Req
 		}
 		filterCond = fmt.Sprintf(" AND a.%s = $2", col)
 		args = append(args, unitID)
+	}
+
+	if format == "geojson_line" || format == "gpx_line" {
+		s.exportVisitedSegmentsAsMergedLine(w, r, format, profileID, profileLabel, filterCond, args)
+		return
 	}
 
 	geomExpr := "''::text"
@@ -286,4 +295,119 @@ func scanExportRow(rows pgx.Rows, item *VisitedSegmentExportItem, geomOut *strin
 	item.CoveredM = ClampCoveredLength(rawCovered, rawLength)
 	item.CoveragePct = ClampCoveragePercent(item.CoveredM, rawLength)
 	return nil
+}
+
+func (s *Service) exportVisitedSegmentsAsMergedLine(
+	w http.ResponseWriter,
+	r *http.Request,
+	format string,
+	profileID string,
+	profileLabel string,
+	filterCond string,
+	args []any,
+) {
+	ctx := r.Context()
+	sqlQuery := fmt.Sprintf(`
+		WITH user_edge_cov AS (%s),
+		visited AS (
+			SELECT r.geom, r.length_m, LEAST(uec.covered_m, r.length_m) AS covered_m
+			FROM user_edge_cov uec
+			JOIN osm_road_edges r ON r.edge_id = uec.edge_id
+			LEFT JOIN osm_road_edge_admin a ON a.edge_id = r.edge_id
+			WHERE uec.covered_m > 0%s
+		)
+		SELECT
+			COUNT(*)::int AS seg_count,
+			COALESCE(SUM(length_m), 0)::double precision AS total_len_m,
+			COALESCE(SUM(covered_m), 0)::double precision AS covered_len_m,
+			COALESCE(ST_AsGeoJSON(ST_LineMerge(ST_Collect(geom)), 6)::text, '') AS merged_geojson
+		FROM visited;
+	`, userEdgeCovCTE(profileID), filterCond)
+
+	var (
+		segCount    int
+		totalLenM   float64
+		coveredLenM float64
+		mergedJSON  string
+	)
+	if err := s.pool.QueryRow(ctx, sqlQuery, args...).Scan(&segCount, &totalLenM, &coveredLenM, &mergedJSON); err != nil {
+		writeDetailError(w, http.StatusInternalServerError, "Błąd scalania odwiedzonych segmentów OSM.")
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	if format == "gpx_line" {
+		w.Header().Set("Content-Type", "application/gpx+xml; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="nnaper_visited_osm_line.gpx"`)
+		_, _ = w.Write([]byte(buildMergedLineGPX(profileLabel, mergedJSON)))
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/geo+json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="nnaper_visited_osm_line.geojson"`)
+	_, _ = w.Write(buildMergedLineGeoJSON(profileLabel, segCount, totalLenM, coveredLenM, mergedJSON))
+}
+
+func buildMergedLineGeoJSON(profileLabel string, segCount int, totalLenM, coveredLenM float64, mergedGeomJSON string) []byte {
+	geomRaw := strings.TrimSpace(mergedGeomJSON)
+	if geomRaw == "" || geomRaw == "null" {
+		return []byte(`{"type":"FeatureCollection","features":[]}`)
+	}
+	props, _ := json.Marshal(map[string]any{
+		"profile":          profileLabel,
+		"merged":           true,
+		"segment_count":    segCount,
+		"total_length_m":   RoundMetric(totalLenM),
+		"covered_length_m": RoundMetric(coveredLenM),
+	})
+	return []byte(fmt.Sprintf(`{"type":"FeatureCollection","features":[{"type":"Feature","geometry":%s,"properties":%s}]}`, geomRaw, props))
+}
+
+func buildMergedLineGPX(profileLabel, mergedGeomJSON string) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
+	b.WriteString(`<gpx version="1.1" creator="NNAPER" xmlns="http://www.topografix.com/GPX/1/1">` + "\n")
+	name := "NNAPER — Przejechane segmenty OSM"
+	if strings.TrimSpace(profileLabel) != "" {
+		name += " (" + strings.TrimSpace(profileLabel) + ")"
+	}
+	name = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(name)
+	b.WriteString("  <trk>\n    <name>" + name + "</name>\n")
+
+	var geom struct {
+		Type        string          `json:"type"`
+		Coordinates json.RawMessage `json:"coordinates"`
+	}
+	if err := json.Unmarshal([]byte(mergedGeomJSON), &geom); err == nil {
+		writeSeg := func(coords [][]float64) {
+			if len(coords) < 2 {
+				return
+			}
+			b.WriteString("    <trkseg>\n")
+			for _, pt := range coords {
+				if len(pt) >= 2 {
+					fmt.Fprintf(&b, `      <trkpt lat="%.6f" lon="%.6f"/>`+"\n", pt[1], pt[0])
+				}
+			}
+			b.WriteString("    </trkseg>\n")
+		}
+		switch geom.Type {
+		case "LineString":
+			var line [][]float64
+			if json.Unmarshal(geom.Coordinates, &line) == nil {
+				writeSeg(line)
+			}
+		case "MultiLineString":
+			var lines [][][]float64
+			if json.Unmarshal(geom.Coordinates, &lines) == nil {
+				for _, line := range lines {
+					writeSeg(line)
+				}
+			}
+		}
+	}
+	b.WriteString("  </trk>\n</gpx>\n")
+	return b.String()
 }

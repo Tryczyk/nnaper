@@ -112,6 +112,37 @@ func TestClampMetricsAndPercent(t *testing.T) {
 	}
 }
 
+func TestBuildMergedLineGeoJSONAndGPX(t *testing.T) {
+	lineGeom := `{"type":"LineString","coordinates":[[18.53,54.51],[18.56,54.44],[18.64,54.35]]}`
+	gj := buildMergedLineGeoJSON("Auto", 3, 21500.4, 21500.4, lineGeom)
+	var fc struct {
+		Type     string `json:"type"`
+		Features []struct {
+			Geometry   map[string]any `json:"geometry"`
+			Properties map[string]any `json:"properties"`
+		} `json:"features"`
+	}
+	if err := json.Unmarshal(gj, &fc); err != nil {
+		t.Fatalf("invalid merged geojson: %v", err)
+	}
+	if fc.Type != "FeatureCollection" || len(fc.Features) != 1 {
+		t.Fatalf("expected 1 merged feature, got %+v", fc)
+	}
+	if fc.Features[0].Geometry["type"] != "LineString" || fc.Features[0].Properties["merged"] != true {
+		t.Fatalf("unexpected merged feature: %+v", fc.Features[0])
+	}
+
+	gpx := buildMergedLineGPX("Auto", lineGeom)
+	if !strings.Contains(gpx, "<trkseg>") || !strings.Contains(gpx, `lat="54.510000" lon="18.530000"`) {
+		t.Fatalf("unexpected merged GPX: %s", gpx)
+	}
+
+	empty := buildMergedLineGeoJSON("Auto", 0, 0, 0, "")
+	if string(empty) != `{"type":"FeatureCollection","features":[]}` {
+		t.Fatalf("expected empty feature collection, got %s", string(empty))
+	}
+}
+
 func TestHTTPAuthAndValidationWithoutDB(t *testing.T) {
 	svc := NewService(nil, "")
 	r := chi.NewRouter()

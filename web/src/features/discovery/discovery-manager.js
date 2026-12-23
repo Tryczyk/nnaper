@@ -410,7 +410,8 @@ export function initDiscoveryManager(map) {
       const blob = await res.blob();
       const disp = res.headers.get('Content-Disposition') || '';
       const fnMatch = disp.match(/filename="([^"]+)"/i);
-      const filename = fnMatch ? fnMatch[1] : `nnaper_visited_osm_segments.${format}`;
+      const ext = format === 'geojson_line' ? 'geojson' : format === 'gpx_line' ? 'gpx' : format;
+      const filename = fnMatch ? fnMatch[1] : `nnaper_visited_osm_segments.${ext}`;
 
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
