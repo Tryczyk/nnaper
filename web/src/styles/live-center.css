@@ -869,6 +869,28 @@
   align-items: center;
   gap: 4px;
 }
+.sor-popup .live-popup-header {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding-right: 18px;
+}
+.sor-popup .live-popup-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.3;
+}
+.sor-popup .live-popup-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #f8fafc;
+  line-height: 1.3;
+}
 .sor-popup .sor-dept {
   font-size: 11px;
   color: #94a3b8;

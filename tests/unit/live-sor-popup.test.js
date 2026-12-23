@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildSorPopup, formatSorPopupHtml } from '../../web/src/features/live/live-sor-popup.js';
 
 describe('live-sor-popup', () => {
-  it('renders hospital wait badge, patient counts and triage stages', () => {
+  it('renders hospital wait badge, patient counts, triage stages and Wikipedia link without source/phone/voivodeship', () => {
     const html = formatSorPopupHtml({
       name: 'UCK Gdańsk <script>alert(1)</script>',
       department_name: 'Szpitalny Oddział Ratunkowy',
@@ -10,7 +10,9 @@ describe('live-sor-popup', () => {
       house_number: '17',
       postal_code: '80-214',
       city: 'Gdańsk',
+      voivodeship: 'pomorskie',
       phone: '58 349 22 22',
+      source: 'pacjent.gov.pl (TOPSOR)',
       wait_label: 'do 90 min',
       wait_color: '#f59e0b',
       data_available: true,
@@ -31,7 +33,13 @@ describe('live-sor-popup', () => {
     expect(html).toContain('>29<');
     expect(html).toContain('Pilny');
     expect(html).toContain('90 min');
-    expect(html).toContain('pacjent.gov.pl (TOPSOR)');
+    expect(html).toContain('https://pl.wikipedia.org/w/index.php?search=');
+    expect(html).toContain('Wikipedia');
+    expect(html).not.toContain('pacjent.gov.pl');
+    expect(html).not.toContain('Źródło');
+    expect(html).not.toContain('58 349 22 22');
+    expect(html).not.toContain('Tel.');
+    expect(html).not.toContain('pomorskie');
   });
 
   it('handles missing TOPSOR data cleanly and builds DOM node', () => {
@@ -45,5 +53,6 @@ describe('live-sor-popup', () => {
     expect(dom.classList.contains('sor-popup')).toBe(true);
     expect(dom.textContent).toContain('Szpital Powiatowy');
     expect(dom.textContent).toContain('nie udostępnia bieżących danych w TOPSOR');
+    expect(dom.querySelector('.sor-wiki-link')?.getAttribute('href')).toContain('pl.wikipedia.org');
   });
 });
