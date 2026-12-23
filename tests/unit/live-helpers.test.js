@@ -12,6 +12,10 @@ import {
   translateAISNavStatusPL,
   translateAISShipTypePL
 } from '../../web/src/features/live/live-helpers.js';
+import {
+  buildAirQualityPopup,
+  buildWeatherPopup
+} from '../../web/src/features/live/live-popups.js';
 
 describe('features/live/live-helpers', () => {
   it('formats aircraft altitude and ground state cleanly', () => {
@@ -87,5 +91,26 @@ describe('features/live/live-helpers', () => {
     const atEnd = advanceScheduledFeatures(base, 15);
     expect(atEnd[0].geometry.coordinates).toEqual([18.52, 54.52]);
     expect(atEnd[0].properties.heading).toBe(0);
+  });
+
+  it('omits voivodeship, position and duplicate source from IMGW weather and GIOŚ air quality popups', () => {
+    const weatherEl = buildWeatherPopup(
+      { station: 'Gdańsk Świbno', temp_label: '14.2°C', wind_kmh: 18, wind_dir_deg: 270, source: 'IMGW-PIB' },
+      [18.9333, 54.3333]
+    );
+    expect(weatherEl.textContent).toContain('Gdańsk Świbno');
+    expect(weatherEl.textContent).not.toContain('Pozycja:');
+    expect(weatherEl.textContent).not.toContain('Źródło:');
+    expect(weatherEl.textContent).not.toContain('Województwo:');
+
+    const aqiEl = buildAirQualityPopup(
+      { name: 'Gdańsk Wrzeszcz', city: 'Gdańsk', voivodeship: 'pomorskie', index_label: 'Dobry', pm10_label: '18 µg/m³', source: 'GIOŚ' },
+      [18.606, 54.38]
+    );
+    expect(aqiEl.textContent).toContain('Gdańsk Wrzeszcz');
+    expect(aqiEl.textContent).not.toContain('pomorskie');
+    expect(aqiEl.textContent).not.toContain('Województwo:');
+    expect(aqiEl.textContent).not.toContain('Pozycja:');
+    expect(aqiEl.textContent).not.toContain('Źródło:');
   });
 });

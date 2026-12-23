@@ -637,7 +637,7 @@ export function buildStopDeparturePopup(props, coords, hooks) {
   return box;
 }
 
-export function buildWeatherPopup(props, coords) {
+export function buildWeatherPopup(props) {
   const box = document.createElement('div');
   box.className = 'poi-click-card';
   const cat = document.createElement('div');
@@ -664,14 +664,12 @@ export function buildWeatherPopup(props, coords) {
     ['Opad (suma)', Number.isFinite(Number(props.precip_mm)) ? `${props.precip_mm} mm` : ''],
     ['Ciśnienie', Number(props.pressure_hpa) > 0 ? `${props.pressure_hpa} hPa` : ''],
     ['Wilgotność', Number(props.humidity_pct) > 0 ? `${props.humidity_pct}%` : ''],
-    ['Pomiar', props.measured_at],
-    ['Pozycja', formatLatLon(coords[1], coords[0], 4)],
-    ['Źródło', props.source || 'IMGW-PIB']
+    ['Pomiar', props.measured_at]
   ]));
   return box;
 }
 
-export function buildAirQualityPopup(props, coords) {
+export function buildAirQualityPopup(props) {
   const box = document.createElement('div');
   box.className = 'poi-click-card';
   const cat = document.createElement('div');
@@ -689,15 +687,12 @@ export function buildAirQualityPopup(props, coords) {
   box.append(cat, title, pill, buildLiveTable([
     ['Miasto', props.city],
     ['Adres', props.street],
-    ['Województwo', props.voivodeship],
     ['Pył PM10', props.pm10_label],
     ['Pył PM2.5', props.pm25_label],
     ['Dwutlenek azotu NO₂', props.no2_label],
     ['Ozon O₃', props.o3_label],
     ['Dwutlenek siarki SO₂', props.so2_label],
-    ['Pomiar', props.measured_at],
-    ['Pozycja', formatLatLon(coords[1], coords[0], 4)],
-    ['Źródło', props.source || 'GIOŚ']
+    ['Pomiar', props.measured_at]
   ]));
   return box;
 }
