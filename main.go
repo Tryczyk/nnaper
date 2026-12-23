@@ -27,6 +27,7 @@ import (
 	"nnaper/internal/epochs"
 	"nnaper/internal/export"
 	"nnaper/internal/features"
+	"nnaper/internal/foggrid"
 	"nnaper/internal/httpx"
 	"nnaper/internal/jobs"
 	"nnaper/internal/live"
@@ -56,6 +57,8 @@ func main() {
 	// Inicjalizacja serwisów domenowych
 	tilesService := tiles.NewService(database.Pool)
 	featuresService := features.NewService(database.Pool)
+	fogGridService := foggrid.NewService(database.Pool)
+	featuresService.SetFogGrid(fogGridService)
 	routingService := routing.NewService(database.Pool, cfg.OSRMURL)
 	osmService := osm.NewService(database.Pool)
 	if cfg.GlobalHybridEnabled {
@@ -68,7 +71,12 @@ func main() {
 	invalidateAllUserCaches := func(userID string) {
 		tilesService.ClearUserCache(userID)
 		featuresService.ClearUserCache(userID)
+		fogGridService.InvalidateUser(userID)
 		routingService.InvalidateUserTraversed(userID)
+	}
+	invalidateOSMCaches := func() {
+		routingService.InvalidateGraphCache()
+		fogGridService.InvalidateOSM()
 	}
 
 	authService := auth.NewService(database.Pool, auth.ServiceOptions{
@@ -85,7 +93,7 @@ func main() {
 	savedService := saved.NewService(database.Pool)
 	shareService := share.NewService(database.Pool)
 	jobsManager := jobs.NewManager(database.Pool, cfg, tilesService, invalidateAllUserCaches)
-	osmUpdater := osm.NewUpdater(database.Pool, cfg, routingService.InvalidateGraphCache)
+	osmUpdater := osm.NewUpdater(database.Pool, cfg, invalidateOSMCaches)
 	discoveryService := discovery.NewService(database.Pool, cfg.OSMPBFPath)
 	canardService := canard.NewService(database.Pool, cfg.CanardSyncBbox, nil)
 	liveService := live.NewService(database.Pool, live.Options{
@@ -99,7 +107,7 @@ func main() {
 	bgWG.Add(1)
 	go func() {
 		defer bgWG.Done()
-		if err := osm.EnsureIndexed(ctx, database.Pool, cfg.OSMPBFPath, routingService.InvalidateGraphCache); err != nil {
+		if err := osm.EnsureIndexed(ctx, database.Pool, cfg.OSMPBFPath, invalidateOSMCaches); err != nil {
 			log.Printf("[NNAPER OSM WARNING] Indeksowanie PBF: %v\n", err)
 		}
 	}()
@@ -264,6 +272,8 @@ func main() {
 			protected.Use(auth.RequireAuth(database.Pool))
 
 			protected.Get("/fog/tiles/{z}/{x}/{y}.png", featuresService.HandleGetFogTile)
+			protected.Get("/fog/tiles/{z}/{x}/{y}.pbf", featuresService.HandleGetFogVectorTile)
+			protected.Get("/fog/stats", featuresService.HandleGetFogStats)
 
 			// Profil i ustawienia konta
 			protected.Get("/auth/me", authService.HandleMe)

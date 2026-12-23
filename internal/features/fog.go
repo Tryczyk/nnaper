@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -21,12 +20,12 @@ import (
 )
 
 const (
-	fogTileSize   = 256
-	fogGridRes    = 128
-	fogMaxAlpha   = 175.0
-	fogColorR     = 6
-	fogColorG     = 11
-	fogColorB     = 23
+	fogTileSize = 256
+	fogGridRes  = 128
+	fogMaxAlpha = 175.0
+	fogColorR   = 6
+	fogColorG   = 11
+	fogColorB   = 23
 )
 
 var fogSolidTilePNG []byte
@@ -125,8 +124,53 @@ func renderFogTilePNG(clearedCenters [][2]int, brushCells int) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// HandleGetFogTile renderuje serwerowy kafelek 256x256 PNG (EPSG:3857) z maską Mgły Wojny
-// wycinającą odkryte przez użytkownika ślady GPS bez obciążania głównego wątku UI.
+// HandleGetFogVectorTile serwuje kafelek wektorowy MVT v2.1 (warstwa "fog") ze zagregowanymi
+// poligonami nieodkrytych komórek 25x25 m po uwzględnieniu tras GPS i okrążeń (flood-fill).
+func (s *Service) HandleGetFogVectorTile(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
+	if userID == "" {
+		httpx.WriteError(w, http.StatusUnauthorized, "Wymagane logowanie.")
+		return
+	}
+
+	z, errZ := strconv.Atoi(chi.URLParam(r, "z"))
+	x, errX := strconv.Atoi(chi.URLParam(r, "x"))
+	y, errY := strconv.Atoi(chi.URLParam(r, "y"))
+	if errZ != nil || errX != nil || errY != nil || !validTileCoords(z, x, y) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowe współrzędne kafelka.")
+		return
+	}
+
+	if s.fogGrid == nil || s.pool == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "Silnik siatki odkrywania jest niedostępny.")
+		return
+	}
+
+	profileID, statusCode, errMsg := s.fogGrid.ValidateProfileOwnership(ctx, userID, r.URL.Query().Get("profile_id"))
+	if statusCode != http.StatusOK {
+		httpx.WriteError(w, statusCode, errMsg)
+		return
+	}
+
+	daysRaw := strings.TrimSpace(r.URL.Query().Get("days"))
+	tileBytes, err := s.fogGrid.GetTileMVT(ctx, userID, profileID, daysRaw, z, x, y)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			log.Printf("[FOG MVT ERROR] z=%d x=%d y=%d: %v", z, x, y, err)
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd generowania kafelka Mgły Wojny.")
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/vnd.mapbox-vector-tile")
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(tileBytes)
+}
+
+// HandleGetFogTile renderuje serwerowy kafelek 256x256 PNG (kompatybilność wsteczna)
+// z tej samej siatki 25x25 m i algorytmu okrążenia co warstwa MVT.
 func (s *Service) HandleGetFogTile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
@@ -143,58 +187,19 @@ func (s *Service) HandleGetFogTile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	whereSQL, queryArgs, err := s.buildHeatmapQueryConditions(r, userID, 6)
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	brushCells := fogBrushRadiusCells(z)
-	profileID := strings.TrimSpace(r.URL.Query().Get("profile_id"))
-	days := strings.TrimSpace(r.URL.Query().Get("days"))
-	cacheKey := fmt.Sprintf("u:%s|fog_png|%s|%d/%d/%d|%s|%d", userID, profileID, z, x, y, days, brushCells)
-
-	if cached, ok := s.cache.Get(cacheKey); ok {
-		w.Header().Set("Content-Type", "image/png")
-		w.Header().Set("Cache-Control", "private, max-age=600")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(cached)
-		return
-	}
-
-	if s.pool == nil {
+	if s.fogGrid == nil || s.pool == nil {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "Baza danych niedostępna.")
 		return
 	}
 
-	paddedRes := fogGridRes + 2*brushCells
-	args := append([]any{z, x, y, fogGridRes, paddedRes}, queryArgs...)
-	query := fmt.Sprintf(`
-		WITH bounds AS (
-			SELECT ST_TileEnvelope($1, $2, $3) AS geom
-		),
-		expanded AS (
-			SELECT
-				ST_XMin(geom) - ((ST_XMax(geom) - ST_XMin(geom)) * %d::double precision) / $4::double precision AS min_x,
-				ST_XMax(geom) + ((ST_XMax(geom) - ST_XMin(geom)) * %d::double precision) / $4::double precision AS max_x,
-				ST_YMin(geom) - ((ST_YMax(geom) - ST_YMin(geom)) * %d::double precision) / $4::double precision AS min_y,
-				ST_YMax(geom) + ((ST_YMax(geom) - ST_YMin(geom)) * %d::double precision) / $4::double precision AS max_y
-			FROM bounds
-		),
-		exp_env AS (
-			SELECT min_x, max_x, min_y, max_y,
-			       ST_Transform(ST_MakeEnvelope(min_x, min_y, max_x, max_y, 3857), 4326) AS env4326
-			FROM expanded
-		)
-		SELECT DISTINCT
-			width_bucket(ST_X(ST_Transform(COALESCE(e.geom_snapped, e.geom), 3857)), exp_env.min_x, exp_env.max_x, $5) AS bx,
-			width_bucket(ST_Y(ST_Transform(COALESCE(e.geom_snapped, e.geom), 3857)), exp_env.min_y, exp_env.max_y, $5) AS by
-		FROM epochs e, exp_env
-		WHERE %s
-		  AND COALESCE(e.geom_snapped, e.geom) && exp_env.env4326;
-	`, brushCells, brushCells, brushCells, brushCells, whereSQL)
+	profileID, statusCode, errMsg := s.fogGrid.ValidateProfileOwnership(ctx, userID, r.URL.Query().Get("profile_id"))
+	if statusCode != http.StatusOK {
+		httpx.WriteError(w, statusCode, errMsg)
+		return
+	}
 
-	rows, err := s.pool.Query(ctx, query, args...)
+	daysRaw := strings.TrimSpace(r.URL.Query().Get("days"))
+	pngBytes, err := s.fogGrid.GetTilePNG(ctx, userID, profileID, daysRaw, z, x, y)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 			log.Printf("[FOG PNG ERROR] z=%d x=%d y=%d: %v", z, x, y, err)
@@ -205,37 +210,37 @@ func (s *Service) HandleGetFogTile(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(fogSolidTilePNG)
 		return
 	}
-	defer rows.Close()
-
-	centers := make([][2]int, 0, 64)
-	for rows.Next() {
-		var bx, by int
-		if scanErr := rows.Scan(&bx, &by); scanErr == nil {
-			gx := (bx - 1) - brushCells
-			gy := (by - 1) - brushCells
-			if gx >= -brushCells && gx < fogGridRes+brushCells && gy >= -brushCells && gy < fogGridRes+brushCells {
-				centers = append(centers, [2]int{gx, gy})
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		log.Printf("[FOG PNG ROWS ERROR] z=%d x=%d y=%d: %v", z, x, y, err)
-		w.Header().Set("Content-Type", "image/png")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(fogSolidTilePNG)
-		return
-	}
-
-	pngBytes, err := renderFogTilePNG(centers, brushCells)
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "Błąd kodowania kafelka Mgły Wojny.", err)
-		return
-	}
-	s.cache.Set(cacheKey, pngBytes)
 
 	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "private, max-age=600")
+	w.Header().Set("Cache-Control", "private, max-age=300")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(pngBytes)
+}
+
+// HandleGetFogStats zwraca statystyki odkrytego obszaru (komórki i km² odkryte trasą oraz przez okrążenie).
+func (s *Service) HandleGetFogStats(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	userID := auth.GetAuthUserID(ctx, s.pool, "", r.Header.Get("Authorization"))
+	if userID == "" {
+		httpx.WriteError(w, http.StatusUnauthorized, "Wymagane logowanie.")
+		return
+	}
+	if s.fogGrid == nil || s.pool == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "Silnik siatki odkrywania jest niedostępny.")
+		return
+	}
+
+	profileID, statusCode, errMsg := s.fogGrid.ValidateProfileOwnership(ctx, userID, r.URL.Query().Get("profile_id"))
+	if statusCode != http.StatusOK {
+		httpx.WriteError(w, statusCode, errMsg)
+		return
+	}
+
+	daysRaw := strings.TrimSpace(r.URL.Query().Get("days"))
+	stats, err := s.fogGrid.GetStats(ctx, userID, profileID, daysRaw)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd obliczania statystyk odkrycia mapy.", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, stats)
 }

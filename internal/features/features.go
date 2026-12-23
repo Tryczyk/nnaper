@@ -19,6 +19,7 @@ import (
 
 	"nnaper/internal/auth"
 	"nnaper/internal/cache"
+	"nnaper/internal/foggrid"
 	"nnaper/internal/httpx"
 )
 
@@ -28,8 +29,16 @@ const (
 )
 
 type Service struct {
-	pool  *pgxpool.Pool
-	cache *cache.LRU[[]byte]
+	pool    *pgxpool.Pool
+	cache   *cache.LRU[[]byte]
+	fogGrid *foggrid.Service
+}
+
+func (s *Service) SetFogGrid(fg *foggrid.Service) {
+	if s == nil {
+		return
+	}
+	s.fogGrid = fg
 }
 
 func NewService(pool *pgxpool.Pool) *Service {
@@ -42,17 +51,27 @@ func NewService(pool *pgxpool.Pool) *Service {
 }
 
 func (s *Service) ClearCache() {
-	if s == nil || s.cache == nil {
+	if s == nil {
 		return
 	}
-	s.cache.Clear()
+	if s.cache != nil {
+		s.cache.Clear()
+	}
+	if s.fogGrid != nil {
+		s.fogGrid.InvalidateOSM()
+	}
 }
 
 func (s *Service) ClearUserCache(userID string) {
-	if s == nil || s.cache == nil || userID == "" {
+	if s == nil || userID == "" {
 		return
 	}
-	s.cache.InvalidatePrefix("u:" + userID + "|")
+	if s.cache != nil {
+		s.cache.InvalidatePrefix("u:" + userID + "|")
+	}
+	if s.fogGrid != nil {
+		s.fogGrid.InvalidateUser(userID)
+	}
 }
 
 // CacheStats zwraca liczbę wpisów oraz szacowane zużycie pamięci cache heatmapy/Fog of War.

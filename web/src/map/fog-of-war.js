@@ -1,60 +1,143 @@
-import { absoluteApiUrl } from '../core/api.js';
+import { absoluteApiUrl, apiJson } from '../core/api.js';
 import { showToast } from '../core/dom.js';
 import { events, EVENTS } from '../core/events.js';
 import { getActiveProfileId, isAuthenticated } from '../features/auth/session.js';
+
+const FOG_SOURCE_ID = 'nnaper-fog-source';
+const FOG_FILL_LAYER_ID = 'nnaper-fog-fill-layer';
+const FOG_EDGE_LAYER_ID = 'nnaper-fog-edge-layer';
+const MAX_FOG_DAY_TOKENS = 360;
 
 export function createFogOfWarController(map, { getActiveSelectedDays } = {}) {
   let active = false;
   let version = Date.now();
   let refreshTimer = null;
+  let statsAbort = null;
 
-  function buildFogUrl() {
-    const profileId = getActiveProfileId();
+  function resolveDaysParam() {
     const selectedDays = typeof getActiveSelectedDays === 'function' ? getActiveSelectedDays() : [];
-    const daysParam = Array.isArray(selectedDays) && selectedDays.length > 0 ? selectedDays.join(',') : 'all';
+    if (!Array.isArray(selectedDays) || selectedDays.length === 0 || selectedDays.length > MAX_FOG_DAY_TOKENS) {
+      return 'all';
+    }
+    return selectedDays.join(',');
+  }
+
+  function buildFogQueryParams() {
+    const profileId = getActiveProfileId();
     const params = new URLSearchParams({
-      days: daysParam,
+      days: resolveDaysParam(),
       v: String(version)
     });
     if (profileId) params.set('profile_id', profileId);
-    return `${absoluteApiUrl('/api/fog/tiles/{z}/{x}/{y}.png')}?${params.toString()}`;
+    return params;
+  }
+
+  function buildFogUrl() {
+    return `${absoluteApiUrl('/api/fog/tiles/{z}/{x}/{y}.pbf')}?${buildFogQueryParams().toString()}`;
+  }
+
+  function renderStatsUI(text, visible) {
+    const el = document.getElementById('fog-discovery-stats');
+    if (!el) return;
+    el.style.display = visible ? 'block' : 'none';
+    el.textContent = text || '';
+  }
+
+  async function refreshFogStats() {
+    if (!active || !isAuthenticated()) {
+      renderStatsUI('', false);
+      return;
+    }
+    if (statsAbort) {
+      try { statsAbort.abort(); } catch {}
+    }
+    statsAbort = new AbortController();
+    renderStatsUI('Obliczanie odkrytego obszaru...', true);
+    try {
+      const data = await apiJson(`/api/fog/stats?${buildFogQueryParams().toString()}`, {
+        method: 'GET',
+        signal: statsAbort.signal,
+        skipAuthEvent: true
+      });
+      if (!active) return;
+      const total = Number(data?.total_area_km2 || 0).toFixed(2);
+      const route = Number(data?.route_area_km2 || 0).toFixed(2);
+      const enclosed = Number(data?.enclosed_area_km2 || 0).toFixed(2);
+      renderStatsUI(`Odkryto: ${total} km² (trasy: ${route} km² • okrążenia: ${enclosed} km²)`, true);
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        renderStatsUI('', false);
+      }
+    }
+  }
+
+  function getInsertBeforeLayerId() {
+    for (const candidate of ['Granice i Etykiety/Miasta', 'GPS / Ślad trasy / linie']) {
+      if (map.getLayer(candidate)) return candidate;
+    }
+    return undefined;
   }
 
   function applyLayer() {
     if (!map || !active) return;
     const fogUrl = buildFogUrl();
-    const existingSrc = map.getSource('nnaper-fog-raster-source');
+    const existingSrc = map.getSource(FOG_SOURCE_ID);
     if (existingSrc && typeof existingSrc.setTiles === 'function') {
       existingSrc.setTiles([fogUrl]);
     } else {
-      if (map.getLayer('nnaper-fog-raster-layer')) {
-        try { map.removeLayer('nnaper-fog-raster-layer'); } catch {}
+      for (const lid of [FOG_EDGE_LAYER_ID, FOG_FILL_LAYER_ID]) {
+        if (map.getLayer(lid)) {
+          try { map.removeLayer(lid); } catch {}
+        }
       }
-      if (map.getSource('nnaper-fog-raster-source')) {
-        try { map.removeSource('nnaper-fog-raster-source'); } catch {}
+      if (map.getSource(FOG_SOURCE_ID)) {
+        try { map.removeSource(FOG_SOURCE_ID); } catch {}
       }
-      map.addSource('nnaper-fog-raster-source', {
-        type: 'raster',
+      map.addSource(FOG_SOURCE_ID, {
+        type: 'vector',
         tiles: [fogUrl],
-        tileSize: 256,
         minzoom: 0,
-        maxzoom: 18
+        maxzoom: 16
       });
     }
 
-    if (!map.getLayer('nnaper-fog-raster-layer')) {
-      map.addLayer({
-        id: 'nnaper-fog-raster-layer',
-        type: 'raster',
-        source: 'nnaper-fog-raster-source',
-        paint: {
-          'raster-opacity': 0.92,
-          'raster-resampling': 'linear',
-          'raster-fade-duration': 120
-        }
-      });
+    const beforeId = getInsertBeforeLayerId();
+    if (!map.getLayer(FOG_FILL_LAYER_ID)) {
+      map.addLayer(
+        {
+          id: FOG_FILL_LAYER_ID,
+          type: 'fill',
+          source: FOG_SOURCE_ID,
+          'source-layer': 'fog',
+          paint: {
+            'fill-color': '#060b17',
+            'fill-opacity': 0.76,
+            'fill-antialias': false
+          }
+        },
+        beforeId
+      );
     } else {
-      map.setLayoutProperty('nnaper-fog-raster-layer', 'visibility', 'visible');
+      map.setLayoutProperty(FOG_FILL_LAYER_ID, 'visibility', 'visible');
+    }
+
+    if (!map.getLayer(FOG_EDGE_LAYER_ID)) {
+      map.addLayer(
+        {
+          id: FOG_EDGE_LAYER_ID,
+          type: 'line',
+          source: FOG_SOURCE_ID,
+          'source-layer': 'fog',
+          paint: {
+            'line-color': '#38bdf8',
+            'line-opacity': ['interpolate', ['linear'], ['zoom'], 6, 0.16, 12, 0.30, 16, 0.44],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.6, 13, 1.1, 16, 1.5]
+          }
+        },
+        beforeId
+      );
+    } else {
+      map.setLayoutProperty(FOG_EDGE_LAYER_ID, 'visibility', 'visible');
     }
   }
 
@@ -71,6 +154,7 @@ export function createFogOfWarController(map, { getActiveSelectedDays } = {}) {
     if (nextState && !isAuthenticated()) {
       active = false;
       syncButtonUI();
+      renderStatsUI('', false);
       showToast('Zaloguj się, aby włączyć warstwę Mgła wojny.');
       return;
     }
@@ -82,12 +166,19 @@ export function createFogOfWarController(map, { getActiveSelectedDays } = {}) {
     if (!map) return;
 
     if (!active) {
-      if (map.getLayer('nnaper-fog-raster-layer')) {
-        map.setLayoutProperty('nnaper-fog-raster-layer', 'visibility', 'none');
+      if (statsAbort) {
+        try { statsAbort.abort(); } catch {}
+      }
+      renderStatsUI('', false);
+      for (const lid of [FOG_FILL_LAYER_ID, FOG_EDGE_LAYER_ID]) {
+        if (map.getLayer(lid)) {
+          map.setLayoutProperty(lid, 'visibility', 'none');
+        }
       }
       return;
     }
     applyLayer();
+    refreshFogStats();
   }
 
   const btn = document.getElementById('btn-toggle-fog');

@@ -544,6 +544,28 @@ paths:
         '403':
           description: Brak dostępu
 
+  /api/fog/tiles/{z}/{x}/{y}.pbf:
+    get:
+      tags: [Discovery]
+      summary: Kafelek wektorowy MVT warstwy Mgła wojny (zagregowane poligony siatki 25x25 m z okrążeniami)
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      responses:
+        '200':
+          description: Kafelek MVT warstwy fog
+
+  /api/fog/stats:
+    get:
+      tags: [Discovery]
+      summary: Statystyki odkrytego obszaru mapy (komórki i km2 tras oraz okrążeń)
+      security:
+        - BearerAuth: []
+        - CookieSessionAuth: []
+      responses:
+        '200':
+          description: Statystyki siatki odkrywania
+
   /api/fog/tiles/{z}/{x}/{y}.png:
     get:
       tags: [Discovery]
