@@ -277,15 +277,7 @@ body.playback-mode .maplibregl-ctrl-bottom-left {
   transform: translateX(-50%) translateY(0);
 }
 
-/* Polski krój drogowy YG Droge (SIL OFL 1.1) oraz fallback Overpass Regular (SIL OFL 1.1) */
-@font-face {
-  font-family: 'YG Droge';
-  src: url('../assets/fonts/YG-droge.otf') format('opentype');
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-
+/* Drogowy krój pisma Overpass (Highway Gothic / FHWA Series, zmienna grubość 100–900, SIL OFL 1.1) */
 @font-face {
   font-family: 'Overpass Regular';
   src: url('../assets/fonts/Overpass-Regular.ttf') format('truetype');
@@ -294,7 +286,7 @@ body.playback-mode .maplibregl-ctrl-bottom-left {
   font-display: swap;
 }
 
-/* Znak B-33 (ograniczenie prędkości) — idealne koło i czcionka drogowa YG Droge */
+/* Znak B-33 (ograniczenie prędkości) — idealne koło i czcionka drogowa Overpass Bold */
 .speed-limit-badge {
   display: inline-flex;
   align-items: center;
@@ -308,9 +300,9 @@ body.playback-mode .maplibregl-ctrl-bottom-left {
   background: #ffffff;
   color: #000000;
   border: 4px solid #d41c1c;
-  font-family: 'YG Droge', 'Overpass Regular', sans-serif;
-  font-size: 19px;
-  font-weight: 400;
+  font-family: 'Overpass Regular', sans-serif;
+  font-size: 18px;
+  font-weight: 700;
   line-height: 1;
   letter-spacing: -0.02em;
   flex-shrink: 0;

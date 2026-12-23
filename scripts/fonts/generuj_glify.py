@@ -2,6 +2,7 @@
 """Generate MapLibre-compatible SDF glyph PBF ranges (0-255 .. 65280-65535) with fontstack fallback."""
 
 import argparse
+import io
 import math
 import os
 import sys
@@ -10,6 +11,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
 from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import distance_transform_edt
 
@@ -19,7 +21,7 @@ RENDER_SIZE = EM_SIZE * SUPER  # 96 px
 BORDER = 3
 RADIUS = 8.0
 CUTOFF = 0.25
-BASELINE_Y = 25  # Shared baseline in 24px units (matches OpenMapTiles/fontnik)
+BASELINE_Y = 24  # Shared baseline in 24px units (matches MapLibre SHAPING_DEFAULT_OFFSET=-17)
 WHITESPACE_CPS = {0x0020, 0x00A0, 0x2000, 0x2002, 0x2003, 0x2009}
 
 
@@ -57,12 +59,21 @@ def encode_field_bytes(field_num: int, data: bytes) -> bytes:
 
 
 class LoadedFont:
-    def __init__(self, path: str):
+    def __init__(self, path: str, weight: Optional[float] = None):
         self.path = path
-        self.tt = TTFont(path)
+        base_tt = TTFont(path)
+        if weight is not None and "fvar" in base_tt:
+            inst_tt = instantiateVariableFont(base_tt, {"wght": float(weight)}, inplace=False)
+            buf = io.BytesIO()
+            inst_tt.save(buf)
+            font_bytes = buf.getvalue()
+            self.tt = TTFont(io.BytesIO(font_bytes))
+            self.pil = ImageFont.truetype(io.BytesIO(font_bytes), RENDER_SIZE)
+        else:
+            self.tt = base_tt
+            self.pil = ImageFont.truetype(path, RENDER_SIZE)
         self.cmap = self.tt.getBestCmap() or {}
         self.gset = self.tt.getGlyphSet()
-        self.pil = ImageFont.truetype(path, RENDER_SIZE)
         self._ink_cache = {}
 
     def has_glyph(self, cp: int) -> bool:
@@ -196,11 +207,12 @@ def encode_glyph_pbf(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate MapLibre SDF glyph PBFs with fallback.")
     parser.add_argument("--out", required=True, help="Output root directory (e.g. glyphs)")
-    parser.add_argument("--name", required=True, help="Exact fontstack folder name (e.g. 'YG Droge,Overpass Regular')")
+    parser.add_argument("--name", required=True, help="Exact fontstack folder name (e.g. 'Overpass Bold')")
+    parser.add_argument("--weight", type=float, default=None, help="Optional variable font wght axis (e.g. 400, 600, 700)")
     parser.add_argument("fonts", nargs="+", help="Font files in priority order")
     args = parser.parse_args()
 
-    loaded = [LoadedFont(p) for p in args.fonts]
+    loaded = [LoadedFont(p, weight=args.weight) for p in args.fonts]
     stack_dir = os.path.join(args.out, args.name)
     os.makedirs(stack_dir, exist_ok=True)
 

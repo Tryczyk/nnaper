@@ -5,6 +5,7 @@ import {
   getLayerStrokeColor,
   getRawLayer,
   getStoredConfig,
+  GLOBAL_LAYER_MIRROR,
   notifyConfigChanged,
   saveStoredConfig,
   updateLayerProperty,
@@ -298,6 +299,14 @@ export function createStyleStudioController(map, { updateTrackPaintProperty, syn
         map.setPaintProperty(currentLayerId, 'text-halo-color', hc);
       } catch {}
     }
+    const mirrorId = GLOBAL_LAYER_MIRROR[currentLayerId];
+    if (mirrorId && map.getLayer(mirrorId)) {
+      try {
+        map.setLayoutProperty(mirrorId, 'text-size', ts);
+        map.setPaintProperty(mirrorId, 'text-halo-width', hw);
+        map.setPaintProperty(mirrorId, 'text-halo-color', hc);
+      } catch {}
+    }
     updateLayerProperty(currentLayerId, { textSize: ts, haloWidth: hw, haloColor: hc });
   }
 
@@ -415,9 +424,13 @@ export function createStyleStudioController(map, { updateTrackPaintProperty, syn
     }
 
     if (lType === 'symbol' && !isIconOnlySymbol) {
-      const ts = saved.textSize !== undefined ? Number(saved.textSize) : (Number(raw.layout?.['text-size']) || 12);
-      const hw = saved.haloWidth !== undefined ? Number(saved.haloWidth) : (Number(raw.paint?.['text-halo-width']) || 1.5);
-      const hc = saved.haloColor || raw.paint?.['text-halo-color'] || '#0f172a';
+      const rawTs = raw.layout?.['text-size'];
+      const defaultTs = typeof rawTs === 'number'
+        ? rawTs
+        : (layerId.includes('Miasta') ? 17 : layerId.includes('Miejscowości') ? 14 : 13);
+      const ts = saved.textSize !== undefined ? Number(saved.textSize) : defaultTs;
+      const hw = saved.haloWidth !== undefined ? Number(saved.haloWidth) : (Number(raw.paint?.['text-halo-width']) || 1.8);
+      const hc = saved.haloColor || raw.paint?.['text-halo-color'] || '#090d16';
       const tsSlider = document.getElementById('studio-text-size-slider');
       const tsVal = document.getElementById('studio-text-size-val');
       const hwSlider = document.getElementById('studio-text-halo-slider');
@@ -530,8 +543,16 @@ export function createStyleStudioController(map, { updateTrackPaintProperty, syn
         map.setPaintProperty(layerId, 'fill-extrusion-color', defColor);
       } else if (lType === 'symbol') {
         map.setPaintProperty(layerId, 'text-color', defColor);
-        map.setLayoutProperty(layerId, 'text-size', Number(raw.layout?.['text-size']) || 12);
-        map.setPaintProperty(layerId, 'text-halo-width', raw.paint?.['text-halo-width'] || 1.5);
+        map.setLayoutProperty(layerId, 'text-size', raw.layout?.['text-size'] ?? 13);
+        map.setPaintProperty(layerId, 'text-halo-width', raw.paint?.['text-halo-width'] ?? 1.8);
+        map.setPaintProperty(layerId, 'text-halo-color', raw.paint?.['text-halo-color'] ?? '#090d16');
+        const mirrorId = GLOBAL_LAYER_MIRROR[layerId];
+        if (mirrorId && map.getLayer(mirrorId)) {
+          map.setPaintProperty(mirrorId, 'text-color', defColor);
+          map.setLayoutProperty(mirrorId, 'text-size', raw.layout?.['text-size'] ?? 13);
+          map.setPaintProperty(mirrorId, 'text-halo-width', raw.paint?.['text-halo-width'] ?? 1.8);
+          map.setPaintProperty(mirrorId, 'text-halo-color', raw.paint?.['text-halo-color'] ?? '#090d16');
+        }
       }
       if (map.getLayer(outlineId)) {
         map.setPaintProperty(outlineId, 'line-width', 0.0);

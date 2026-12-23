@@ -475,7 +475,12 @@ export function applyCustomizationsToMap(map) {
     }
 
     if (saved.textSize !== undefined && layerExists) {
-      try { map.setLayoutProperty(layerId, 'text-size', parseFloat(saved.textSize)); } catch {}
+      const tsVal = parseFloat(saved.textSize);
+      try { map.setLayoutProperty(layerId, 'text-size', tsVal); } catch {}
+      const mirrorId = GLOBAL_LAYER_MIRROR[layerId];
+      if (mirrorId && map.getLayer(mirrorId)) {
+        try { map.setLayoutProperty(mirrorId, 'text-size', tsVal); } catch {}
+      }
     }
 
     if (saved.opacity !== undefined && layerExists) {
@@ -497,9 +502,18 @@ export function applyCustomizationsToMap(map) {
 
     if (saved.haloColor && layerExists) {
       try { map.setPaintProperty(layerId, 'text-halo-color', saved.haloColor); } catch {}
+      const mirrorId = GLOBAL_LAYER_MIRROR[layerId];
+      if (mirrorId && map.getLayer(mirrorId)) {
+        try { map.setPaintProperty(mirrorId, 'text-halo-color', saved.haloColor); } catch {}
+      }
     }
     if (saved.haloWidth !== undefined && layerExists) {
-      try { map.setPaintProperty(layerId, 'text-halo-width', parseFloat(saved.haloWidth)); } catch {}
+      const hwVal = parseFloat(saved.haloWidth);
+      try { map.setPaintProperty(layerId, 'text-halo-width', hwVal); } catch {}
+      const mirrorId = GLOBAL_LAYER_MIRROR[layerId];
+      if (mirrorId && map.getLayer(mirrorId)) {
+        try { map.setPaintProperty(mirrorId, 'text-halo-width', hwVal); } catch {}
+      }
     }
   });
 
