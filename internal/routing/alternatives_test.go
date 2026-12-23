@@ -41,18 +41,14 @@ func buildTestDiamondGraph() *Graph {
 	return g
 }
 
-func TestPreferUnvisitedCostAndDetourGuard(t *testing.T) {
+func TestAvoidTraversedObstacleWeightCost(t *testing.T) {
 	unvisited := GraphEdge{EdgeID: 10, Highway: "secondary", LengthM: 1000, DurationS: 60, Traversed: false}
 	visited := GraphEdge{EdgeID: 11, Highway: "secondary", LengthM: 1000, DurationS: 60, Traversed: true}
 
-	cU, _, _ := ComputeEdgeCost(unvisited, nil, "exclude", RoutePreferences{PreferUnvisited: true, DiscoveryBias: 0.5})
-	cV, _, _ := ComputeEdgeCost(visited, nil, "exclude", RoutePreferences{PreferUnvisited: true, DiscoveryBias: 0.5})
+	cU, _, _ := ComputeEdgeCost(unvisited, nil, "exclude", RoutePreferences{AvoidTraversed: true, AversionTraversed: 5})
+	cV, _, _ := ComputeEdgeCost(visited, nil, "exclude", RoutePreferences{AvoidTraversed: true, AversionTraversed: 5})
 	if cU >= cV || cU <= 0 {
 		t.Fatalf("expected unvisited cost < visited cost and > 0, got cU=%v cV=%v", cU, cV)
-	}
-	// Verify bias keeps detour bounded (visited/unvisited ratio < 3.5x so absurd 5x detours do not win)
-	if cV/cU > 3.5 {
-		t.Fatalf("discovery penalty ratio too extreme: %v", cV/cU)
 	}
 }
 

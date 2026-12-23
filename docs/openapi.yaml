@@ -485,13 +485,16 @@ paths:
                     type: array
                     items:
                       type: number
-                prefer_unvisited:
-                  type: boolean
-                  description: Preferuj nieodwiedzone krawędzie OSM dla zalogowanego użytkownika
-                discovery_bias:
-                  type: number
-                  minimum: 0.1
-                  maximum: 0.9
+                preferences:
+                  type: object
+                  properties:
+                    avoid_traversed:
+                      type: boolean
+                      description: Unikaj przebytych już krawędzi OSM (waga przeszkody dla zalogowanego użytkownika)
+                    aversion_traversed:
+                      type: number
+                      minimum: 0
+                      maximum: 9
                 alternatives:
                   type: boolean
                   description: Zwróć do 3 wariantów trasy (Najszybsza, Unikająca przeszkód, Odkrywcza)

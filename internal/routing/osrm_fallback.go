@@ -135,7 +135,7 @@ func (s *Service) planOSRMWithAvoid(ctx context.Context, req RoutePlanRequest, q
 	if finalViolations > 0 {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("Trasa OSRM narusza %d stref(y) unikania.", finalViolations))
 	}
-	if req.Preferences.AvoidHighways || req.Preferences.AvoidTraversed || req.Preferences.PreferUnvisited || req.Preferences.AversionSpeedBumps > 0 {
+	if req.Preferences.AvoidHighways || req.Preferences.AvoidTraversed || req.Preferences.AversionTraversed > 0 || req.Preferences.AversionSpeedBumps > 0 {
 		resp.Warnings = append(resp.Warnings, "Trasa wyznaczona silnikiem zapasowym OSRM — preferencje nawierzchni/odkrywania mogły zostać pominięte.")
 	}
 	return resp, true

@@ -69,10 +69,6 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator profile_id")
 		return
 	}
-	if math.IsNaN(req.Preferences.DiscoveryBias) || math.IsInf(req.Preferences.DiscoveryBias, 0) || req.Preferences.DiscoveryBias < 0 || req.Preferences.DiscoveryBias > 1 {
-		httpx.WriteError(w, http.StatusBadRequest, "Parametr discovery_bias musi mieścić się w zakresie 0..1")
-		return
-	}
 
 	if req.AutoGenerate && len(req.Points) >= 1 {
 		req.Preferences.AutoExploratory = true

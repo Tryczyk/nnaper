@@ -193,7 +193,7 @@ func buildAlternativeRoutes(
 	variants := make([]RouteAlternative, 0, 3)
 
 	obstaclesChecked := hasObstacleSelections(req)
-	discoveryChecked := req.Preferences.PreferUnvisited || req.Preferences.AvoidTraversed || req.Preferences.AversionTraversed > 0
+	discoveryChecked := req.Preferences.AvoidTraversed || req.Preferences.AversionTraversed > 0
 
 	primaryID := "fastest"
 	primaryLabel := "Najszybsza"
@@ -223,7 +223,6 @@ func buildAlternativeRoutes(
 	}
 	if obstaclesChecked {
 		calmPrefs := req.Preferences
-		calmPrefs.PreferUnvisited = false
 		calmPrefs.AvoidTraversed = false
 		calmPrefs.AversionTraversed = 0
 		candidates = append(candidates, candidateSpec{
@@ -235,9 +234,9 @@ func buildAlternativeRoutes(
 	}
 	if userID != "" {
 		disc := req.Preferences
-		disc.PreferUnvisited = true
-		if disc.DiscoveryBias <= 0 {
-			disc.DiscoveryBias = 0.55
+		disc.AvoidTraversed = true
+		if disc.AversionTraversed <= 0 {
+			disc.AversionTraversed = 5
 		}
 		candidates = append(candidates, candidateSpec{
 			id:       "discovery",

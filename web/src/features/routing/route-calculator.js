@@ -67,7 +67,6 @@ function hasActiveCustomPreferences(prefs = {}) {
   return Boolean(
     hasUserSelectedObstacles(prefs, []) ||
     prefs.avoid_traversed ||
-    prefs.prefer_unvisited ||
     Number(prefs.aversion_traversed) > 0
   );
 }

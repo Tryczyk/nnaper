@@ -339,12 +339,6 @@ export function createRouteAvoidControls({
       });
       if (prefs.avoid_below_speed_kmh !== undefined) routePreferences.avoid_below_speed_kmh = Number(prefs.avoid_below_speed_kmh) || 50;
       if (prefs.avoid_above_speed_kmh !== undefined) routePreferences.avoid_above_speed_kmh = Number(prefs.avoid_above_speed_kmh) || 90;
-      // Migrate legacy Discovery Route flag into the unified 'Przebyte już drogi' obstacle weight
-      if (prefs.prefer_unvisited && !routePreferences.avoid_traversed && !(routePreferences.aversion_traversed > 0)) {
-        routePreferences.avoid_traversed = true;
-        routePreferences.aversion_traversed = Math.max(1, Math.min(9, Math.round((Number(prefs.discovery_bias) || 0.5) * 9)));
-      }
-      routePreferences.prefer_unvisited = false;
       if (list) {
         list.querySelectorAll('.route-compact-slider-row').forEach((row) => {
           const cfg = AVERSION_SLIDERS_CONFIG.find((c) => c.rngId === row.dataset.avoidId);

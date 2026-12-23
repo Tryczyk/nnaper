@@ -140,8 +140,6 @@ type RoutePreferences struct {
 	AvoidTraversed         bool    `json:"avoid_traversed"`
 	AvoidHighways          bool    `json:"avoid_highways"`
 	AutoExploratory        bool    `json:"auto_exploratory"`
-	PreferUnvisited        bool    `json:"prefer_unvisited"`
-	DiscoveryBias          float64 `json:"discovery_bias"`
 }
 
 type RoutePlanRequest struct {
