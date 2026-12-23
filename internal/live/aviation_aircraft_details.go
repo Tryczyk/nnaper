@@ -24,13 +24,22 @@ func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) 
 	callsign := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("callsign")))
 	curLon, _ := strconv.ParseFloat(strings.TrimSpace(r.URL.Query().Get("lon")), 64)
 	curLat, _ := strconv.ParseFloat(strings.TrimSpace(r.URL.Query().Get("lat")), 64)
+	rawHeading := strings.TrimSpace(r.URL.Query().Get("heading"))
+	curHeading, headingErr := strconv.ParseFloat(rawHeading, 64)
+	hasHeading := rawHeading != "" && headingErr == nil && !math.IsNaN(curHeading) && !math.IsInf(curHeading, 0)
 
 	if icao24 == "" && callsign == "" {
 		httpx.WriteError(w, http.StatusBadRequest, "Wymagany parametr icao24 lub callsign.")
 		return
 	}
 
-	cacheKey := icao24 + "|" + callsign
+	// Include quantized position and heading bucket in cache key so moving aircraft or return legs
+	// never reuse stale orientation or geometry from a previous flight direction.
+	hdgBucket := "na"
+	if hasHeading {
+		hdgBucket = strconv.Itoa(int(math.Round(math.Mod(curHeading+360, 360)/30.0)) % 12)
+	}
+	cacheKey := fmt.Sprintf("%s|%s|%.1f,%.1f|%s", icao24, callsign, curLon, curLat, hdgBucket)
 	if cached, ok := s.aircraftDetailCache.Get(cacheKey); ok {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=120")
@@ -248,7 +257,10 @@ func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// Append current live coordinate to flown track if available
+	// Clean outlier jumps / stale previous-flight tracks (> 250 km jump or > 180 km from live position)
+	flownTrack = sanitizeAircraftTrack(flownTrack, curLon, curLat)
+
+	// Append current live coordinate to flown track if available and continuous
 	if len(flownTrack) > 0 && validLonLat(curLon, curLat) {
 		last := flownTrack[len(flownTrack)-1]
 		if math.Abs(last[0]-curLon) > 0.002 || math.Abs(last[1]-curLat) > 0.002 {
@@ -259,20 +271,36 @@ func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) 
 		flownTrack = nil
 	}
 
-	// Build geodesic arcs for planned route
+	// Verify and correct reversed Origin <-> Destination (common for turnaround callsigns like CGN<->GDN)
+	if hasOrigin && hasDest && routeInfo != nil {
+		if shouldSwapOriginDestination(originCoord, destCoord, curLon, curLat, curHeading, hasHeading, flownTrack) {
+			originCoord, destCoord = destCoord, originCoord
+			routeInfo["origin"], routeInfo["destination"] = routeInfo["destination"], routeInfo["origin"]
+		}
+	}
+
+	// Build geodesic arcs for planned route while preventing nonsensical V-triangles
 	var plannedArc [][]float64
 	var originArc [][]float64
 	if hasOrigin && hasDest {
 		if validLonLat(curLon, curLat) {
-			plannedArc = greatCircleArc(curLon, curLat, destCoord[0], destCoord[1], 32)
-			if len(flownTrack) < 2 {
-				originArc = greatCircleArc(originCoord[0], originCoord[1], curLon, curLat, 32)
+			totalChordKm := haversineKm(originCoord[1], originCoord[0], destCoord[1], destCoord[0])
+			dOrigKm := haversineKm(originCoord[1], originCoord[0], curLat, curLon)
+			dDestKm := haversineKm(curLat, curLon, destCoord[1], destCoord[0])
+			corridorPlausible := totalChordKm < 40 || (dOrigKm+dDestKm) <= totalChordKm*1.45+80.0
+			if corridorPlausible {
+				if dDestKm > 4.0 {
+					plannedArc = greatCircleArc(curLon, curLat, destCoord[0], destCoord[1], 48)
+				}
+				if len(flownTrack) < 2 && dOrigKm > 4.0 {
+					originArc = greatCircleArc(originCoord[0], originCoord[1], curLon, curLat, 48)
+				}
 			}
 		} else {
-			plannedArc = greatCircleArc(originCoord[0], originCoord[1], destCoord[0], destCoord[1], 40)
+			plannedArc = greatCircleArc(originCoord[0], originCoord[1], destCoord[0], destCoord[1], 48)
 		}
 	} else if hasDest && validLonLat(curLon, curLat) {
-		plannedArc = greatCircleArc(curLon, curLat, destCoord[0], destCoord[1], 32)
+		plannedArc = greatCircleArc(curLon, curLat, destCoord[0], destCoord[1], 48)
 	}
 
 	payload := map[string]any{
@@ -284,7 +312,7 @@ func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) 
 		"origin_arc":    originArc,
 		"planned_arc":   plannedArc,
 		"track_points":  len(flownTrack),
-		"has_route":     routeInfo != nil,
+		"has_route":     routeInfo != nil && (len(plannedArc) >= 2 || len(originArc) >= 2),
 		"has_live_path": len(flownTrack) >= 2,
 	}
 
@@ -299,4 +327,91 @@ func (s *Service) HandleAircraftDetails(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=120")
 	_, _ = w.Write(encoded)
+}
+
+func angularDiffDeg(a, b float64) float64 {
+	d := math.Mod(math.Abs(a-b), 360.0)
+	if d > 180.0 {
+		d = 360.0 - d
+	}
+	return d
+}
+
+// sanitizeAircraftTrack keeps only the most recent contiguous flight segment and discards stale tracks
+// that end far away from the aircraft's live position.
+func sanitizeAircraftTrack(track [][]float64, curLon, curLat float64) [][]float64 {
+	if len(track) < 2 {
+		return nil
+	}
+	// Keep tail after any > 250 km discontinuity (previous flight leg)
+	startIdx := 0
+	for i := len(track) - 1; i > 0; i-- {
+		if haversineKm(track[i-1][1], track[i-1][0], track[i][1], track[i][0]) > 250.0 {
+			startIdx = i
+			break
+		}
+	}
+	clean := track[startIdx:]
+	if len(clean) < 2 {
+		return nil
+	}
+	if validLonLat(curLon, curLat) {
+		last := clean[len(clean)-1]
+		if haversineKm(last[1], last[0], curLat, curLon) > 180.0 {
+			return nil
+		}
+	}
+	return clean
+}
+
+// shouldSwapOriginDestination detects when static callsign route databases (adsbdb/hexdb)
+// return the reverse leg (e.g. GDN->CGN while the aircraft is actually flying CGN->GDN).
+func shouldSwapOriginDestination(
+	origin, dest [2]float64,
+	curLon, curLat float64,
+	heading float64,
+	hasHeading bool,
+	flownTrack [][]float64,
+) bool {
+	chordKm := haversineKm(origin[1], origin[0], dest[1], dest[0])
+	if chordKm < 40.0 {
+		return false
+	}
+
+	// Signal 1: Real flown track direction and starting proximity
+	if len(flownTrack) >= 2 {
+		first := flownTrack[0]
+		last := flownTrack[len(flownTrack)-1]
+		trackSpanKm := haversineKm(first[1], first[0], last[1], last[0])
+		if trackSpanKm >= 15.0 {
+			dFirstOrig := haversineKm(first[1], first[0], origin[1], origin[0])
+			dFirstDest := haversineKm(first[1], first[0], dest[1], dest[0])
+			if dFirstDest+50.0 < dFirstOrig && dFirstDest < chordKm*0.35 {
+				return true
+			}
+			trackBrng := compassBearingDeg(first[1], first[0], last[1], last[0])
+			fwdBrng := compassBearingDeg(origin[1], origin[0], dest[1], dest[0])
+			revBrng := compassBearingDeg(dest[1], dest[0], origin[1], origin[0])
+			if angularDiffDeg(trackBrng, revBrng) < 55.0 && angularDiffDeg(trackBrng, fwdBrng) > 120.0 {
+				return true
+			}
+		}
+	}
+
+	// Signal 2: Live aircraft heading relative to Origin vs Destination
+	if hasHeading && validLonLat(curLon, curLat) {
+		dOrig := haversineKm(curLat, curLon, origin[1], origin[0])
+		dDest := haversineKm(curLat, curLon, dest[1], dest[0])
+		if dOrig > 20.0 && dDest > 20.0 {
+			brngToDest := compassBearingDeg(curLat, curLon, dest[1], dest[0])
+			brngToOrig := compassBearingDeg(curLat, curLon, origin[1], origin[0])
+			errToDest := angularDiffDeg(heading, brngToDest)
+			errToOrig := angularDiffDeg(heading, brngToOrig)
+			if errToOrig < 55.0 && errToDest > 115.0 {
+				return true
+			}
+		}
+	}
+
+	return false
 }

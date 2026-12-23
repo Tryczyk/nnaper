@@ -42,10 +42,13 @@ export function createAviationController({ map, ensureOverlays, state, filters, 
     return true;
   }
 
-  async function fetchAircraftDetail(icao24, callsign, coords) {
+  async function fetchAircraftDetail(icao24, callsign, coords, heading) {
     const qs = new URLSearchParams({
       icao24: icao24 || '', callsign: callsign || '', lon: String(coords[0]), lat: String(coords[1])
     });
+    if (Number.isFinite(Number(heading))) {
+      qs.set('heading', String(Number(heading)));
+    }
     const res = await fetch(apiUrl(`/api/live/aircraft/details?${qs.toString()}`), { credentials: 'same-origin' });
     return res.ok ? res.json() : null;
   }

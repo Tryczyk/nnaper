@@ -717,3 +717,25 @@ func TestGdyniaGdanskRouteBriefingShowsExactlyTwoSectionalOPP(t *testing.T) {
 		t.Fatalf("expected PLN.O.2.014 then PLN.O.2.015, got %q then %q", onRoute[0].RoadRef, onRoute[1].RoadRef)
 	}
 }
+
+func TestAircraftRouteOrientationCologneGdanskAndTrackSanitize(t *testing.T) {
+	cgn := [2]float64{7.1427, 50.8659}  // Cologne/Bonn
+	gdn := [2]float64{18.4662, 54.3776} // Gdańsk
+
+	if !shouldSwapOriginDestination(gdn, cgn, 12.8, 52.8, 65.0, true, nil) {
+		t.Fatalf("expected reversed GDN->CGN route to swap when flying eastbound (65°) toward Gdańsk")
+	}
+	if shouldSwapOriginDestination(cgn, gdn, 12.8, 52.8, 65.0, true, nil) {
+		t.Fatalf("did not expect correctly oriented CGN->GDN route to swap")
+	}
+
+	track := [][]float64{{7.4, 50.95}, {10.0, 51.8}, {12.8, 52.8}}
+	if !shouldSwapOriginDestination(gdn, cgn, 12.8, 52.8, 0, false, track) {
+		t.Fatalf("expected flown track starting near Cologne to flip GDN->CGN to CGN->GDN")
+	}
+
+	stale := [][]float64{{2.0, 48.8}, {3.0, 49.0}}
+	if got := sanitizeAircraftTrack(stale, 18.46, 54.37); got != nil {
+		t.Fatalf("expected stale track far from live position to be discarded, got %v", got)
+	}
+}

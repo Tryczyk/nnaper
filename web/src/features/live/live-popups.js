@@ -107,7 +107,7 @@ export function buildAircraftPopup(props, coords, hooks) {
   const loadDetail = (forceFresh = false) => {
     if (!forceFresh && cachedDetail) return Promise.resolve(cachedDetail);
     if (!forceFresh && detailPromise) return detailPromise;
-    detailPromise = hooks.fetchAircraftDetail(icao24, callsign, coords)
+    detailPromise = hooks.fetchAircraftDetail(icao24, callsign, coords, props.heading)
       .then((detail) => {
         if (detail) cachedDetail = detail;
         return detail;
