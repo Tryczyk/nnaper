@@ -91,20 +91,21 @@ func validTileCoords(z, x, y int) bool {
 }
 
 // normalizedEffectiveMax skaluje próg nasycenia heatmapy logarytmicznie wg zoomu,
-// zapobiegając przepalaniu gęsto odwiedzanych węzłów przy niskich i średnich powiększeniach.
+// zapobiegając przepalaniu gęsto odwiedzanych węzłów przy niskich i średnich powiększeniach,
+// przy zachowaniu wyraźnej widoczności pojedynczych przejazdów.
 func normalizedEffectiveMax(z int, userMax float64) float64 {
 	if userMax > 0 {
 		return userMax
 	}
 	if z <= 8 {
-		return 180.0
+		return 48.0
 	}
 	if z >= 16 {
-		return 14.0
+		return 12.0
 	}
-	scaled := 180.0 * math.Pow(0.68, float64(z-8))
-	if scaled < 14.0 {
-		return 14.0
+	scaled := 48.0 * math.Pow(0.84, float64(z-8))
+	if scaled < 12.0 {
+		return 12.0
 	}
 	return math.Round(scaled*10) / 10
 }
@@ -363,7 +364,7 @@ func (s *Service) HandleGetHeatmapTile(w http.ResponseWriter, r *http.Request) {
 
 	const tileSize = 256
 	const gridRes = 128
-	const pad = 1
+	const pad = 4
 	const paddedRes = gridRes + 2*pad
 
 	img := image.NewNRGBA(image.Rect(0, 0, tileSize, tileSize))
@@ -372,7 +373,7 @@ func (s *Service) HandleGetHeatmapTile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	whereSQL, queryArgs, err := s.buildHeatmapQueryConditions(r, userID, 6)
+	whereSQL, queryArgs, err := s.buildHeatmapQueryConditions(r, userID, 7)
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
@@ -405,18 +406,18 @@ func (s *Service) HandleGetHeatmapTile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Bin directly in EPSG:3857 (Web Mercator) with a 1-cell margin for seamless Gaussian smoothing.
-	args := append([]any{z, x, y, gridRes, paddedRes}, queryArgs...)
+	// Bin directly in EPSG:3857 (Web Mercator) with a 4-cell margin for seamless radial Gaussian splatting.
+	args := append([]any{z, x, y, gridRes, paddedRes, pad}, queryArgs...)
 	query := fmt.Sprintf(`
 		WITH bounds AS (
 			SELECT ST_TileEnvelope($1, $2, $3) AS geom
 		),
 		expanded AS (
 			SELECT
-				ST_XMin(geom) - (ST_XMax(geom) - ST_XMin(geom)) / $4::double precision AS min_x,
-				ST_XMax(geom) + (ST_XMax(geom) - ST_XMin(geom)) / $4::double precision AS max_x,
-				ST_YMin(geom) - (ST_YMax(geom) - ST_YMin(geom)) / $4::double precision AS min_y,
-				ST_YMax(geom) + (ST_YMax(geom) - ST_YMin(geom)) / $4::double precision AS max_y
+				ST_XMin(geom) - (ST_XMax(geom) - ST_XMin(geom)) * ($6::double precision / $4::double precision) AS min_x,
+				ST_XMax(geom) + (ST_XMax(geom) - ST_XMin(geom)) * ($6::double precision / $4::double precision) AS max_x,
+				ST_YMin(geom) - (ST_YMax(geom) - ST_YMin(geom)) * ($6::double precision / $4::double precision) AS min_y,
+				ST_YMax(geom) + (ST_YMax(geom) - ST_YMin(geom)) * ($6::double precision / $4::double precision) AS max_y
 			FROM bounds
 		),
 		exp_env AS (
@@ -427,7 +428,10 @@ func (s *Service) HandleGetHeatmapTile(w http.ResponseWriter, r *http.Request) {
 		SELECT
 			width_bucket(ST_X(ST_Transform(%s, 3857)), exp_env.min_x, exp_env.max_x, $5) AS bx,
 			width_bucket(ST_Y(ST_Transform(%s, 3857)), exp_env.min_y, exp_env.max_y, $5) AS by,
-			COUNT(DISTINCT date_trunc('hour', COALESCE(e.timestamp, '2000-01-01'::timestamptz)))::int AS cnt
+			GREATEST(
+				COUNT(DISTINCT date_trunc('hour', COALESCE(e.timestamp, '2000-01-01'::timestamptz))),
+				LEAST(COUNT(*), 3)
+			)::int AS cnt
 		FROM epochs e, exp_env
 		WHERE %s
 		  AND %s && exp_env.env4326
@@ -471,16 +475,49 @@ func (s *Service) HandleGetHeatmapTile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if hasData {
-		// Symmetric 3x3 Gaussian blur (center=4, cross=2, diag=1) into interior gridRes x gridRes.
+		// Peak-preserving radial Gaussian splatting (radius=4 cells ≈ 8px glow) so single-pass tracks
+		// render as a clear luminous ribbon without shrinking density by 1/4, while stitching seamlessly across tiles.
+		const sigma = 1.65
+		const twoSigmaSq = 2.0 * sigma * sigma
+		var kernel [2*pad + 1][2*pad + 1]float64
+		for dy := -pad; dy <= pad; dy++ {
+			for dx := -pad; dx <= pad; dx++ {
+				d2 := float64(dx*dx + dy*dy)
+				if d2 <= float64(pad*pad)+0.5 {
+					kernel[dy+pad][dx+pad] = math.Exp(-d2 / twoSigmaSq)
+				}
+			}
+		}
 		var smoothed [gridRes][gridRes]float64
-		for gy := 0; gy < gridRes; gy++ {
-			py := gy + pad
-			for gx := 0; gx < gridRes; gx++ {
-				px := gx + pad
-				sum := grid[py][px]*4.0 +
-					(grid[py-1][px]+grid[py+1][px]+grid[py][px-1]+grid[py][px+1])*2.0 +
-					(grid[py-1][px-1] + grid[py-1][px+1] + grid[py+1][px-1] + grid[py+1][px+1])
-				smoothed[gy][gx] = sum / 16.0
+		for py := 0; py < paddedRes; py++ {
+			for px := 0; px < paddedRes; px++ {
+				v := grid[py][px]
+				if v <= 0 {
+					continue
+				}
+				for dy := -pad; dy <= pad; dy++ {
+					gy := py + dy - pad
+					if gy < 0 || gy >= gridRes {
+						continue
+					}
+					for dx := -pad; dx <= pad; dx++ {
+						gx := px + dx - pad
+						if gx < 0 || gx >= gridRes {
+							continue
+						}
+						w := kernel[dy+pad][dx+pad]
+						if w > 0 {
+							// Combine using peak-preserving smooth accumulation so single passes stay bright
+							// while dense intersections still ramp up cleanly.
+							contrib := v * w
+							if contrib > smoothed[gy][gx] {
+								smoothed[gy][gx] = contrib + 0.25*smoothed[gy][gx]
+							} else {
+								smoothed[gy][gx] += 0.25 * contrib
+							}
+						}
+					}
+				}
 			}
 		}
 

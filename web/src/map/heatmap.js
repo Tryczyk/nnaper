@@ -1,6 +1,7 @@
 import { absoluteApiUrl } from '../core/api.js';
+import { showToast } from '../core/dom.js';
 import { events, EVENTS } from '../core/events.js';
-import { getActiveProfileId } from '../features/auth/session.js';
+import { getActiveProfileId, isAuthenticated } from '../features/auth/session.js';
 
 export function createHeatmapController(map, { onHeatmapDisabled, getActiveSelectedDays } = {}) {
   let active = false;
@@ -13,7 +14,7 @@ export function createHeatmapController(map, { onHeatmapDisabled, getActiveSelec
     const daysParam = Array.isArray(selectedDays) && selectedDays.length > 0 ? selectedDays.join(',') : 'all';
     const params = new URLSearchParams({
       days: daysParam,
-      filter_stops: 'true',
+      filter_stops: 'false',
       v: String(version)
     });
     if (profileId) params.set('profile_id', profileId);
@@ -43,25 +44,47 @@ export function createHeatmapController(map, { onHeatmapDisabled, getActiveSelec
       });
     }
 
+    const beforeLabelLayer = map.getLayer('Granice i Etykiety/Nazwy ulic')
+      ? 'Granice i Etykiety/Nazwy ulic'
+      : undefined;
+
     if (!map.getLayer('nnaper-heatmap-raster-layer')) {
-      map.addLayer({
-        id: 'nnaper-heatmap-raster-layer',
-        type: 'raster',
-        source: 'nnaper-heatmap-raster-source',
-        paint: {
-          'raster-opacity': 0.88,
-          'raster-resampling': 'linear',
-          'raster-fade-duration': 150
-        }
-      });
+      map.addLayer(
+        {
+          id: 'nnaper-heatmap-raster-layer',
+          type: 'raster',
+          source: 'nnaper-heatmap-raster-source',
+          paint: {
+            'raster-opacity': 0.9,
+            'raster-resampling': 'linear',
+            'raster-fade-duration': 150
+          }
+        },
+        beforeLabelLayer
+      );
     } else {
       map.setLayoutProperty('nnaper-heatmap-raster-layer', 'visibility', 'visible');
-      map.setPaintProperty('nnaper-heatmap-raster-layer', 'raster-opacity', 0.88);
+      map.setPaintProperty('nnaper-heatmap-raster-layer', 'raster-opacity', 0.9);
+      if (beforeLabelLayer) {
+        try { map.moveLayer('nnaper-heatmap-raster-layer', beforeLabelLayer); } catch {}
+      }
     }
   }
 
   function toggle(forceState) {
-    active = typeof forceState === 'boolean' ? forceState : !active;
+    const nextState = typeof forceState === 'boolean' ? forceState : !active;
+    if (nextState && !isAuthenticated()) {
+      showToast('Zaloguj się, aby wyświetlić heatmapę swoich tras.');
+      active = false;
+      const btn = document.getElementById('btn-toggle-heatmap');
+      if (btn) {
+        btn.classList.remove('active');
+        btn.setAttribute('aria-pressed', 'false');
+      }
+      return;
+    }
+
+    active = nextState;
     version = Date.now();
 
     const btn = document.getElementById('btn-toggle-heatmap');
@@ -96,11 +119,19 @@ export function createHeatmapController(map, { onHeatmapDisabled, getActiveSelec
 
   const refreshIfActive = () => {
     if (!active) return;
+    if (!isAuthenticated()) {
+      toggle(false);
+      return;
+    }
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
       if (active) toggle(true);
     }, 50);
   };
+
+  map?.on?.('style.load', () => {
+    if (active) applyLayers();
+  });
 
   events.on(EVENTS.AUTH_CHANGED, refreshIfActive);
   events.on(EVENTS.PROFILE_CHANGED, refreshIfActive);
