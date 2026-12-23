@@ -2,7 +2,9 @@ package routing
 
 import (
 	"container/heap"
+	"context"
 	"math"
+	"time"
 )
 
 // ComputeEdgeCost wylicza ważony koszt przejazdu przez krawędź z uwzględnieniem punktów unikania,
@@ -223,22 +225,34 @@ func (g *Graph) FindShortestPath(
 	avoidMode string,
 	prefs RoutePreferences,
 ) (coords [][2]float64, distM, durS float64, obs RouteObstacleSummary, avoidedHits int, ok bool) {
-	coords, distM, durS, obs, avoidedHits, _, ok = g.findShortestPathDetailed(startLon, startLat, endLon, endLat, avoidPoints, avoidMode, prefs)
+	return g.FindShortestPathContext(context.Background(), startLon, startLat, endLon, endLat, avoidPoints, avoidMode, prefs)
+}
+
+// FindShortestPathContext uruchamia A* z obsługą anulowania kontekstu i limitu czasu.
+func (g *Graph) FindShortestPathContext(
+	ctx context.Context,
+	startLon, startLat, endLon, endLat float64,
+	avoidPoints []AvoidPoint,
+	avoidMode string,
+	prefs RoutePreferences,
+) (coords [][2]float64, distM, durS float64, obs RouteObstacleSummary, avoidedHits int, ok bool) {
+	coords, distM, durS, obs, avoidedHits, _, ok = g.findShortestPathDetailed(ctx, startLon, startLat, endLon, endLat, avoidPoints, avoidMode, prefs)
 	return
 }
 
 func (g *Graph) findShortestPathDetailed(
+	ctx context.Context,
 	startLon, startLat, endLon, endLat float64,
 	avoidPoints []AvoidPoint,
 	avoidMode string,
 	prefs RoutePreferences,
 ) (coords [][2]float64, distM, durS float64, obs RouteObstacleSummary, avoidedHits int, rawSteps []prevStep, ok bool) {
-	steps, _, avoidedHits, ok := g.findShortestPathSteps(startLon, startLat, endLon, endLat, avoidPoints, avoidMode, prefs)
+	steps, _, avoidedHits, ok := g.findShortestPathSteps(ctx, startLon, startLat, endLon, endLat, avoidPoints, avoidMode, prefs)
 	if !ok {
 		return nil, 0, 0, obs, avoidedHits, nil, false
 	}
 	if len(steps) == 0 {
-		startNode, _ := g.FindNearestNode(startLon, startLat)
+		startNode, _ := g.FindNearestStartNode(startLon, startLat)
 		c := g.NodeCoords[startNode]
 		return [][2]float64{c, {endLon, endLat}}, 0, 0, obs, 0, nil, true
 	}
@@ -247,13 +261,23 @@ func (g *Graph) findShortestPathDetailed(
 }
 
 func (g *Graph) findShortestPathSteps(
+	ctx context.Context,
 	startLon, startLat, endLon, endLat float64,
 	avoidPoints []AvoidPoint,
 	avoidMode string,
 	prefs RoutePreferences,
 ) (steps []prevStep, pathNodes []int64, avoidedHits int, ok bool) {
-	startNode, ok1 := g.FindNearestNode(startLon, startLat)
-	endNode, ok2 := g.FindNearestNode(endLon, endLat)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil, nil, 0, false
+	}
+	legCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	startNode, ok1 := g.FindNearestStartNode(startLon, startLat)
+	endNode, ok2 := g.FindNearestEndNode(endLon, endLat)
 	if !ok1 || !ok2 {
 		return nil, nil, 0, false
 	}
@@ -261,21 +285,25 @@ func (g *Graph) findShortestPathSteps(
 		return nil, []int64{startNode}, 0, true
 	}
 
-	hasCustomWeights := len(avoidPoints) > 0 ||
-		prefs.AvoidTraversed ||
-		prefs.AvoidHighways ||
-		prefs.AversionTraversed > 0 ||
-		prefs.AversionHighways > 0 ||
-		prefs.AvoidBelowSpeed ||
-		prefs.AversionBelowSpeed > 0 ||
-		prefs.AvoidAboveSpeed ||
-		prefs.AversionAboveSpeed > 0 ||
-		prefs.AutoExploratory ||
-		prefs.AversionSpeedBumps > 0 ||
-		prefs.AversionCrossings > 0 ||
-		prefs.AversionTrafficSignals > 0 ||
-		prefs.AversionRoundabouts > 0 ||
-		prefs.AversionIntersections > 0
+	// Prekomputacja kosztów krawędzi raz na odcinek (eliminuje wielokrotne minDistPolylineToPointM dla stref unikania).
+	type precomputedEdge struct {
+		cost     float64
+		excluded bool
+		hitAvoid bool
+	}
+	precomp := make([]precomputedEdge, len(g.Edges))
+	for i := range g.Edges {
+		c, ex, hit := ComputeEdgeCost(g.Edges[i], avoidPoints, avoidMode, prefs)
+		precomp[i] = precomputedEdge{cost: c, excluded: ex, hitAvoid: hit}
+	}
+
+	// Dopuszczalna heurystyka A* również przy wagach niestandardowych (dolne ograniczenie kosztu/m).
+	heuristicFactor := 1.0 / 45.0
+	if prefs.AutoExploratory {
+		heuristicFactor = 0.45 / 45.0
+	} else if prefs.PreferUnvisited {
+		heuristicFactor = 0.50 / 45.0
+	}
 
 	const startState = -1
 	endCoord := g.NodeCoords[endNode]
@@ -291,7 +319,12 @@ func (g *Graph) findShortestPathSteps(
 	heap.Push(pq, &pqItem{state: startState, node: startNode, prio: 0})
 
 	endState := -2
+	pops := 0
 	for pq.Len() > 0 {
+		pops++
+		if pops&255 == 0 && legCtx.Err() != nil {
+			return nil, nil, avoidedHits, false
+		}
 		curr := heap.Pop(pq).(*pqItem)
 		if curr.node == endNode {
 			endState = curr.state
@@ -318,17 +351,18 @@ func (g *Graph) findShortestPathSteps(
 				continue
 			}
 
-			e := g.Edges[adj.edgeIdx]
-			edgeCost, excluded, hitAvoid := ComputeEdgeCost(e, avoidPoints, avoidMode, prefs)
-			if hitAvoid {
+			pc := precomp[adj.edgeIdx]
+			if pc.hitAvoid {
 				avoidedHits++
 			}
-			if excluded {
+			if pc.excluded {
 				continue
 			}
+			edgeCost := pc.cost
 
 			if prefs.AutoExploratory && hasPrev {
 				prevE := g.Edges[prevEdgeIdx]
+				e := g.Edges[adj.edgeIdx]
 				if isTransitHighway(prevE.Highway) && e.Highway == "residential" && adj.toNode != endNode {
 					edgeCost += 600.0
 				}
@@ -352,12 +386,8 @@ func (g *Graph) findShortestPathSteps(
 					edgeIdx:  adj.edgeIdx,
 					reverse:  adj.reverse,
 				}
-				h := 0.0
-				if !hasCustomWeights {
-					// Dopuszczalna heurystyka A*: 45 m/s (~162 km/h) nie przeszacowuje na autostradach 140 km/h.
-					toCoord := g.NodeCoords[adj.toNode]
-					h = haversineM(toCoord[1], toCoord[0], endCoord[1], endCoord[0]) / 45.0
-				}
+				toCoord := g.NodeCoords[adj.toNode]
+				h := haversineM(toCoord[1], toCoord[0], endCoord[1], endCoord[0]) * heuristicFactor
 				heap.Push(pq, &pqItem{
 					state: nextState,
 					node:  adj.toNode,
@@ -462,6 +492,16 @@ func (g *Graph) materializeSteps(steps []prevStep, markUsed bool) (coords [][2]f
 }
 
 func (g *Graph) routeAllLegs(points [][2]float64, avoidPoints []AvoidPoint, avoidMode string, prefs RoutePreferences) (RoutePlanResponse, bool) {
+	return g.routeAllLegsContext(context.Background(), points, avoidPoints, avoidMode, prefs)
+}
+
+func (g *Graph) routeAllLegsContext(ctx context.Context, points [][2]float64, avoidPoints []AvoidPoint, avoidMode string, prefs RoutePreferences) (RoutePlanResponse, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
 	g.ResetUsedEdges()
 	var allCoords [][2]float64
 	var legs []RouteLegSummary
@@ -470,19 +510,23 @@ func (g *Graph) routeAllLegs(points [][2]float64, avoidPoints []AvoidPoint, avoi
 	var totalObs RouteObstacleSummary
 	var totalAvoided int
 	var totalLen, newLen float64
+	relaxedAvoid := false
 
 	for i := 0; i < len(points)-1; i++ {
 		p1 := points[i]
 		p2 := points[i+1]
 		legCoords, legDist, legDur, legObs, avoidedHits, legRawSteps, ok := g.findShortestPathDetailed(
-			p1[0], p1[1], p2[0], p2[1],
+			reqCtx, p1[0], p1[1], p2[0], p2[1],
 			avoidPoints, avoidMode, prefs,
 		)
-		if !ok && avoidMode == "exclude" {
+		if !ok && avoidMode == "exclude" && reqCtx.Err() == nil {
 			legCoords, legDist, legDur, legObs, avoidedHits, legRawSteps, ok = g.findShortestPathDetailed(
-				p1[0], p1[1], p2[0], p2[1],
+				reqCtx, p1[0], p1[1], p2[0], p2[1],
 				avoidPoints, "high_cost", prefs,
 			)
+			if ok {
+				relaxedAvoid = true
+			}
 		}
 		if !ok || len(legCoords) < 2 {
 			return RoutePlanResponse{}, false
@@ -530,16 +574,23 @@ func (g *Graph) routeAllLegs(points [][2]float64, avoidPoints []AvoidPoint, avoi
 		}
 	}
 
+	var warnings []string
+	if relaxedAvoid {
+		warnings = append(warnings, "Brak trasy całkowicie omijającej strefy unikania — zastosowano przejazd awaryjny przez strefę.")
+	}
+
 	return RoutePlanResponse{
-		Status:       "ok",
-		DistanceM:    math.Round(totalDist*10) / 10,
-		DurationS:    math.Round(totalDur*10) / 10,
-		Coordinates:  allCoords,
-		Waypoints:    points,
-		Legs:         legs,
-		Steps:        routeSteps,
-		Obstacles:    totalObs,
-		AvoidedCount: totalAvoided,
-		NewRoadsM:    math.Round(newLen*10) / 10,
+		Status:           "ok",
+		Warnings:         warnings,
+		RelaxedAvoidMode: relaxedAvoid,
+		DistanceM:        math.Round(totalDist*10) / 10,
+		DurationS:        math.Round(totalDur*10) / 10,
+		Coordinates:      allCoords,
+		Waypoints:        points,
+		Legs:             legs,
+		Steps:            routeSteps,
+		Obstacles:        totalObs,
+		AvoidedCount:     totalAvoided,
+		NewRoadsM:        math.Round(newLen*10) / 10,
 	}, true
 }

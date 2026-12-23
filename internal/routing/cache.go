@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"time"
 
@@ -58,14 +59,16 @@ func (s *Service) getTraversedGrid(ctx context.Context, userID, profileID string
 	grid := make(map[int64]bool)
 	rows, err := s.pool.Query(ctx, rowsQuery, args...)
 	if err != nil {
-		return grid
+		log.Printf("[ROUTING] getTraversedGrid query error: %v", err)
+		return map[int64]bool{}
 	}
 	defer rows.Close()
 
 	for rows.Next() {
 		var gx, gy int64
 		if err := rows.Scan(&gx, &gy); err != nil {
-			return grid
+			log.Printf("[ROUTING] getTraversedGrid scan error: %v", err)
+			return map[int64]bool{}
 		}
 		for dx := int64(-1); dx <= 1; dx++ {
 			for dy := int64(-1); dy <= 1; dy++ {
@@ -75,7 +78,8 @@ func (s *Service) getTraversedGrid(ctx context.Context, userID, profileID string
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return grid
+		log.Printf("[ROUTING] getTraversedGrid rows error: %v", err)
+		return map[int64]bool{}
 	}
 
 	s.traversedCache.Set(cacheKey, grid)
@@ -121,19 +125,22 @@ func (s *Service) getCoveredEdgeIDs(ctx context.Context, userID, profileID strin
 	covered := make(map[int64]bool)
 	rows, err := s.pool.Query(ctx, rowsQuery, args...)
 	if err != nil {
-		return covered
+		log.Printf("[ROUTING] getCoveredEdgeIDs query error: %v", err)
+		return map[int64]bool{}
 	}
 	defer rows.Close()
 
 	for rows.Next() {
 		var eid int64
 		if err := rows.Scan(&eid); err != nil {
-			return covered
+			log.Printf("[ROUTING] getCoveredEdgeIDs scan error: %v", err)
+			return map[int64]bool{}
 		}
 		covered[eid] = true
 	}
 	if err := rows.Err(); err != nil {
-		return covered
+		log.Printf("[ROUTING] getCoveredEdgeIDs rows error: %v", err)
+		return map[int64]bool{}
 	}
 
 	if s.coveredCache != nil {
@@ -165,6 +172,7 @@ func (s *Service) loadEdgesInBBox(ctx context.Context, minLon, minLat, maxLon, m
 			return nil, fmt.Errorf("brak połączenia z bazą")
 		}
 
+		loadStart := time.Now()
 		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
 
@@ -222,6 +230,7 @@ func (s *Service) loadEdgesInBBox(ctx context.Context, minLon, minLat, maxLon, m
 		if s.subgraphCache != nil {
 			s.subgraphCache.Set(bboxKey, edges)
 		}
+		log.Printf("[ROUTING] Załadowano podgraf bbox=%s (%d krawędzi w %s)", bboxKey, len(edges), time.Since(loadStart).Round(time.Millisecond))
 		return edges, nil
 	})
 
@@ -241,8 +250,21 @@ func (s *Service) loadSubgraphFromDB(
 	userID, profileID string,
 	points [][2]float64,
 ) (*Graph, error) {
+	return s.loadSubgraphFromDBWithScale(ctx, userID, profileID, points, nil, 1.0)
+}
+
+func (s *Service) loadSubgraphFromDBWithScale(
+	ctx context.Context,
+	userID, profileID string,
+	points [][2]float64,
+	avoidPoints []AvoidPoint,
+	marginScale float64,
+) (*Graph, error) {
 	if len(points) == 0 {
 		return nil, fmt.Errorf("brak punktów zakresu trasy")
+	}
+	if marginScale < 1.0 {
+		marginScale = 1.0
 	}
 
 	minLon, maxLon := points[0][0], points[0][0]
@@ -261,9 +283,30 @@ func (s *Service) loadSubgraphFromDB(
 			maxLat = p[1]
 		}
 	}
+	for _, ap := range avoidPoints {
+		radM := ap.RadiusM
+		if radM <= 0 {
+			radM = 300.0
+		}
+		cosLat := math.Max(0.15, math.Cos(ap.Lat*math.Pi/180.0))
+		dLat := (radM * 1.5) / 111320.0
+		dLon := (radM * 1.5) / (111320.0 * cosLat)
+		if ap.Lon-dLon < minLon {
+			minLon = ap.Lon - dLon
+		}
+		if ap.Lon+dLon > maxLon {
+			maxLon = ap.Lon + dLon
+		}
+		if ap.Lat-dLat < minLat {
+			minLat = ap.Lat - dLat
+		}
+		if ap.Lat+dLat > maxLat {
+			maxLat = ap.Lat + dLat
+		}
+	}
 
-	padLon := math.Max(0.10, (maxLon-minLon)*0.40)
-	padLat := math.Max(0.07, (maxLat-minLat)*0.40)
+	padLon := math.Max(0.10, (maxLon-minLon)*0.40) * marginScale
+	padLat := math.Max(0.07, (maxLat-minLat)*0.40) * marginScale
 	minLon -= padLon
 	maxLon += padLon
 	minLat -= padLat

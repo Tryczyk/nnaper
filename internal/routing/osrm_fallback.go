@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"strings"
@@ -56,7 +57,10 @@ func (s *Service) allPointsInLocalRegion(pts [][2]float64) bool {
 }
 
 func (s *Service) planOSRMWithAvoid(ctx context.Context, req RoutePlanRequest, queryFn func(context.Context, [][2]float64) (RoutePlanResponse, bool)) (RoutePlanResponse, bool) {
-	resp, ok := queryFn(ctx, req.Points)
+	budgetCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	resp, ok := queryFn(budgetCtx, req.Points)
 	if !ok {
 		return RoutePlanResponse{}, false
 	}
@@ -89,7 +93,13 @@ func (s *Service) planOSRMWithAvoid(ctx context.Context, req RoutePlanRequest, q
 			multipliers := []float64{1.8, 2.8, 4.2}
 			signs := []float64{1.0, -1.0}
 			for _, mult := range multipliers {
+				if budgetCtx.Err() != nil {
+					break
+				}
 				for _, sg := range signs {
+					if budgetCtx.Err() != nil {
+						break
+					}
 					offsetM := rad * mult * sg
 					detourLon := hitAP.Lon + (nx*offsetM)/(111320.0*cosLat)
 					detourLat := hitAP.Lat + (ny*offsetM)/111320.0
@@ -97,7 +107,7 @@ func (s *Service) planOSRMWithAvoid(ctx context.Context, req RoutePlanRequest, q
 					candPts = append(candPts, req.Points[:legIdx+1]...)
 					candPts = append(candPts, [2]float64{detourLon, detourLat})
 					candPts = append(candPts, req.Points[legIdx+1:]...)
-					if candResp, okCand := queryFn(ctx, candPts); okCand {
+					if candResp, okCand := queryFn(budgetCtx, candPts); okCand {
 						vCnt, _ := countRouteAvoidViolations(candResp.Coordinates, req.AvoidPoints)
 						if vCnt < bestViolations || (vCnt == bestViolations && candResp.DistanceM < bestDist) {
 							bestViolations = vCnt
@@ -120,7 +130,14 @@ func (s *Service) planOSRMWithAvoid(ctx context.Context, req RoutePlanRequest, q
 		avoided = 0
 	}
 	resp.AvoidedCount = avoided
+	resp.ViolatedAvoidCount = finalViolations
 	resp.Obstacles.NewRoadsPercent = 100.0
+	if finalViolations > 0 {
+		resp.Warnings = append(resp.Warnings, fmt.Sprintf("Trasa OSRM narusza %d stref(y) unikania.", finalViolations))
+	}
+	if req.Preferences.AvoidHighways || req.Preferences.AvoidTraversed || req.Preferences.PreferUnvisited || req.Preferences.AversionSpeedBumps > 0 {
+		resp.Warnings = append(resp.Warnings, "Trasa wyznaczona silnikiem zapasowym OSRM — preferencje nawierzchni/odkrywania mogły zostać pominięte.")
+	}
 	return resp, true
 }
 
@@ -205,16 +222,20 @@ func (s *Service) planWithFallback(ctx context.Context, req RoutePlanRequest) Ro
 		}
 	}
 
+	log.Printf("[ROUTING WARNING] Wszystkie silniki trasowania zawiodły (pts=%d) — zwracam awaryjną linię prostą (straight_line)", len(req.Points))
 	return RoutePlanResponse{
-		Status:       "ok",
-		DistanceM:    math.Round(totalDist*10) / 10,
-		DurationS:    math.Round(totalDur*10) / 10,
-		Coordinates:  allCoords,
-		Waypoints:    req.Points,
-		Legs:         legs,
-		Steps:        fallbackSteps,
-		Obstacles:    RouteObstacleSummary{NewRoadsPercent: 100.0},
-		AvoidedCount: avoided,
+		Status:             "ok",
+		Source:             "straight_line",
+		Warnings:           []string{"Awaryjna linia prosta: graf dróg oraz OSRM były niedostępne lub nie znalazły połączenia."},
+		ViolatedAvoidCount: violations,
+		DistanceM:          math.Round(totalDist*10) / 10,
+		DurationS:          math.Round(totalDur*10) / 10,
+		Coordinates:        allCoords,
+		Waypoints:          req.Points,
+		Legs:               legs,
+		Steps:              fallbackSteps,
+		Obstacles:          RouteObstacleSummary{NewRoadsPercent: 100.0},
+		AvoidedCount:       avoided,
 	}
 }
 
@@ -311,12 +332,14 @@ func queryOSRMURL(ctx context.Context, client *http.Client, timeout time.Duratio
 	httpReq.Header.Set("User-Agent", "NNAPER/1.0")
 	res, err := client.Do(httpReq)
 	if err != nil {
+		log.Printf("[ROUTING] OSRM (%s) request error: %v", sourceLabel, err)
 		return RoutePlanResponse{}, false
 	}
 	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		log.Printf("[ROUTING] OSRM (%s) HTTP %d", sourceLabel, res.StatusCode)
 		return RoutePlanResponse{}, false
 	}
 
@@ -333,7 +356,12 @@ func queryOSRMURL(ctx context.Context, client *http.Client, timeout time.Duratio
 			} `json:"legs"`
 		} `json:"routes"`
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 10<<20)).Decode(&osrmData); err != nil || osrmData.Code != "Ok" || len(osrmData.Routes) == 0 {
+	if err := json.NewDecoder(io.LimitReader(res.Body, 10<<20)).Decode(&osrmData); err != nil {
+		log.Printf("[ROUTING] OSRM (%s) JSON decode error: %v", sourceLabel, err)
+		return RoutePlanResponse{}, false
+	}
+	if osrmData.Code != "Ok" || len(osrmData.Routes) == 0 {
+		log.Printf("[ROUTING] OSRM (%s) code=%q routes=%d", sourceLabel, osrmData.Code, len(osrmData.Routes))
 		return RoutePlanResponse{}, false
 	}
 	r0 := osrmData.Routes[0]

@@ -193,18 +193,21 @@ type RouteAlternative struct {
 }
 
 type RoutePlanResponse struct {
-	Status       string               `json:"status"`
-	Source       string               `json:"source,omitempty"`
-	DistanceM    float64              `json:"distance_m"`
-	DurationS    float64              `json:"duration_s"`
-	Coordinates  [][2]float64         `json:"coordinates"`
-	Waypoints    [][2]float64         `json:"waypoints"`
-	Legs         []RouteLegSummary    `json:"legs"`
-	Steps        []RouteStep          `json:"steps,omitempty"`
-	Obstacles    RouteObstacleSummary `json:"obstacles"`
-	AvoidedCount int                  `json:"avoided_count"`
-	NewRoadsM    float64              `json:"new_roads_m"`
-	Alternatives []RouteAlternative   `json:"alternatives,omitempty"`
+	Status             string               `json:"status"`
+	Source             string               `json:"source,omitempty"`
+	Warnings           []string             `json:"warnings,omitempty"`
+	RelaxedAvoidMode   bool                 `json:"relaxed_avoid_mode,omitempty"`
+	ViolatedAvoidCount int                  `json:"violated_avoid_count,omitempty"`
+	DistanceM          float64              `json:"distance_m"`
+	DurationS          float64              `json:"duration_s"`
+	Coordinates        [][2]float64         `json:"coordinates"`
+	Waypoints          [][2]float64         `json:"waypoints"`
+	Legs               []RouteLegSummary    `json:"legs"`
+	Steps              []RouteStep          `json:"steps,omitempty"`
+	Obstacles          RouteObstacleSummary `json:"obstacles"`
+	AvoidedCount       int                  `json:"avoided_count"`
+	NewRoadsM          float64              `json:"new_roads_m"`
+	Alternatives       []RouteAlternative   `json:"alternatives,omitempty"`
 }
 
 type RouteLegSummary struct {
@@ -250,5 +253,6 @@ type Graph struct {
 	NodeCoords  map[int64][2]float64 // nodeID -> [lon, lat]
 	Edges       []GraphEdge
 	Adj         map[int64][]adjEdge
+	InDegree    map[int64]int
 	spatialGrid map[int64][]int64
 }

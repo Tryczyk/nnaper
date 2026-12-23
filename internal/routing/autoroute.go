@@ -2,6 +2,7 @@ package routing
 
 import (
 	"container/heap"
+	"context"
 	"math"
 	"sort"
 )
@@ -201,7 +202,7 @@ func (g *Graph) buildCircularLoopRoute(req RoutePlanRequest, startNode int64, st
 			if i == len(anchors)-2 {
 				g.relaxReturnZoneAroundStart(startCoord, 2500.0)
 			}
-			legSteps, _, avHits, okLeg := g.findShortestPathSteps(p1[0], p1[1], p2[0], p2[1], req.AvoidPoints, req.AvoidMode, req.Preferences)
+			legSteps, _, avHits, okLeg := g.findShortestPathSteps(context.Background(), p1[0], p1[1], p2[0], p2[1], req.AvoidPoints, req.AvoidMode, req.Preferences)
 			if !okLeg || len(legSteps) == 0 {
 				return RoutePlanResponse{}, 0, false
 			}
@@ -587,7 +588,7 @@ func (g *Graph) buildIntelligentAutoRoute(req RoutePlanRequest, targetKM float64
 			if isLoop && i == len(anchorPts)-2 {
 				g.relaxReturnZoneAroundStart(startCoord, 2500.0)
 			}
-			legSteps, _, avHits, okLeg := g.findShortestPathSteps(p1[0], p1[1], p2[0], p2[1], req.AvoidPoints, req.AvoidMode, req.Preferences)
+			legSteps, _, avHits, okLeg := g.findShortestPathSteps(context.Background(), p1[0], p1[1], p2[0], p2[1], req.AvoidPoints, req.AvoidMode, req.Preferences)
 			if !okLeg || len(legSteps) == 0 {
 				valid = false
 				break

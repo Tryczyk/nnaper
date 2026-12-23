@@ -10,10 +10,13 @@ func nodeToGridCell(lon, lat float64) (int64, int64) {
 	return int64(math.Floor(lon * 100.0)), int64(math.Floor(lat * 100.0))
 }
 
+const MaxSnapDistanceM = 1500.0
+
 func NewGraph() *Graph {
 	return &Graph{
 		NodeCoords:  make(map[int64][2]float64),
 		Adj:         make(map[int64][]adjEdge),
+		InDegree:    make(map[int64]int),
 		spatialGrid: make(map[int64][]int64),
 	}
 }
@@ -51,12 +54,17 @@ func (g *Graph) AddEdge(e GraphEdge) {
 		edgeIdx: idx,
 		reverse: false,
 	})
+	if g.InDegree == nil {
+		g.InDegree = make(map[int64]int)
+	}
+	g.InDegree[e.TargetNode]++
 	if e.Oneway == 0 {
 		g.Adj[e.TargetNode] = append(g.Adj[e.TargetNode], adjEdge{
 			toNode:  e.SourceNode,
 			edgeIdx: idx,
 			reverse: true,
 		})
+		g.InDegree[e.SourceNode]++
 	}
 }
 
@@ -69,6 +77,90 @@ func (g *Graph) ResetUsedEdges() {
 
 func (g *Graph) FindNearestNode(lon, lat float64) (int64, bool) {
 	return g.FindNearestNodeWithMinDegree(lon, lat, 1)
+}
+
+func (g *Graph) findNearestNodeFiltered(lon, lat, maxDistM float64, match func(int64) bool) (int64, bool) {
+	if len(g.NodeCoords) == 0 {
+		return 0, false
+	}
+	var bestID int64
+	bestDist := math.MaxFloat64
+	found := false
+
+	if len(g.spatialGrid) > 0 {
+		centerGx, centerGy := nodeToGridCell(lon, lat)
+		ringWidthM := minCellRingWidthM(lat)
+		maxRadius := int64(25)
+		if maxDistM > 0 {
+			rLim := int64(math.Ceil(maxDistM/ringWidthM)) + 1
+			if rLim < maxRadius {
+				maxRadius = rLim
+			}
+		}
+		for r := int64(0); r <= maxRadius; r++ {
+			for dx := -r; dx <= r; dx++ {
+				for dy := -r; dy <= r; dy++ {
+					if r > 0 && dx > -r && dx < r && dy > -r && dy < r {
+						continue
+					}
+					for _, nid := range g.spatialGrid[spatialNodeGridKey(centerGx+dx, centerGy+dy)] {
+						if !match(nid) {
+							continue
+						}
+						c := g.NodeCoords[nid]
+						d := haversineM(lat, lon, c[1], c[0])
+						if maxDistM > 0 && d > maxDistM {
+							continue
+						}
+						if d < bestDist {
+							bestDist = d
+							bestID = nid
+							found = true
+						}
+					}
+				}
+			}
+			if found && r > 0 && bestDist < float64(r)*ringWidthM {
+				return bestID, true
+			}
+		}
+		if found {
+			return bestID, true
+		}
+		if maxDistM > 0 {
+			return 0, false
+		}
+	}
+
+	for nid, c := range g.NodeCoords {
+		if !match(nid) {
+			continue
+		}
+		d := haversineM(lat, lon, c[1], c[0])
+		if maxDistM > 0 && d > maxDistM {
+			continue
+		}
+		if d < bestDist {
+			bestDist = d
+			bestID = nid
+			found = true
+		}
+	}
+	return bestID, found
+}
+
+// FindNearestStartNode zwraca najbliższy węzeł z co najmniej jedną krawędzią wychodzącą w limicie MaxSnapDistanceM.
+func (g *Graph) FindNearestStartNode(lon, lat float64) (int64, bool) {
+	return g.findNearestNodeFiltered(lon, lat, MaxSnapDistanceM, func(nid int64) bool {
+		return len(g.Adj[nid]) >= 1
+	})
+}
+
+// FindNearestEndNode zwraca najbliższy węzeł z co najmniej jedną krawędzią wchodzącą w limicie MaxSnapDistanceM.
+func (g *Graph) FindNearestEndNode(lon, lat float64) (int64, bool) {
+	return g.findNearestNodeFiltered(lon, lat, MaxSnapDistanceM, func(nid int64) bool {
+		return g.InDegree[nid] >= 1
+	})
 }
 
 func minCellRingWidthM(lat float64) float64 {

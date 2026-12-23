@@ -120,7 +120,7 @@ func TestEdgeBecomesTraversedWhenAddedToRoute(t *testing.T) {
 
 	// 1. Pierwszy przejazd 1 -> 2 (krawędź 201 nie była przebyta, więc router jedzie bezpośrednio 500m)
 	prefs := RoutePreferences{AversionTraversed: 7, AutoExploratory: true}
-	steps, _, _, ok1 := g.findShortestPathSteps(18.6400, 54.3500, 18.6400, 54.3550, nil, "high_cost", prefs)
+	steps, _, _, ok1 := g.findShortestPathSteps(context.Background(), 18.6400, 54.3500, 18.6400, 54.3550, nil, "high_cost", prefs)
 	if !ok1 || len(steps) != 1 || steps[0].edgeIdx != 0 {
 		t.Fatalf("krok 1: oczekiwano bezpośredniej krawędzi 201, got ok=%v len=%d", ok1, len(steps))
 	}
@@ -136,7 +136,7 @@ func TestEdgeBecomesTraversedWhenAddedToRoute(t *testing.T) {
 
 	// 3. Kolejny przejazd na tym samym podgrafie (np. kolejny odcinek pętli)
 	// Ponieważ krawędź 201 stała się przebyta i użyta, wysoka niechęć AversionTraversed: 7 musi wymusić objazd 1 -> 4 -> 2 (700m)
-	steps2, _, _, ok2 := g.findShortestPathSteps(18.6400, 54.3500, 18.6400, 54.3550, nil, "high_cost", prefs)
+	steps2, _, _, ok2 := g.findShortestPathSteps(context.Background(), 18.6400, 54.3500, 18.6400, 54.3550, nil, "high_cost", prefs)
 	if !ok2 || len(steps2) != 2 {
 		t.Fatalf("krok 3: oczekiwano ominięcia przebytej krawędzi 201 i wyboru objazdu 1->4->2, got len=%d", len(steps2))
 	}
@@ -146,7 +146,7 @@ func TestEdgeBecomesTraversedWhenAddedToRoute(t *testing.T) {
 	if g.Edges[0].Traversed {
 		t.Fatalf("krok 4: oczekiwano Traversed=false po ResetUsedEdges()")
 	}
-	steps3, _, _, ok3 := g.findShortestPathSteps(18.6400, 54.3500, 18.6400, 54.3550, nil, "high_cost", prefs)
+	steps3, _, _, ok3 := g.findShortestPathSteps(context.Background(), 18.6400, 54.3500, 18.6400, 54.3550, nil, "high_cost", prefs)
 	if !ok3 || len(steps3) != 1 {
 		t.Fatalf("krok 4: po resetowaniu router powinien znowu wybrać bezpośrednią krawędź 201, got len=%d", len(steps3))
 	}
@@ -174,7 +174,7 @@ func TestCulDeSacSpurAvoidance(t *testing.T) {
 	})
 
 	prefs := RoutePreferences{AutoExploratory: true, AversionTraversed: 7}
-	steps, pathNodes, _, ok := g.findShortestPathSteps(18.6400, 54.3500, 18.6400, 54.3600, nil, "high_cost", prefs)
+	steps, pathNodes, _, ok := g.findShortestPathSteps(context.Background(), 18.6400, 54.3500, 18.6400, 54.3600, nil, "high_cost", prefs)
 	if !ok {
 		t.Fatalf("oczekiwano znalezienia trasy 1->2->3")
 	}
@@ -248,7 +248,7 @@ func TestDeadEndAvoidanceWithOneWay(t *testing.T) {
 	sN, _ := g.FindNearestNode(18.6400, 54.3500)
 	eN, _ := g.FindNearestNode(18.6400, 54.3560)
 	t.Logf("FindNearestNode: start=%d, end=%d", sN, eN)
-	steps, pathNodes, _, ok := g.findShortestPathSteps(18.6400, 54.3500, 18.6400, 54.3560, nil, "high_cost", RoutePreferences{})
+	steps, pathNodes, _, ok := g.findShortestPathSteps(context.Background(), 18.6400, 54.3500, 18.6400, 54.3560, nil, "high_cost", RoutePreferences{})
 	if !ok {
 		t.Fatalf("oczekiwano wyznaczenia trasy po ulicy jednokierunkowej 1->2->3")
 	}
@@ -379,7 +379,7 @@ func TestNoServiceRoadsOrLivingStreetsInTransit(t *testing.T) {
 		AvoidTraversed:    true,
 	}
 
-	steps, _, _, ok := g.findShortestPathSteps(18.6000, 54.3400, 18.6200, 54.3400, nil, "high_cost", prefs)
+	steps, _, _, ok := g.findShortestPathSteps(context.Background(), 18.6000, 54.3400, 18.6200, 54.3400, nil, "high_cost", prefs)
 	if !ok {
 		t.Fatalf("nie znaleziono trasy 1 -> 3")
 	}
@@ -448,5 +448,70 @@ func TestHandlePlanRouteValidation(t *testing.T) {
 				t.Fatalf("%s: got status %d, want %d (%s)", tc.name, rec.Code, tc.want, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestDirectionalNodeSnappingAndMaxDistance(t *testing.T) {
+	g := NewGraph()
+	g.AddEdge(GraphEdge{
+		EdgeID:     1,
+		SourceNode: 10,
+		TargetNode: 20,
+		Oneway:     1,
+		Highway:    "residential",
+		LengthM:    200,
+		SpeedKMH:   40,
+		DurationS:  18,
+		Coords:     [][2]float64{{18.600, 54.350}, {18.603, 54.350}},
+	})
+
+	// Węzeł 20 ma tylko krawędź wchodzącą (koniec jednokierunkowej):
+	// nie może być startem, ale może być celem.
+	if nid, ok := g.FindNearestStartNode(18.603, 54.350); !ok || nid != 10 {
+		t.Fatalf("expected start node 10, got nid=%d ok=%v", nid, ok)
+	}
+	if nid, ok := g.FindNearestEndNode(18.603, 54.350); !ok || nid != 20 {
+		t.Fatalf("expected end node 20, got nid=%d ok=%v", nid, ok)
+	}
+
+	// Punkt daleko poza limitem MaxSnapDistanceM (ok. 15 km dalej) musi zostać odrzucony.
+	if _, ok := g.FindNearestStartNode(18.850, 54.350); ok {
+		t.Fatalf("expected far-away start point to fail snapping (> MaxSnapDistanceM)")
+	}
+	if _, ok := g.FindNearestEndNode(18.850, 54.350); ok {
+		t.Fatalf("expected far-away end point to fail snapping (> MaxSnapDistanceM)")
+	}
+}
+
+func TestFindShortestPathContextCancelled(t *testing.T) {
+	g := NewGraph()
+	g.AddEdge(GraphEdge{
+		EdgeID:     1,
+		SourceNode: 1,
+		TargetNode: 2,
+		Oneway:     0,
+		Highway:    "secondary",
+		LengthM:    300,
+		SpeedKMH:   50,
+		DurationS:  22,
+		Coords:     [][2]float64{{18.600, 54.350}, {18.604, 54.350}},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, _, _, _, ok := g.FindShortestPathContext(ctx, 18.600, 54.350, 18.604, 54.350, nil, "exclude", RoutePreferences{}); ok {
+		t.Fatalf("expected cancelled context to abort pathfinding")
+	}
+}
+
+func TestPlanWithFallbackStraightLineSourceAndWarning(t *testing.T) {
+	svc := NewService(nil, "")
+	resp := svc.planWithFallback(context.Background(), RoutePlanRequest{
+		Points: [][2]float64{{18.60, 54.35}, {18.65, 54.37}},
+	})
+	if resp.Source != "straight_line" {
+		t.Fatalf("expected source straight_line, got %q", resp.Source)
+	}
+	if len(resp.Warnings) == 0 {
+		t.Fatalf("expected non-empty warnings for straight_line fallback")
 	}
 }

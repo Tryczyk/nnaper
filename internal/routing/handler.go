@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"log"
 	"math"
 	"net/http"
 
@@ -96,13 +97,18 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 			bboxPts = append(bboxPts, req.Points[len(req.Points)-1])
 		}
 
-		g, err := s.loadSubgraphFromDB(ctx, userID, req.ProfileID, bboxPts)
-		if err == nil && len(g.Edges) > 0 {
+		g, err := s.loadSubgraphFromDBWithScale(ctx, userID, req.ProfileID, bboxPts, req.AvoidPoints, 1.0)
+		if err != nil {
+			log.Printf("[ROUTING] AutoRoute loadSubgraphFromDB error: %v — fallback do waypointów OSRM", err)
+		} else if len(g.Edges) == 0 {
+			log.Printf("[ROUTING] AutoRoute pusty podgraf — fallback do waypointów OSRM")
+		} else {
 			if resp, ok := g.buildIntelligentAutoRoute(req, targetKM); ok {
 				resp.Source = "local_graph"
 				httpx.WriteJSON(w, http.StatusOK, resp)
 				return
 			}
+			log.Printf("[ROUTING] AutoRoute buildIntelligentAutoRoute nie znalazł trasy (%d krawędzi) — fallback do OSRM", len(g.Edges))
 		}
 		req.Points = s.generateAutoWaypointsFallback(req)
 	}
@@ -113,15 +119,17 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.allPointsInLocalRegion(req.Points) {
-		bboxPts := make([][2]float64, 0, len(req.Points)+len(req.AvoidPoints))
-		bboxPts = append(bboxPts, req.Points...)
-		for _, ap := range req.AvoidPoints {
-			bboxPts = append(bboxPts, [2]float64{ap.Lon, ap.Lat})
-		}
-
-		g, err := s.loadSubgraphFromDB(ctx, userID, req.ProfileID, bboxPts)
-		if err == nil && len(g.Edges) > 0 {
-			if resp, ok := g.routeAllLegs(req.Points, req.AvoidPoints, req.AvoidMode, req.Preferences); ok {
+		for _, scale := range []float64{1.0, 2.0, 4.0} {
+			g, err := s.loadSubgraphFromDBWithScale(ctx, userID, req.ProfileID, req.Points, req.AvoidPoints, scale)
+			if err != nil {
+				log.Printf("[ROUTING] loadSubgraphFromDB (scale=%.0fx) error: %v", scale, err)
+				break
+			}
+			if len(g.Edges) == 0 {
+				log.Printf("[ROUTING] pusty podgraf (scale=%.0fx) — próba rozszerzenia lub fallback", scale)
+				continue
+			}
+			if resp, ok := g.routeAllLegsContext(ctx, req.Points, req.AvoidPoints, req.AvoidMode, req.Preferences); ok {
 				resp.Source = "local_graph"
 				if req.Alternatives {
 					resp.Alternatives = buildAlternativeRoutes(ctx, s.pool, g, req, userID, resp)
@@ -129,7 +137,10 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 				httpx.WriteJSON(w, http.StatusOK, resp)
 				return
 			}
+			log.Printf("[ROUTING] brak ścieżki w podgrafie (scale=%.0fx, edges=%d, pts=%d)", scale, len(g.Edges), len(req.Points))
 		}
+	} else {
+		log.Printf("[ROUTING] punkty poza lokalnym bboxem — kieruję bezpośrednio do globalnego fallbacku OSRM")
 	}
 
 	resp := s.planWithFallback(ctx, req)

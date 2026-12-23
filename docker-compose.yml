@@ -52,12 +52,14 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      osrm:
+        condition: service_healthy
       tiles-downloader:
         condition: service_completed_successfully
     restart: unless-stopped
 
   osrm:
-    image: ghcr.io/project-osrm/osrm-backend:latest
+    image: ghcr.io/project-osrm/osrm-backend@sha256:55dbfd47d984c2cacd64e32901b4321c86b5ec761438e69aa053dc78698a786f # v26.10.0-amd64-debian
     container_name: nnaper_osrm
     volumes:
       - ./osm_data:/data
@@ -71,7 +73,8 @@ services:
       "set -e;
        PBF=/data/$${OSM_FILE_NAME};
        BASE=$${PBF%.osm.pbf};
-       if [ ! -f $${BASE}.osrm.mldgr ]; then
+       if [ ! -f $${BASE}.osrm.mldgr ] || [ $${PBF} -nt $${BASE}.osrm.mldgr ]; then
+         echo '[OSRM] Budowanie lub aktualizacja grafu OSRM dla '$${PBF}'...';
          mkdir -p /tmp/osrm;
          LOCAL_PBF=/tmp/osrm/$$(basename $${PBF});
          LOCAL_BASE=$${LOCAL_PBF%.osm.pbf};
@@ -83,6 +86,12 @@ services:
          rm -rf /tmp/osrm;
        fi;
        osrm-routed --algorithm mld $${BASE}.osrm"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5000 && printf \"GET /nearest/v1/driving/18.64,54.35 HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3 && head -n 1 <&3 | grep -q 200'"]
+      interval: 10s
+      timeout: 3s
+      start_period: 120s
+      retries: 12
     depends_on:
       tiles-downloader:
         condition: service_completed_successfully
