@@ -47,7 +47,11 @@ services:
       - OSM_UPDATE_BASE_URL=${OSM_UPDATE_BASE_URL:-}
       - CANARD_AUTO_SYNC=${CANARD_AUTO_SYNC:-true}
       - WINDY_WEBCAMS_API_KEY=${WINDY_WEBCAMS_API_KEY:-}
-      - AISSTREAM_API_KEY=${AISSTREAM_API_KEY:-}
+      - APP_TIMEZONE=${APP_TIMEZONE:-Europe/Warsaw}
+      - GLOBAL_HYBRID_ENABLED=${GLOBAL_HYBRID_ENABLED:-true}
+      - GLOBAL_GEOCODER_URL=${GLOBAL_GEOCODER_URL:-https://photon.komoot.io}
+      - GLOBAL_OSRM_URL=${GLOBAL_OSRM_URL:-https://router.project-osrm.org}
+      - LOCAL_REGION_BBOX=${LOCAL_REGION_BBOX:-14.05,48.95,24.20,54.90}
       - PORT=8000
     depends_on:
       db:
@@ -64,28 +68,12 @@ services:
     volumes:
       - ./osm_data:/data
       - ./osrm/car.lua:/opt/car.lua:ro
+      - ./osrm/entrypoint.sh:/opt/entrypoint.sh:ro
     ports:
       - "127.0.0.1:${OSRM_PORT:-5000}:5000"
     environment:
       - OSM_FILE_NAME=${OSM_FILE_NAME:-poland.osm.pbf}
-    entrypoint: ["/bin/sh", "-c"]
-    command: >
-      "set -e;
-       PBF=/data/$${OSM_FILE_NAME};
-       BASE=$${PBF%.osm.pbf};
-       if [ ! -f $${BASE}.osrm.mldgr ] || [ $${PBF} -nt $${BASE}.osrm.mldgr ]; then
-         echo '[OSRM] Budowanie lub aktualizacja grafu OSRM dla '$${PBF}'...';
-         mkdir -p /tmp/osrm;
-         LOCAL_PBF=/tmp/osrm/$$(basename $${PBF});
-         LOCAL_BASE=$${LOCAL_PBF%.osm.pbf};
-         cp $${PBF} $${LOCAL_PBF};
-         osrm-extract -t 2 -p /opt/car.lua $${LOCAL_PBF};
-         osrm-partition -t 2 $${LOCAL_BASE}.osrm;
-         osrm-customize -t 2 $${LOCAL_BASE}.osrm;
-         cp $${LOCAL_BASE}.osrm* /data/;
-         rm -rf /tmp/osrm;
-       fi;
-       osrm-routed --algorithm mld $${BASE}.osrm"
+    entrypoint: ["/bin/sh", "/opt/entrypoint.sh"]
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5000 && printf \"GET /nearest/v1/driving/18.64,54.35 HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3 && head -n 1 <&3 | grep -q 200'"]
       interval: 10s
@@ -129,11 +117,14 @@ services:
       - JAVA_OPTS=${PLANETILER_JAVA_OPTS:--Xmx3g}
       - OSM_FILE_NAME=${OSM_FILE_NAME:-poland.osm.pbf}
       - PMTILES_FILE=${PMTILES_FILE:-poland.pmtiles}
+      - PMTILES_REBUILD_IF_STALE=${PMTILES_REBUILD_IF_STALE:-false}
     volumes:
       - ./osm_data:/data
     entrypoint: ["/bin/sh", "-c"]
     command: >
-      "if [ -f /data/$${PMTILES_FILE} ] && [ \"$$(head -c 7 /data/$${PMTILES_FILE})\" = 'PMTiles' ]; then
+      "STALE=false;
+       if [ \"$${PMTILES_REBUILD_IF_STALE}\" = 'true' ] && [ /data/$${OSM_FILE_NAME} -nt /data/$${PMTILES_FILE} ]; then STALE=true; fi;
+       if [ $${STALE} = 'false' ] && [ -f /data/$${PMTILES_FILE} ] && [ \"$$(head -c 7 /data/$${PMTILES_FILE})\" = 'PMTiles' ]; then
          echo '[DOCKER] Poprawne archiwum /data/'$${PMTILES_FILE}' juz istnieje. Pomijam Planetiler.';
          exit 0;
        fi;
@@ -141,11 +132,12 @@ services:
          echo '[DOCKER WARNING] Brak pliku PBF oraz PMTiles. Pomijam generowanie kafelkow.';
          exit 0;
        fi;
-       echo '[DOCKER] Brak poprawnego archiwum PMTiles. Uruchamiam Planetiler.';
+       echo '[DOCKER] Brak lub nieaktualne archiwum PMTiles. Uruchamiam Planetiler.';
        mkdir -p /tmp/planetiler;
        (java $${JAVA_OPTS} -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/tmp/planetiler/out.pmtiles --storage=mmap --nodemap-type=sparsearray --tmpdir=/tmp/planetiler ||
        java $${JAVA_OPTS} -cp @/app/jib-classpath-file com.onthegomap.planetiler.Main --osm-path=/data/$${OSM_FILE_NAME} --output=/tmp/planetiler/out.pmtiles --storage=mmap --nodemap-type=sparsearray --tmpdir=/tmp/planetiler --download) &&
-       cp /tmp/planetiler/out.pmtiles /data/$${PMTILES_FILE} &&
+       cp /tmp/planetiler/out.pmtiles /data/$${PMTILES_FILE}.tmp &&
+       mv /data/$${PMTILES_FILE}.tmp /data/$${PMTILES_FILE} &&
        rm -rf /tmp/planetiler"
 
   tiles-server:
@@ -173,6 +165,11 @@ services:
       - PHOTON_BBOX=${PHOTON_BBOX:-}
       - PHOTON_SEARCH_LIMIT=${PHOTON_SEARCH_LIMIT:-50}
       - PMTILES_FILE=${PMTILES_FILE:-poland.pmtiles}
+      - GLOBAL_HYBRID_ENABLED=${GLOBAL_HYBRID_ENABLED:-true}
+      - GLOBAL_TILES_URL=${GLOBAL_TILES_URL:-https://tiles.openfreemap.org/planet}
+      - LEGAL_OPERATOR_NAME=${LEGAL_OPERATOR_NAME:-}
+      - LEGAL_OPERATOR_ADDRESS=${LEGAL_OPERATOR_ADDRESS:-}
+      - LEGAL_CONTACT_EMAIL=${LEGAL_CONTACT_EMAIL:-}
     restart: unless-stopped
 
 volumes:

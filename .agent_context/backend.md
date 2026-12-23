@@ -17,3 +17,9 @@
 - 2026-12-09: Utworzenie kontekstu bazowego.
 - 2026-12-18: Zastąpiono ładowanie całej tabeli `osm_road_edges` do RAM zapytaniem przestrzennym bbox (`a7d92db`), dodano nisko-RAM indeksowanie całej Polski (`7d44fc1`) i fallback katalogu uploadów (`1bade09`), wdrożono TrustedRealIP, zgody RODO/eksport konta, sesje mobilne oraz idempotentny ingest `/api/v1/telemetry/ingest`.
 - 2026-12-23: Wdrożono orientację kierunku lotu po `heading`/śladzie i guard trójkątów (`internal/live/aviation_aircraft_details.go`), radialny splatting Gaussa `pad=4` dla kafelków heatmapy (`internal/features/features.go`) oraz scalony eksport przejechanych segmentów OSM `geojson_line` / `gpx_line` przez `ST_LineMerge(ST_Collect(geom))` (`internal/discovery/service_export.go`).
+- 2026-12-24: `internal/jobs`: `Shutdown` czeka na zadania, potem zamyka `persistCh` (wcześniej panic); upload w trakcie zamykania = 503.
+- 2026-12-24: 2FA w `internal/auth/second_factor.go`: kod TOTP (`users.totp_last_step`) i kod zapasowy zużywane jednym warunkowym `UPDATE`. `DELETE /auth/account` wymaga hasła i kodu 2FA. Złe hasło przy aktywnej sesji = 403 (401 wylogowuje klienta).
+- 2026-12-24: `nnaper-server reset-password [--disable-2fa] <login>` (`main.go`, `admin_reset.go`).
+- 2026-12-24: `APP_TIMEZONE` (`internal/apptz`): w SQL dni i godziny zawsze przez `nnaper_tz()` (migracja `00016`), `'UTC'` tylko dla znaczników kończących się na `Z`. `/api/trips` zwraca `day`.
+- 2026-12-24: publiczny share `discovery` z cache 5 min (suma sieci 1 h, `discovery_stats.go`); ślad powyżej 50 000 pkt ma `truncated: true`.
+- 2026-12-24: ingest mobilny ma własny limiter 60/min i zwraca `invalid_points`. Testy DB przez `internal/testdb`.

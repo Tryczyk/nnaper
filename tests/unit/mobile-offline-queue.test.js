@@ -64,6 +64,76 @@ describe('mobile/offline-queue', () => {
     expect(res.droppedBatches).toBe(1);
     expect(res.sentBatches).toBe(1);
     expect(res.remainingPoints).toBe(0);
+    expect(res.failedPoints).toBe(1);
+  });
+
+  const pt = (i) => ({ timestamp: new Date(Date.UTC(2026, 11, 18, 10, 0, i)).toISOString(), lat: 54.35, lon: 18.64 });
+  const httpError = (status, data) => Object.assign(new Error(`HTTP ${status}`), { status, data });
+
+  it('merges small chunks recorded offline into few large batches', async () => {
+    const sent = [];
+    const queue = createOfflineTelemetryQueue({ sendBatch: async (b) => { sent.push(b); } });
+    for (let i = 0; i < 120; i++) {
+      await queue.enqueuePoints('prof', Array.from({ length: 10 }, (_, j) => pt(i * 10 + j)));
+    }
+    const res = await queue.flush();
+    expect(sent.map((b) => b.points.length)).toEqual([500, 500, 200]);
+    expect(sent.flatMap((b) => b.points.map((p) => p.timestamp))).toEqual(Array.from({ length: 1200 }, (_, i) => pt(i).timestamp));
+    expect(res).toMatchObject({ sentPoints: 1200, remainingPoints: 0 });
+  });
+
+  it('sets aside a batch for a deleted profile without blocking others, then resends it to a chosen profile', async () => {
+    const sent = [];
+    const queue = createOfflineTelemetryQueue({
+      sendBatch: async (b) => {
+        if (b.profile_id === 'deleted') throw httpError(404);
+        sent.push(b.profile_id);
+      }
+    });
+    await queue.enqueuePoints('deleted', [pt(0), pt(1)]);
+    await queue.enqueuePoints('alive', [pt(2)]);
+    expect(await queue.flush()).toMatchObject({ sentPoints: 1, remainingPoints: 0, failedPoints: 2 });
+    expect(await queue.flush()).toMatchObject({ sentBatches: 0, failedPoints: 2 });
+
+    expect(await queue.retryFailed('alive')).toBe(2);
+    expect(await queue.flush()).toMatchObject({ sentPoints: 2, failedPoints: 0 });
+    expect(sent).toEqual(['alive', 'alive']);
+  });
+
+  it('drops only the points the server reports as invalid', async () => {
+    const sent = [];
+    const queue = createOfflineTelemetryQueue({
+      sendBatch: async (b) => {
+        const invalid = b.points.flatMap((p, i) => (p.lat === 999 ? [i] : []));
+        if (invalid.length) throw httpError(400, { invalid_points: invalid });
+        sent.push(...b.points);
+      }
+    });
+    await queue.enqueuePoints('prof', [pt(0), { ...pt(1), lat: 999 }, pt(2)]);
+    expect(await queue.flush()).toMatchObject({ sentPoints: 2, droppedPoints: 1, remainingPoints: 0, failedPoints: 0 });
+    expect(sent).toHaveLength(2);
+  });
+
+  it('stops on 429 and never sends points of another account', async () => {
+    let owner = 'user-a';
+    let status = 429;
+    const sent = [];
+    const queue = createOfflineTelemetryQueue({
+      getOwnerId: () => owner,
+      sendBatch: async (b) => {
+        if (status) throw httpError(status);
+        sent.push(b);
+      }
+    });
+    await queue.enqueuePoints('prof-a', [pt(0)]);
+    expect(await queue.flush()).toMatchObject({ remainingPoints: 1, failedPoints: 0 });
+
+    status = 0;
+    owner = 'user-b';
+    expect(await queue.flush()).toMatchObject({ sentPoints: 0, remainingPoints: 0 });
+    owner = 'user-a';
+    expect(await queue.flush()).toMatchObject({ sentPoints: 1, remainingPoints: 0 });
+    expect(sent).toHaveLength(1);
   });
 });
 

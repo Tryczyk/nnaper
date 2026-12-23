@@ -14,3 +14,7 @@
 - 2026-12-09: Utworzenie kontekstu bazowego.
 - 2026-12-18: Przywrócono 69 brakujących klas CSS z sprzed refaktoru (`a1fd082`), usunięto zduplikowane elementy Live DOM (`2796d2c`), naprawiono polling `/api/parser/jobs` (`1a5da35`), wdrożono responsywny tryb mobilny (`f4fc5f1`), PWA oraz dokumenty prawne/RODO (`bb449f7`, `36fb72b`).
 - 2026-12-23: Naprawiono cofanie radaru 2h (`live-weather-roads.js`: 512px warstwy per klatka + debounce), zawijanie tabel popupów statków (`panel-poi-popups.css`) i link Wikipedii w portach (`live-popups.js`), przekazywanie `heading` samolotów (`live-aviation.js`), widoczność heatmapy i komunikat dla gościa (`heatmap.js`) oraz eksport scalonych linii OSM (`discovery-manager.js`, `web/index.html`).
+- 2026-12-24: `offline-queue.js` scala paczki do 500 pkt, przypisuje je do konta, odkłada odrzucone (400/404/409/413/422) zamiast blokować kolejkę; panel nagrywania pozwala wysłać je do innego profilu lub usunąć. Raz wysyłana paczka zachowuje `client_batch_id`.
+- 2026-12-24: linki `day`/`trip` wysyłały złe nazwy pól (zawsze 400) — `buildShareParams`. Data lokalna: `core/local-date.js`, nie `toISOString()`.
+- 2026-12-24: `body { overflow: clip }` w `responsive.css`: zwinięty prawy panel poszerzał dokument i fokus przewijał stronę w bok.
+- 2026-12-24: strony `web/public/legal/` wypełnia `legal.js` z `LEGAL_*` (runtime-config).

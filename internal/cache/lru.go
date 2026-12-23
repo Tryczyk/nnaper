@@ -17,15 +17,15 @@ type entry[V any] struct {
 // LRU is a thread-safe generic LRU cache with entry count, byte-size bounds, optional TTL,
 // and targeted prefix/user invalidation. Uses a single sync.Mutex (avoiding RLock->Lock churn).
 type LRU[V any] struct {
-	mu          sync.Mutex
-	maxEntries  int
-	maxBytes    int64
-	curBytes    int64
-	defaultTTL  time.Duration
-	items       map[string]*list.Element
-	order       *list.List
-	sizeOf      func(V) int64
-	now         func() time.Time
+	mu         sync.Mutex
+	maxEntries int
+	maxBytes   int64
+	curBytes   int64
+	defaultTTL time.Duration
+	items      map[string]*list.Element
+	order      *list.List
+	sizeOf     func(V) int64
+	now        func() time.Time
 }
 
 // NewLRU constructs a bounded LRU cache. maxBytes <= 0 disables byte accounting.

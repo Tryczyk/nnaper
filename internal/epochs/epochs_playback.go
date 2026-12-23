@@ -56,17 +56,17 @@ func (s *Service) HandlePlaybackDay(w http.ResponseWriter, r *http.Request) {
 		orderClauseCTE = "e.timestamp ASC NULLS LAST, e.epoch_id ASC"
 	default:
 		if _, ok := httpx.ParseYear(day); ok {
-			whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < ((($%d::date + INTERVAL '1 year')::date)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg)
+			whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < ((($%d::date + INTERVAL '1 year')::date)::timestamp AT TIME ZONE nnaper_tz())", nextArg, nextArg)
 			args = append(args, day+"-01-01")
 			orderClauseCTE = "e.timestamp ASC, e.epoch_id ASC"
 			nextArg++
 		} else if _, _, ok := httpx.ParseYearMonth(day); ok {
-			whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < ((($%d::date + INTERVAL '1 month')::date)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg)
+			whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < ((($%d::date + INTERVAL '1 month')::date)::timestamp AT TIME ZONE nnaper_tz())", nextArg, nextArg)
 			args = append(args, day+"-01")
 			orderClauseCTE = "e.timestamp ASC, e.epoch_id ASC"
 			nextArg++
 		} else if _, ok := httpx.ParseDateYYYYMMDD(day); ok {
-			whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg)
+			whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE nnaper_tz())", nextArg, nextArg)
 			args = append(args, day)
 			orderClauseCTE = "e.timestamp ASC, e.epoch_id ASC"
 			nextArg++

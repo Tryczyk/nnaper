@@ -1,3 +1,4 @@
+import { localDateString } from '../../core/local-date.js';
 import maplibregl from 'maplibre-gl';
 import { renderSatellitesForPoint } from '../../map/satellites.js';
 
@@ -189,7 +190,7 @@ export function createPlaybackMapLayers(state, dom, { map, getTrackBaseColor, hu
 
     const d = new Date(pt.timestamp);
     const validDate = !Number.isNaN(d.getTime());
-    const dateStr = validDate ? d.toISOString().split('T')[0] : '';
+    const dateStr = validDate ? localDateString(d) : '';
     const timeStr = validDate ? d.toTimeString().split(' ')[0] : (pt.timestamp || '--:--:--');
     if (dom.hudTime) {
       dom.hudTime.textContent = dateStr && (state.isStreamMode || state.currentLoadedDayStr === '0' || dom.selDay?.value === '0')

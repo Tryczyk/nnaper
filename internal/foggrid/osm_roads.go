@@ -290,11 +290,11 @@ type astarItem struct {
 
 type astarPQ []astarItem
 
-func (p astarPQ) Len() int            { return len(p) }
-func (p astarPQ) Less(i, j int) bool  { return p[i].f < p[j].f }
-func (p astarPQ) Swap(i, j int)       { p[i], p[j] = p[j], p[i] }
-func (p *astarPQ) Push(x any)         { *p = append(*p, x.(astarItem)) }
-func (p *astarPQ) Pop() any           { old := *p; it := old[len(old)-1]; *p = old[:len(old)-1]; return it }
+func (p astarPQ) Len() int           { return len(p) }
+func (p astarPQ) Less(i, j int) bool { return p[i].f < p[j].f }
+func (p astarPQ) Swap(i, j int)      { p[i], p[j] = p[j], p[i] }
+func (p *astarPQ) Push(x any)        { *p = append(*p, x.(astarItem)) }
+func (p *astarPQ) Pop() any          { old := *p; it := old[len(old)-1]; *p = old[:len(old)-1]; return it }
 
 // MatchGapToOSMRoads finds a bounded shortest path along osm_road_edges between
 // two GPS points (bridging sparse 10-30s GPS sampling and tunnels up to 2.5 km).

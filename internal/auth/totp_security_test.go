@@ -4,17 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"nnaper/internal/db"
+	"nnaper/internal/testdb"
 )
 
 func TestTOTPGenerationAndVerification(t *testing.T) {
@@ -55,7 +53,7 @@ func TestTOTPGenerationAndVerification(t *testing.T) {
 	}
 }
 
-func TestBackupCodesOneTimeConsumption(t *testing.T) {
+func TestGenerateBackupCodes(t *testing.T) {
 	plain, hashes, err := GenerateBackupCodes(8)
 	if err != nil {
 		t.Fatalf("GenerateBackupCodes failed: %v", err)
@@ -64,52 +62,13 @@ func TestBackupCodesOneTimeConsumption(t *testing.T) {
 		t.Fatalf("expected 8 codes and 8 hashes, got %d/%d", len(plain), len(hashes))
 	}
 
-	ok, remaining := consumeBackupCode(hashes, strings.ToLower(plain[2]))
-	if !ok || len(remaining) != 7 {
-		t.Fatalf("expected single backup code consumption, ok=%v len=%d", ok, len(remaining))
+	if hashBackupCode(strings.ToLower(plain[2])) != hashes[2] {
+		t.Fatal("backup code hash must ignore letter case")
 	}
-	okAgain, _ := consumeBackupCode(remaining, plain[2])
-	if okAgain {
-		t.Fatal("consumed backup code must not be reusable")
-	}
-}
-
-func openSecurityTestPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	dsn := os.Getenv("DB_URL")
-	if dsn == "" {
-		dsn = os.Getenv("TEST_DATABASE_URL")
-	}
-	if dsn == "" {
-		dsn = os.Getenv("DATABASE_URL")
-	}
-	if dsn == "" {
-		dsn = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Skipf("PostgreSQL unavailable: %v", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		t.Skipf("PostgreSQL ping failed: %v", err)
-	}
-
-	var tbl *string
-	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.user_security_events')::text`).Scan(&tbl); err == nil && tbl == nil {
-		if err := (&db.DB{Pool: pool}).RunMigrations(ctx); err != nil {
-			pool.Close()
-			t.Fatalf("RunMigrations failed: %v", err)
-		}
-	}
-	return pool
 }
 
 func TestPasswordChange2FAAndSecurityLog_DB(t *testing.T) {
-	pool := openSecurityTestPool(t)
+	pool := testdb.Open(t)
 	defer pool.Close()
 
 	ctx := context.Background()
@@ -236,6 +195,36 @@ func TestPasswordChange2FAAndSecurityLog_DB(t *testing.T) {
 		t.Fatalf("login with valid TOTP failed: %d %s", withTOTP.Code, withTOTP.Body.String())
 	}
 
+	// The same TOTP code must not work twice within its validity window
+	replayed := doJSON(http.MethodPost, "/api/auth/login", map[string]any{
+		"username":  username,
+		"password":  "UpdatedPass456!",
+		"totp_code": codeNow,
+	}, "", svc.HandleLogin)
+	if replayed.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed TOTP code must fail, got %d", replayed.Code)
+	}
+
+	// A backup code used concurrently must succeed exactly once
+	raced := enableResp.BackupCodes[1]
+	codes := make(chan int, 6)
+	for range cap(codes) {
+		go func() {
+			codes <- doJSON(http.MethodPost, "/api/auth/login", map[string]any{
+				"username": username, "password": "UpdatedPass456!", "backup_code": raced,
+			}, "", svc.HandleLogin).Code
+		}()
+	}
+	okCount := 0
+	for range cap(codes) {
+		if <-codes == http.StatusOK {
+			okCount++
+		}
+	}
+	if okCount != 1 {
+		t.Fatalf("backup code accepted %d times in parallel, want 1", okCount)
+	}
+
 	// Login with one-time backup code succeeds once, fails second time
 	backup := enableResp.BackupCodes[0]
 	withBackup := doJSON(http.MethodPost, "/api/auth/login", map[string]any{
@@ -282,7 +271,7 @@ func TestPasswordChange2FAAndSecurityLog_DB(t *testing.T) {
 	// 8. Disable 2FA and verify password-only login works again
 	disableRec := doJSON(http.MethodPost, "/api/auth/2fa/disable", map[string]any{
 		"current_password": "UpdatedPass456!",
-		"code":             codeNow,
+		"code":             enableResp.BackupCodes[2],
 	}, token2, svc.Handle2FADisable)
 	if disableRec.Code != http.StatusOK {
 		t.Fatalf("2fa disable failed: %d %s", disableRec.Code, disableRec.Body.String())
@@ -293,5 +282,41 @@ func TestPasswordChange2FAAndSecurityLog_DB(t *testing.T) {
 	}, "", svc.HandleLogin)
 	if postDisableLogin.Code != http.StatusOK {
 		t.Fatalf("login after disabling 2FA failed: %d %s", postDisableLogin.Code, postDisableLogin.Body.String())
+	}
+
+	// 9. Account deletion requires the password; a wrong one is 403 and keeps the account
+	for _, body := range []any{nil, map[string]any{"current_password": "wrong-password"}} {
+		rec := doJSON(http.MethodDelete, "/api/auth/account", body, token2, svc.HandleDeleteAccount)
+		if rec.Code != http.StatusBadRequest && rec.Code != http.StatusForbidden {
+			t.Fatalf("delete account with body %v: got %d", body, rec.Code)
+		}
+	}
+	if u, err := GetUserFromToken(ctx, pool, token2); err != nil || u == nil {
+		t.Fatalf("account must survive a failed deletion, err=%v", err)
+	}
+
+	// 10. CLI reset replaces the password and revokes every session
+	_, tempPass, err := AdminResetPassword(ctx, pool, strings.ToUpper(username), true)
+	if err != nil {
+		t.Fatalf("AdminResetPassword: %v", err)
+	}
+	if u, _ := GetUserFromToken(ctx, pool, token2); u != nil {
+		t.Fatal("admin reset must revoke existing sessions")
+	}
+	if _, _, err := AdminResetPassword(ctx, pool, "no-such-user-"+username, false); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("expected ErrUserNotFound, got %v", err)
+	}
+	resetLogin := doJSON(http.MethodPost, "/api/auth/login", map[string]any{"username": username, "password": tempPass}, "", svc.HandleLogin)
+	if resetLogin.Code != http.StatusOK {
+		t.Fatalf("login with temporary password failed: %d %s", resetLogin.Code, resetLogin.Body.String())
+	}
+	var resetResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(resetLogin.Body.Bytes(), &resetResp)
+
+	delRec := doJSON(http.MethodDelete, "/api/auth/account", map[string]any{"current_password": tempPass}, resetResp.Token, svc.HandleDeleteAccount)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("delete account failed: %d %s", delRec.Code, delRec.Body.String())
 	}
 }

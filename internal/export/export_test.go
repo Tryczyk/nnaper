@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"nnaper/internal/auth"
+
+	"nnaper/internal/testdb"
 )
 
 func TestBuildScopeFilterValidation(t *testing.T) {
@@ -83,21 +82,8 @@ func TestHandleExportDataAuthAndValidation(t *testing.T) {
 }
 
 func TestHandleExportDataEmptyAndIsolation_DB(t *testing.T) {
-	dbURL := os.Getenv("DB_URL")
-	if dbURL == "" {
-		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("PostgreSQL unavailable: %v", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		t.Skipf("PostgreSQL ping failed: %v", err)
-	}
-	t.Cleanup(pool.Close)
+	ctx := context.Background()
+	pool := testdb.Open(t)
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	var userA, profA string

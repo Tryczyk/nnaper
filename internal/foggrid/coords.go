@@ -133,7 +133,7 @@ func BuildSummary16x16(a, b *ChunkBits) [SummaryBytes]byte {
 	for my := 0; my < 16; my++ {
 		y0 := my * 16
 		for mx := 0; mx < 16; mx++ {
-			wordOff := mx >> 2      // 0..3 (4 words per 256-bit row)
+			wordOff := mx >> 2 // 0..3 (4 words per 256-bit row)
 			shift := uint((mx & 3) * 16)
 			mask := uint64(0xFFFF) << shift
 			anySet := false

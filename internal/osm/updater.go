@@ -253,85 +253,20 @@ func (u *Updater) runUpdateHeld(ctx context.Context, _ bool) error {
 		return fmt.Errorf("%s", errStr)
 	}
 
-	tmpPath := u.pbfPath + ".tmp"
-	_ = os.Remove(tmpPath)
-
-	var cmd *exec.Cmd
-	if tool == "osmupdate" {
-		args := []string{
-			u.pbfPath,
-			tmpPath,
-			"--base-url=" + updateBaseURL,
-			"--day",
-			"--keep-tempfiles=0",
-			"-v",
-		}
-		cmd = exec.CommandContext(ctx, "osmupdate", args...)
-	} else {
-		args := []string{"--server", updateBaseURL, "-o", tmpPath, u.pbfPath}
-		cmd = exec.CommandContext(ctx, "pyosmium-up-to-date", args...)
-	}
-
-	output, err := cmd.CombinedOutput()
-	outputStr := string(output)
-	log.Printf("[OSM UPDATER] Wynik wykonania %s:\n%s", tool, outputStr)
-
+	changed, err := updatePBF(ctx, tool, u.pbfPath, updateBaseURL)
 	if err != nil {
-		// Zapisujemy zwięzły komunikat (bez pełnego stderr CLI w publicznym statusie)
-		errStr := fmt.Sprintf("aktualizacja %s zakończona błędem (%v)", tool, err)
+		errStr := err.Error()
 		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("%s", errStr)
+		return err
 	}
-
-	lowerOut := strings.ToLower(outputStr)
-	if strings.Contains(lowerOut, "already up to date") || strings.Contains(lowerOut, "up to date") {
+	if changed {
+		log.Printf("[OSM UPDATER] Pomyślnie zaktualizowano plik %s. Rozpoczynanie reindeksacji...", fileName)
+	} else {
+		// Indeks i tak sprawdzamy: poprzednia reindeksacja mogła się nie udać mimo podmiany PBF.
 		log.Printf("[OSM UPDATER] Plik %s jest już w najnowszej wersji.", fileName)
-		_ = os.Remove(tmpPath)
-		_ = u.recordStatus(ctx, fileName, "SUCCESS", nil)
-		return nil
 	}
 
-	fi, statErr := os.Stat(tmpPath)
-	if statErr != nil {
-		if strings.Contains(lowerOut, "completed") || strings.Contains(lowerOut, "no new") {
-			_ = u.recordStatus(ctx, fileName, "SUCCESS", nil)
-			return nil
-		}
-		errStr := "plik wyjściowy aktualizacji nie powstał"
-		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
-		return fmt.Errorf("%s", errStr)
-	}
-	if fi.Size() < 100*1024 {
-		errStr := "plik wyjściowy aktualizacji jest zbyt mały (<100KB)"
-		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("%s", errStr)
-	}
-
-	backupPath := u.pbfPath + ".bak"
-	_ = os.Remove(backupPath)
-	if err := os.Rename(u.pbfPath, backupPath); err != nil {
-		_ = os.Remove(tmpPath)
-		errStr := "nie udało się utworzyć kopii zapasowej pliku PBF"
-		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
-		return fmt.Errorf("%s: %w", errStr, err)
-	}
-
-	if err := os.Rename(tmpPath, u.pbfPath); err != nil {
-		if rbErr := os.Rename(backupPath, u.pbfPath); rbErr != nil {
-			log.Printf("[OSM UPDATER CRITICAL] Rollback pliku PBF nie powiódł się: %v", rbErr)
-		}
-		errStr := "nie udało się podmienić pliku PBF"
-		_ = u.recordStatus(ctx, fileName, "FAILED", &errStr)
-		return fmt.Errorf("%s: %w", errStr, err)
-	}
-	_ = os.Remove(backupPath)
-
-	log.Printf("[OSM UPDATER] Pomyślnie zaktualizowano plik %s (nowy rozmiar: %.1f MB). Rozpoczynanie reindeksacji...",
-		fileName, float64(fi.Size())/(1024*1024))
-
-	reindexCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	reindexCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
 	if err := EnsureIndexed(reindexCtx, u.pool, u.pbfPath, u.onIndexed); err != nil {
 		errStr := "zaktualizowano PBF, ale reindeksacja PostGIS nie powiodła się"
@@ -484,7 +419,7 @@ func (u *Updater) HandleTriggerUpdate(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		defer u.wg.Done()
-		updateCtx, cancel := context.WithTimeout(baseCtx, 45*time.Minute)
+		updateCtx, cancel := context.WithTimeout(baseCtx, 4*time.Hour)
 		defer cancel()
 		if err := u.runUpdateHeld(updateCtx, true); err != nil {
 			log.Printf("[OSM UPDATER ERROR] Ręczna aktualizacja zakończona błędem: %v", err)

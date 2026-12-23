@@ -8,16 +8,15 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"nnaper/internal/auth"
-	"nnaper/internal/db"
+
+	"nnaper/internal/testdb"
 )
 
 func TestCanonicalLevelsAndHelpers(t *testing.T) {
@@ -72,12 +71,12 @@ func TestNoiseGate(t *testing.T) {
 		lenM float64
 		want bool
 	}{
-		{4.9, 100.0, false},  // < 5.0 and < 25.0 -> perpendicular grazing rejected
-		{5.0, 100.0, true},   // == 5.0 passes
-		{2.5, 8.0, true},     // < 5.0 but >= 25% of 8m (2.0) passes
-		{1.99, 8.0, false},   // < 5.0 and < 25% of 8m rejected
-		{0.0, 10.0, false},   // zero rejected
-		{-1.0, 10.0, false},  // negative rejected
+		{4.9, 100.0, false}, // < 5.0 and < 25.0 -> perpendicular grazing rejected
+		{5.0, 100.0, true},  // == 5.0 passes
+		{2.5, 8.0, true},    // < 5.0 but >= 25% of 8m (2.0) passes
+		{1.99, 8.0, false},  // < 5.0 and < 25% of 8m rejected
+		{0.0, 10.0, false},  // zero rejected
+		{-1.0, 10.0, false}, // negative rejected
 		{math.NaN(), 10.0, false},
 		{10.0, 0.0, false},
 	}
@@ -230,32 +229,8 @@ func TestHTTPAuthAndValidationWithoutDB(t *testing.T) {
 	}
 }
 
-func openTestPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	dbURL := os.Getenv("DB_URL")
-	if dbURL == "" {
-		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("PostgreSQL unavailable: %v", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		t.Skipf("PostgreSQL ping failed: %v", err)
-	}
-	if err := db.EnsureDiscoverySchema(ctx, pool); err != nil {
-		pool.Close()
-		t.Fatalf("EnsureDiscoverySchema failed: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
-}
-
 func TestDiscoveryCoverageAndAPI_DB(t *testing.T) {
-	pool := openTestPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 
@@ -637,7 +612,7 @@ func TestDiscoveryCoverageAndAPI_DB(t *testing.T) {
 }
 
 func TestDiscoveryMultiProfileUserRoadCoverageSync_DB(t *testing.T) {
-	pool := openTestPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	suffix := fmt.Sprintf("mp_%d", time.Now().UnixNano())
 

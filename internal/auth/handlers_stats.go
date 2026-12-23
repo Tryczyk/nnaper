@@ -128,7 +128,7 @@ func (s *Service) HandleGetStats(w http.ResponseWriter, r *http.Request) {
 		)
 		SELECT
 			count(*) AS epochs_count,
-			count(DISTINCT (timestamp AT TIME ZONE 'UTC')::date) AS days_count,
+			count(DISTINCT (timestamp AT TIME ZONE nnaper_tz())::date) AS days_count,
 			COALESCE(round(max(speed_kmh)::numeric, 2), 0) AS max_speed_kmh,
 			COALESCE(round(avg(speed_kmh)::numeric, 2), 0) AS avg_speed_kmh,
 			COALESCE(round((sum(ST_Length(geom_line::geography)) / 1000.0)::numeric, 2), 0) AS snapped_total_km,
@@ -174,7 +174,7 @@ func (s *Service) HandleGetStats(w http.ResponseWriter, r *http.Request) {
 			WITH ordered AS (
 				SELECT
 					COALESCE(e.geom_snapped, e.geom) AS pt,
-					LAG(COALESCE(e.geom_snapped, e.geom)) OVER (PARTITION BY e.profile_id, (e.timestamp AT TIME ZONE 'UTC')::date ORDER BY e.timestamp ASC) AS prev_pt
+					LAG(COALESCE(e.geom_snapped, e.geom)) OVER (PARTITION BY e.profile_id, (e.timestamp AT TIME ZONE nnaper_tz())::date ORDER BY e.timestamp ASC) AS prev_pt
 				FROM epochs e
 				WHERE %s
 			)

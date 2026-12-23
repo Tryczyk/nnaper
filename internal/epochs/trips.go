@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"nnaper/internal/apptz"
 	"nnaper/internal/auth"
 	"nnaper/internal/discovery"
 	"nnaper/internal/httpx"
@@ -32,6 +33,7 @@ type TripSummary struct {
 	TripID      string     `json:"trip_id"`
 	ProfileID   string     `json:"profile_id"`
 	ProfileName string     `json:"profile_name,omitempty"`
+	Day         string     `json:"day"` // data rozpoczęcia w strefie APP_TIMEZONE
 	StartTime   time.Time  `json:"start_time"`
 	EndTime     time.Time  `json:"end_time"`
 	DurationS   float64    `json:"duration_s"`
@@ -109,6 +111,7 @@ func SegmentEpochsIntoTrips(points []TripEpochPoint, gapThreshold time.Duration)
 				TripID:      fmt.Sprintf("%s_%d", pt.ProfileID, pt.Timestamp.UTC().Unix()),
 				ProfileID:   pt.ProfileID,
 				ProfileName: pt.ProfileName,
+				Day:         pt.Timestamp.In(apptz.Location()).Format("2006-01-02"),
 				StartTime:   pt.Timestamp.UTC(),
 				EndTime:     pt.Timestamp.UTC(),
 				MaxSpeedKMH: math.Max(0, pt.SpeedKMH),
@@ -157,10 +160,13 @@ func parseFlexibleTripTime(raw string, endOfDay bool) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	if d, ok := httpx.ParseDateYYYYMMDD(s); ok {
+		loc := apptz.Location()
+		start := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, loc)
 		if endOfDay {
-			return d.Add(24*time.Hour - time.Nanosecond), true
+			// AddDate, nie 24h: doba zmiany czasu ma 23 lub 25 godzin.
+			return start.AddDate(0, 0, 1).Add(-time.Nanosecond).UTC(), true
 		}
-		return d, true
+		return start.UTC(), true
 	}
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t.UTC(), true

@@ -1,5 +1,5 @@
 import { events, EVENTS } from '../core/events.js';
-import { getActiveProfileId, isAuthenticated } from '../features/auth/session.js';
+import { getActiveProfileId, getCurrentUser, isAuthenticated } from '../features/auth/session.js';
 import { createGpsRecorder } from './gps-recorder.js';
 
 let singletonRecorder = null;
@@ -22,6 +22,7 @@ export function subscribeGpsRecorderState(listener) {
 export function getSharedGpsRecorder() {
   if (!singletonRecorder) {
     singletonRecorder = createGpsRecorder({
+      getOwnerId: () => getCurrentUser()?.user_id || '',
       onStateChange: (state) => {
         renderActiveContainer();
         stateListeners.forEach((fn) => {
@@ -52,6 +53,8 @@ function renderActiveContainer() {
   const btnPause = mountedEl.querySelector('#btn-recorder-pause');
   const btnStop = mountedEl.querySelector('#btn-recorder-stop');
   const btnSync = mountedEl.querySelector('#btn-recorder-sync');
+  const failedBox = mountedEl.querySelector('#recorder-failed-box');
+  const failedEl = mountedEl.querySelector('#recorder-failed-val');
 
   const statusLabels = {
     idle: 'Gotowy',
@@ -80,6 +83,8 @@ function renderActiveContainer() {
   if (btnPause) btnPause.disabled = st.status !== 'recording';
   if (btnStop) btnStop.disabled = st.status === 'idle';
   if (btnSync) btnSync.disabled = st.pendingCount === 0;
+  if (failedBox) failedBox.hidden = !st.failedCount;
+  if (failedEl) failedEl.textContent = `${st.failedCount || 0} pkt`;
 }
 
 export function mountGpsRecorderCard(parentEl) {
@@ -99,6 +104,13 @@ export function mountGpsRecorderCard(parentEl) {
       <button type="button" id="btn-recorder-pause" class="recorder-btn" disabled>Pauza</button>
       <button type="button" id="btn-recorder-stop" class="recorder-btn recorder-btn-danger" disabled>Stop</button>
       <button type="button" id="btn-recorder-sync" class="recorder-btn" disabled>Synchronizuj</button>
+    </div>
+    <div id="recorder-failed-box" hidden>
+      <div class="auth-stat-row"><span>Odrzucone przez serwer:</span><strong id="recorder-failed-val">0 pkt</strong></div>
+      <div class="recorder-actions-grid">
+        <button type="button" id="btn-recorder-retry-failed" class="recorder-btn">Wyślij do aktywnego profilu</button>
+        <button type="button" id="btn-recorder-discard-failed" class="recorder-btn recorder-btn-danger">Usuń odrzucone</button>
+      </div>
     </div>
     <div id="recorder-feedback" class="recorder-feedback"></div>
   `;
@@ -145,6 +157,25 @@ export function mountGpsRecorderCard(parentEl) {
     if (res?.sentPoints > 0) {
       events.emit(EVENTS.TRACKS_UPDATED);
     }
+  });
+
+  card.querySelector('#btn-recorder-retry-failed')?.addEventListener('click', async () => {
+    const profileId = getActiveProfileId();
+    if (!profileId) {
+      const feedbackEl = card.querySelector('#recorder-feedback');
+      if (feedbackEl) {
+        feedbackEl.textContent = 'Wybierz konkretny profil (nie "Wszystkie profile").';
+        feedbackEl.classList.add('is-error');
+      }
+      return;
+    }
+    const res = await rec.retryFailed(profileId);
+    if (res?.sentPoints > 0) events.emit(EVENTS.TRACKS_UPDATED);
+  });
+
+  card.querySelector('#btn-recorder-discard-failed')?.addEventListener('click', () => {
+    if (!window.confirm('Usunąć z telefonu punkty GPS odrzucone przez serwer? Tej operacji nie można cofnąć.')) return;
+    rec.discardFailed().catch(() => {});
   });
 
   rec.refreshPendingCount().then(() => renderActiveContainer()).catch(() => renderActiveContainer());

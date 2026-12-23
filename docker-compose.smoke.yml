@@ -1,0 +1,52 @@
+# Minimalny, jednorazowy stos do testów przeglądarkowych (bez danych OSM, OSRM i zewnętrznych serwerów).
+# node tests/e2e-browser/fixtures/make-pmtiles.mjs
+# docker compose -p nnaper_smoke -f docker-compose.smoke.yml up -d --build --wait
+# npm run test:browser:smoke
+# docker compose -p nnaper_smoke -f docker-compose.smoke.yml down
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      - POSTGRES_USER=nnaper
+      - POSTGRES_PASSWORD=nnaper
+      - POSTGRES_DB=nnaper_smoke
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U nnaper -d nnaper_smoke"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    image: nnaper-api:smoke
+    environment:
+      - DB_URL=postgresql://nnaper:nnaper@db:5432/nnaper_smoke
+      - CORS_ORIGINS=http://localhost:8080
+      - CANARD_AUTO_SYNC=false
+      - GLOBAL_HYBRID_ENABLED=false
+      - PORT=8000
+    healthcheck:
+      interval: 2s
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: nnaper-web:smoke
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - PMTILES_FILE=smoke.pmtiles
+      - GLOBAL_HYBRID_ENABLED=false
+      - LEGAL_OPERATOR_NAME=Smoke Operator
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tests/e2e-browser/fixtures/generated:/usr/share/caddy/osm_data:ro
+    depends_on:
+      api:
+        condition: service_healthy

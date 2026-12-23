@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildShareGeoJson, extractShareToken } from '../../web/src/features/auth/share-viewer.js';
-import { buildPrivacyAndShareSectionsHtml } from '../../web/src/features/auth/privacy-share-ui.js';
+import { buildPrivacyAndShareSectionsHtml, buildShareParams } from '../../web/src/features/auth/privacy-share-ui.js';
 
 describe('share viewer helpers', () => {
   it('extracts ?share= token and ignores ?token= query param', () => {
@@ -19,6 +19,14 @@ describe('share viewer helpers', () => {
     expect(fc.features).toHaveLength(1);
     expect(fc.features[0].geometry.type).toBe('LineString');
     expect(fc.features[0].geometry.coordinates).toHaveLength(2);
+  });
+
+  it('builds share params using the names required by the API', () => {
+    expect(buildShareParams('day', '2026-06-15')).toEqual({ day: '2026-06-15' });
+    const trip = buildShareParams('trip', '2026-06-15');
+    expect(new Date(trip.start_time)).toEqual(new Date(2026, 5, 15));
+    expect(new Date(trip.end_time)).toEqual(new Date(2026, 5, 15, 23, 59, 59, 999));
+    expect(buildShareParams('discovery', '2026-06-15')).toEqual({});
   });
 
   it('renders settings sections markup with privacy zones and share controls', () => {

@@ -6,3 +6,6 @@
 - **2026-12-18:** Publikacja webowa i natywne aplikacje Capacitor wymagają idempotentnego batchowego API telemetrii (`POST /api/v1/telemetry/ingest` z `mobile_ingest_batches`) umożliwiającego bezpieczne ponawianie paczek offline z lokalnego bufora SQLite bez duplikowania punktów GPS.
 - **2026-12-18:** Dokumenty prawne w `web/public/legal/` używają jawnych placeholderów (`[NAZWA OPERATORA]`, `[ADRES]`, `[EMAIL KONTAKTOWY]`, `[DOMENA]`) i są serwowane jako statyczne zasoby niezależne od kontenera API.
 - **2026-12-23:** Przeniesiono pliki agentowe (`AGENTS.md`, `.antigravity/rules.md`, `.agent_state.md`, `.agent_context/*.md`) z dowiązań Syncthinga do repozytorium git (usunięto je z `.gitignore` i `.git/info/exclude`), aby zasady, stan i kontekst były współdzielone bezpośrednio przez git; `graphify-out` pozostaje poza gitem.
+- **2026-12-24:** Reset hasła wyłącznie z linii poleceń serwera, bo projekt nie ma wysyłki e-mail; hasło tymczasowe i unieważnienie sesji zamiast linku resetującego.
+- **2026-12-24:** Dni w strefie aplikacji (`APP_TIMEZONE`), nie przeglądarki: jeden podział na dni dla statystyk, kafelków i eksportu.
+- **2026-12-24:** Dane operatora w dokumentach prawnych pochodzą z `LEGAL_*` (zastępuje placeholdery z 2026-12-18).

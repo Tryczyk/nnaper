@@ -53,3 +53,4 @@ ios/App/CapApp-SPM/symlinks/
 # Systemowe pliki tymczasowe
 .DS_Store
 Thumbs.db
+tests/e2e-browser/fixtures/generated/

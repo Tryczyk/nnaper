@@ -7,10 +7,13 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/nnaper-server .
 
-FROM alpine:3.21
+# Debian zamiast Alpine: pakiet pyosmium (pyosmium-up-to-date) nakłada diffy OSM na plik PBF.
+FROM debian:trixie-slim
 
-RUN apk add --no-cache ca-certificates tzdata curl && \
-    adduser -D -u 1000 appuser
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl pyosmium && \
+    rm -rf /var/lib/apt/lists/* && \
+    useradd --create-home --uid 1000 appuser
 
 WORKDIR /app
 

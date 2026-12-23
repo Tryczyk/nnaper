@@ -15,6 +15,8 @@ export function attachStrictGuards(page) {
   page.on('console', (msg) => {
     if (msg.type() !== 'error') return;
     const text = msg.text();
+    // Sprawdzenie sesji gościa zawsze zwraca 401.
+    if (msg.location().url.endsWith('/api/auth/me') && text.includes('401')) return;
     if (
       state.allowOfflineNetworkErrors &&
       /Failed to fetch|ERR_INTERNET_DISCONNECTED|net::ERR_FAILED|Offline/i.test(text)
@@ -28,6 +30,7 @@ export function attachStrictGuards(page) {
     const url = res.url();
     const status = res.status();
     if (status < 400) return;
+    if (status === 401 && url.endsWith('/api/auth/me')) return;
     // Only fail strictly on our own origin / API endpoints.
     if (!url.startsWith('http://localhost:8080') && !url.startsWith('http://127.0.0.1:8080')) {
       return;
@@ -56,10 +59,13 @@ export async function openAppHome(page) {
   await expect(page.locator('#map')).toBeVisible();
 }
 
+// Zwinięty panel jest wysunięty poza ekran, więc isVisible() zwraca dla jego przycisków true.
+async function isDrawerOpen(page, selector) {
+  return page.locator(selector).evaluate((el) => !el.classList.contains('collapsed'));
+}
+
 export async function ensureRightMenuOpen(page) {
-  const userInput = page.locator('#auth-input-login-user');
-  const settingsBtn = page.locator('#btn-open-settings');
-  if ((await userInput.isVisible()) || (await settingsBtn.isVisible())) return;
+  if (await isDrawerOpen(page, '#menu-right')) return;
 
   const toggleBtn = page.locator('#btn-toggle-menu-right');
   if (await toggleBtn.isVisible()) {
@@ -71,8 +77,7 @@ export async function ensureRightMenuOpen(page) {
 }
 
 export async function ensureLeftMenuOpen(page) {
-  const heatBtn = page.locator('#btn-toggle-heatmap');
-  if (await heatBtn.isVisible()) return;
+  if (await isDrawerOpen(page, '#menu')) return;
   const toggleBtn = page.locator('#btn-toggle-menu');
   if (await toggleBtn.isVisible()) {
     await toggleBtn.click();

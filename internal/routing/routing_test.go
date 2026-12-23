@@ -302,7 +302,7 @@ func TestNieborowskaAutoRouteLive(t *testing.T) {
 		ReturnToStart: true,
 		Preferences: RoutePreferences{
 			AversionTraversed:      7,
-			AvoidTraversed:          true,
+			AvoidTraversed:         true,
 			AversionHighways:       3,
 			AversionSpeedBumps:     6,
 			AversionTrafficSignals: 5,

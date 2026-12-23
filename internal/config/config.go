@@ -34,7 +34,7 @@ type Config struct {
 	CanardAutoSync         bool
 	CanardSyncBbox         string
 	WindyWebcamsAPIKey     string
-	AISStreamAPIKey        string
+	AppTimezone            string
 	GlobalHybridEnabled    bool
 	GlobalGeocoderURL      string
 	GlobalOSRMURL          string
@@ -231,7 +231,10 @@ func LoadConfig() *Config {
 	}
 	canardSyncBbox := strings.TrimSpace(os.Getenv("CANARD_SYNC_BBOX"))
 	windyWebcamsKey := strings.TrimSpace(os.Getenv("WINDY_WEBCAMS_API_KEY"))
-	aisStreamKey := strings.TrimSpace(os.Getenv("AISSTREAM_API_KEY"))
+	appTimezone := strings.TrimSpace(os.Getenv("APP_TIMEZONE"))
+	if appTimezone == "" {
+		appTimezone = "Europe/Warsaw"
+	}
 
 	globalHybridEnabled := true
 	if ghStr := strings.TrimSpace(os.Getenv("GLOBAL_HYBRID_ENABLED")); ghStr != "" {
@@ -285,7 +288,7 @@ func LoadConfig() *Config {
 		CanardAutoSync:         canardAutoSync,
 		CanardSyncBbox:         canardSyncBbox,
 		WindyWebcamsAPIKey:     windyWebcamsKey,
-		AISStreamAPIKey:        aisStreamKey,
+		AppTimezone:            appTimezone,
 		GlobalHybridEnabled:    globalHybridEnabled,
 		GlobalGeocoderURL:      globalGeocoderURL,
 		GlobalOSRMURL:          globalOSRMURL,

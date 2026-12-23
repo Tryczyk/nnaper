@@ -19,6 +19,7 @@ const (
 	totpPeriodSeconds = 30
 	totpDigits        = 6
 	backupCodeCount   = 8
+	minBackupCodeLen  = 6
 )
 
 var base32NoPad = base32.StdEncoding.WithPadding(base32.NoPadding)
@@ -74,26 +75,32 @@ func GenerateTOTPCode(secret string, ts time.Time) (string, error) {
 
 // VerifyTOTPCode verifies a 6-digit code against now within [-1, 0, +1] 30-second windows.
 func VerifyTOTPCode(secret, code string, now time.Time) bool {
+	_, ok := matchTOTPStep(secret, code, now)
+	return ok
+}
+
+// matchTOTPStep returns the 30-second step the code belongs to, so the caller can reject its reuse.
+func matchTOTPStep(secret, code string, now time.Time) (int64, bool) {
 	cleanCode := normalizeCodeInput(code)
 	if len(cleanCode) != totpDigits || strings.TrimSpace(secret) == "" {
-		return false
+		return 0, false
 	}
 	for _, c := range cleanCode {
 		if c < '0' || c > '9' {
-			return false
+			return 0, false
 		}
 	}
 	for _, stepOffset := range []int64{-1, 0, 1} {
 		targetTS := now.Add(time.Duration(stepOffset*totpPeriodSeconds) * time.Second)
 		expected, err := GenerateTOTPCode(secret, targetTS)
 		if err != nil {
-			return false
+			return 0, false
 		}
 		if subtle.ConstantTimeCompare([]byte(cleanCode), []byte(expected)) == 1 {
-			return true
+			return targetTS.Unix() / totpPeriodSeconds, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 // GenerateBackupCodes generates one-time recovery codes (XXXX-XXXX) and their SHA-256 hex hashes.
@@ -133,28 +140,4 @@ func normalizeCodeInput(s string) string {
 func hashBackupCode(code string) string {
 	sum := sha256.Sum256([]byte(normalizeCodeInput(code)))
 	return hex.EncodeToString(sum[:])
-}
-
-func consumeBackupCode(hashes []string, candidate string) (bool, []string) {
-	clean := normalizeCodeInput(candidate)
-	if len(clean) < 6 {
-		return false, hashes
-	}
-	candHash := hashBackupCode(clean)
-	matchedIdx := -1
-	for i, h := range hashes {
-		if subtle.ConstantTimeCompare([]byte(candHash), []byte(h)) == 1 && matchedIdx == -1 {
-			matchedIdx = i
-		}
-	}
-	if matchedIdx == -1 {
-		return false, hashes
-	}
-	next := make([]string, 0, len(hashes)-1)
-	for i, h := range hashes {
-		if i != matchedIdx {
-			next = append(next, h)
-		}
-	}
-	return true, next
 }

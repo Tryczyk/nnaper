@@ -6,16 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"nnaper/internal/auth"
-	"nnaper/internal/db"
+
+	"nnaper/internal/testdb"
 )
 
 func TestFilterPointsOutsidePrivacyZones(t *testing.T) {
@@ -24,12 +23,12 @@ func TestFilterPointsOutsidePrivacyZones(t *testing.T) {
 		{Label: "Dom", Lat: 54.3520, Lon: 18.6466, RadiusM: 300},
 	}
 	pts := []ShareTrackPoint{
-		{Timestamp: t0, Lat: 54.3521, Lon: 18.6467},                       // inside Dom -> redacted
-		{Timestamp: t0.Add(1 * time.Minute), Lat: 54.3600, Lon: 18.6500},  // outside -> segment 1
-		{Timestamp: t0.Add(2 * time.Minute), Lat: 54.3650, Lon: 18.6520},  // outside -> segment 1
-		{Timestamp: t0.Add(3 * time.Minute), Lat: 54.3522, Lon: 18.6465},  // back inside Dom -> redacted & splits!
-		{Timestamp: t0.Add(4 * time.Minute), Lat: 54.3750, Lon: 18.6600},  // outside -> segment 2
-		{Timestamp: t0.Add(5 * time.Minute), Lat: 54.3800, Lon: 18.6650},  // outside -> segment 2
+		{Timestamp: t0, Lat: 54.3521, Lon: 18.6467},                      // inside Dom -> redacted
+		{Timestamp: t0.Add(1 * time.Minute), Lat: 54.3600, Lon: 18.6500}, // outside -> segment 1
+		{Timestamp: t0.Add(2 * time.Minute), Lat: 54.3650, Lon: 18.6520}, // outside -> segment 1
+		{Timestamp: t0.Add(3 * time.Minute), Lat: 54.3522, Lon: 18.6465}, // back inside Dom -> redacted & splits!
+		{Timestamp: t0.Add(4 * time.Minute), Lat: 54.3750, Lon: 18.6600}, // outside -> segment 2
+		{Timestamp: t0.Add(5 * time.Minute), Lat: 54.3800, Lon: 18.6650}, // outside -> segment 2
 	}
 
 	segs, visCnt, redCnt, distKM, _, bbox := FilterPointsOutsidePrivacyZones(pts, zones)
@@ -53,28 +52,8 @@ func shareReq(method, target, body, userID string) *http.Request {
 }
 
 func TestPrivacyZonesAndShareLifecycle_DB(t *testing.T) {
-	dbURL := os.Getenv("DB_URL")
-	if dbURL == "" {
-		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("PostgreSQL unavailable: %v", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		t.Skipf("PostgreSQL ping failed: %v", err)
-	}
-	var exists *string
-	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.shared_links')::text`).Scan(&exists); err != nil || exists == nil {
-		if mErr := (&db.DB{Pool: pool}).RunMigrations(ctx); mErr != nil {
-			pool.Close()
-			t.Fatalf("RunMigrations failed: %v", mErr)
-		}
-	}
-	t.Cleanup(pool.Close)
+	ctx := context.Background()
+	pool := testdb.Open(t)
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	var userA, userB, profA string
@@ -176,5 +155,58 @@ func TestPrivacyZonesAndShareLifecycle_DB(t *testing.T) {
 	r.ServeHTTP(rec, shareReq(http.MethodGet, "/api/public/share/"+expToken, "", ""))
 	if rec.Code != http.StatusGone {
 		t.Fatalf("expected 410 Gone for expired token, got %d", rec.Code)
+	}
+
+	// 7. Discovery totals are cached: the public link must not rescan the road network on every request
+	discToken := auth.GenerateToken()
+	if _, err := pool.Exec(ctx, `INSERT INTO shared_links (token_hash, user_id, scope, label, expires_at) VALUES ($1, $2::uuid, 'discovery', 'D', $3)`,
+		auth.HashToken(discToken), userA, time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatalf("insert discovery share: %v", err)
+	}
+	for range 2 {
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, shareReq(http.MethodGet, "/api/public/share/"+discToken, "", ""))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "coverage_pct") {
+			t.Fatalf("discovery share failed: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if svc.discoveryCache.Len() != 1 {
+		t.Fatalf("expected 1 cached discovery result, got %d", svc.discoveryCache.Len())
+	}
+}
+
+func TestLongShareIsMarkedTruncated_DB(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Open(t)
+	var userID, profileID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash) VALUES ($1, 'h') RETURNING user_id::text`,
+		fmt.Sprintf("sh_long_%d", time.Now().UnixNano())).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE user_id = $1::uuid`, userID) })
+	if err := pool.QueryRow(ctx, `INSERT INTO profiles (user_id, name) VALUES ($1::uuid, 'Auto') RETURNING profile_id::text`, userID).Scan(&profileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO epochs (profile_id, timestamp, geom)
+		SELECT $1::uuid, '2026-06-15T00:00:00Z'::timestamptz + i * interval '1 second', ST_SetSRID(ST_MakePoint(18 + i / 1e5, 54), 4326)
+		FROM generate_series(0, $2::int) i`, profileID, maxSharePoints); err != nil {
+		t.Fatal(err)
+	}
+	token := auth.GenerateToken()
+	if _, err := pool.Exec(ctx, `INSERT INTO shared_links (token_hash, user_id, profile_id, scope, label, params_json, expires_at)
+		VALUES ($1, $2::uuid, $3::uuid, 'day', 'Long', '{"day":"2026-06-15"}', $4)`,
+		auth.HashToken(token), userID, profileID, time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	r := chi.NewRouter()
+	r.Get("/api/public/share/{token}", NewService(pool).HandleGetPublicShare)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, shareReq(http.MethodGet, "/api/public/share/"+token, "", ""))
+	var out PublicSharePayload
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != http.StatusOK || !out.Truncated || out.PointsCount != maxSharePoints {
+		t.Fatalf("status=%d truncated=%v points=%d", rec.Code, out.Truncated, out.PointsCount)
 	}
 }

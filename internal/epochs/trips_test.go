@@ -6,14 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"nnaper/internal/apptz"
 	"nnaper/internal/auth"
+
+	"nnaper/internal/testdb"
 )
 
 func TestSegmentEpochsIntoTrips(t *testing.T) {
@@ -70,21 +70,8 @@ func authTripReq(method, path, body, userID string) *http.Request {
 }
 
 func TestTripsAPIIsolationAndDirtySync_DB(t *testing.T) {
-	dbURL := os.Getenv("DB_URL")
-	if dbURL == "" {
-		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("PostgreSQL unavailable: %v", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		t.Skipf("PostgreSQL ping failed: %v", err)
-	}
-	t.Cleanup(pool.Close)
+	ctx := context.Background()
+	pool := testdb.Open(t)
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	var userA, userB, profA string
@@ -153,5 +140,25 @@ func TestTripsAPIIsolationAndDirtySync_DB(t *testing.T) {
 	_ = pool.QueryRow(ctx, `SELECT is_dirty FROM user_discovery_sync WHERE user_id = $1::uuid`, userA).Scan(&uDirty)
 	if !pDirty || !uDirty {
 		t.Fatalf("expected profile_discovery_sync and user_discovery_sync to be dirty, got p=%v u=%v", pDirty, uDirty)
+	}
+}
+
+func TestDateOnlyTripBoundsUseAppTimezone(t *testing.T) {
+	if err := apptz.Set("Europe/Warsaw"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = apptz.Set("UTC") })
+
+	// 2026-03-29 has 23 hours in Poland (DST starts).
+	from, ok1 := parseFlexibleTripTime("2026-03-29", false)
+	to, ok2 := parseFlexibleTripTime("2026-03-29", true)
+	if !ok1 || !ok2 {
+		t.Fatal("date-only bounds rejected")
+	}
+	if want := time.Date(2026, 3, 28, 23, 0, 0, 0, time.UTC); !from.Equal(want) {
+		t.Errorf("from = %v, want %v", from, want)
+	}
+	if got := to.Sub(from) + time.Nanosecond; got != 23*time.Hour {
+		t.Errorf("day length = %v, want 23h", got)
 	}
 }

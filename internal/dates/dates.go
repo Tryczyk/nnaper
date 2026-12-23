@@ -80,17 +80,17 @@ func (s *Service) HandleDatesTree(w http.ResponseWriter, r *http.Request) {
 
 	const looseScanQuery = `
 		WITH RECURSIVE days AS (
-			(SELECT (e.timestamp AT TIME ZONE 'UTC')::date AS d
+			(SELECT (e.timestamp AT TIME ZONE nnaper_tz())::date AS d
 			 FROM epochs e
 			 WHERE e.profile_id = $1::uuid AND e.timestamp IS NOT NULL
 			 ORDER BY e.timestamp DESC NULLS LAST
 			 LIMIT 1)
 			UNION ALL
 			SELECT (
-				SELECT (e.timestamp AT TIME ZONE 'UTC')::date
+				SELECT (e.timestamp AT TIME ZONE nnaper_tz())::date
 				FROM epochs e
 				WHERE e.profile_id = $1::uuid
-				  AND e.timestamp < (days.d::timestamp AT TIME ZONE 'UTC')
+				  AND e.timestamp < (days.d::timestamp AT TIME ZONE nnaper_tz())
 				ORDER BY e.timestamp DESC NULLS LAST
 				LIMIT 1
 			)
@@ -213,17 +213,17 @@ func (s *Service) HandleTimeTree(w http.ResponseWriter, r *http.Request) {
 	if day == "None" || day == "null" {
 		whereTime = "e.timestamp IS NULL"
 	} else {
-		// Consistent UTC day boundaries matching HandleDatesTree.
-		whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg)
+		// Consistent APP_TIMEZONE day boundaries matching HandleDatesTree.
+		whereTime = fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE nnaper_tz())", nextArg, nextArg)
 		args = append(args, day)
 		nextArg++
 	}
 
 	query := fmt.Sprintf(`
 		SELECT DISTINCT
-			to_char(e.timestamp AT TIME ZONE 'UTC', 'HH24') AS h,
-			to_char(e.timestamp AT TIME ZONE 'UTC', 'MI') AS mi,
-			to_char(e.timestamp AT TIME ZONE 'UTC', 'SS') AS s
+			to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'HH24') AS h,
+			to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'MI') AS mi,
+			to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'SS') AS s
 		FROM epochs e
 		WHERE %s
 		  AND %s

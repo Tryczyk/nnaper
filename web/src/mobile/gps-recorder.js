@@ -72,7 +72,8 @@ export function filterAndNormalizeFix(rawFix, prevAccepted = null) {
 }
 
 export function createGpsRecorder({
-  queue = createOfflineTelemetryQueue(),
+  getOwnerId = () => '',
+  queue = createOfflineTelemetryQueue({ getOwnerId }),
   onStateChange,
   backgroundPlugin = BackgroundGeolocation,
   geolocationPlugin = Geolocation,
@@ -80,6 +81,7 @@ export function createGpsRecorder({
 } = {}) {
   let status = 'idle'; // 'idle' | 'recording' | 'paused'
   let activeProfileId = '';
+  let activeOwnerId = '';
   let watchId = null;
   let watchBackend = null; // 'background' | 'geolocation' | 'web' | null
   let syncTimer = null;
@@ -88,6 +90,7 @@ export function createGpsRecorder({
   let prevFix = null;
   let recordedCount = 0;
   let pendingCount = 0;
+  let failedCount = 0;
   let distanceM = 0;
   let lastFix = null;
   let lastSyncAt = null;
@@ -106,6 +109,7 @@ export function createGpsRecorder({
       profileId: activeProfileId,
       recordedCount,
       pendingCount: pendingCount + chunk.length,
+      failedCount,
       distanceM: Math.round(distanceM),
       lastFix,
       lastSyncAt,
@@ -115,6 +119,7 @@ export function createGpsRecorder({
 
   async function refreshPendingCount() {
     pendingCount = await queue.getPendingCount();
+    failedCount = await queue.getFailedCount();
     notify();
   }
 
@@ -122,7 +127,7 @@ export function createGpsRecorder({
     if (chunk.length === 0 || !activeProfileId) return;
     const toQueue = chunk;
     chunk = [];
-    await queue.enqueuePoints(activeProfileId, toQueue);
+    await queue.enqueuePoints(activeProfileId, toQueue, activeOwnerId);
     await refreshPendingCount();
   }
 
@@ -135,12 +140,23 @@ export function createGpsRecorder({
     }
     const res = await queue.flush();
     pendingCount = res.remainingPoints;
+    failedCount = res.failedPoints;
     if (res.sentPoints > 0) {
       lastSyncAt = new Date().toISOString();
       errorMsg = '';
     }
     notify();
     return res;
+  }
+
+  async function retryFailed(profileId) {
+    await queue.retryFailed(profileId);
+    return syncNow();
+  }
+
+  async function discardFailed() {
+    await queue.discardFailed();
+    await refreshPendingCount();
   }
 
   async function handleFix(position, err) {
@@ -232,6 +248,7 @@ export function createGpsRecorder({
     }
     externalMode = false;
     activeProfileId = profileId;
+    activeOwnerId = getOwnerId() || '';
     errorMsg = '';
     if (status === 'idle') {
       recordedCount = 0;
@@ -260,6 +277,7 @@ export function createGpsRecorder({
     await stopWatch();
     externalMode = true;
     activeProfileId = profileId;
+    activeOwnerId = getOwnerId() || '';
     errorMsg = '';
     if (status === 'idle') {
       recordedCount = 0;
@@ -336,6 +354,8 @@ export function createGpsRecorder({
     pause,
     stop,
     syncNow,
+    retryFailed,
+    discardFailed,
     getState,
     refreshPendingCount
   };

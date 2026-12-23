@@ -52,7 +52,10 @@ window.NNAPER_CONFIG = Object.assign(window.NNAPER_CONFIG || {}, {
   PHOTON_SEARCH_LIMIT: {$PHOTON_SEARCH_LIMIT:50},
   PMTILES_FILE: '{$PMTILES_FILE:poland.pmtiles}',
   GLOBAL_HYBRID_ENABLED: {$GLOBAL_HYBRID_ENABLED:true},
-  GLOBAL_TILES_URL: '{$GLOBAL_TILES_URL:https://tiles.openfreemap.org/planet}'
+  GLOBAL_TILES_URL: '{$GLOBAL_TILES_URL:https://tiles.openfreemap.org/planet}',
+  LEGAL_OPERATOR_NAME: `{$LEGAL_OPERATOR_NAME:}`,
+  LEGAL_OPERATOR_ADDRESS: `{$LEGAL_OPERATOR_ADDRESS:}`,
+  LEGAL_CONTACT_EMAIL: `{$LEGAL_CONTACT_EMAIL:}`
 });
 EOF 200
     }
@@ -64,5 +67,9 @@ EOF 200
         header @pmtiles Cache-Control "public, max-age=86400"
         @glyphs path /glyphs/*
         header @glyphs Cache-Control "public, max-age=2592000"
+        @hashed_assets path /web/assets/*
+        header @hashed_assets Cache-Control "public, max-age=31536000, immutable"
+        @html path *.html /web/
+        header @html Cache-Control "no-cache, must-revalidate"
     }
 }

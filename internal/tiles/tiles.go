@@ -238,7 +238,7 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			dateConditions = append(dateConditions, fmt.Sprintf(
-				"((e.timestamp AT TIME ZONE 'UTC')::date = ANY($%d::date[]) AND e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE 'UTC'))",
+				"((e.timestamp AT TIME ZONE nnaper_tz())::date = ANY($%d::date[]) AND e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE nnaper_tz()))",
 				nextArg, nextArg+1, nextArg+2,
 			))
 			args = append(args, validDates, minDate, maxDate)
@@ -246,7 +246,7 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, yr := range yearList {
 			dateConditions = append(dateConditions, fmt.Sprintf(
-				"(e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < ((($%d::date + INTERVAL '1 year')::date)::timestamp AT TIME ZONE 'UTC'))",
+				"(e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < ((($%d::date + INTERVAL '1 year')::date)::timestamp AT TIME ZONE nnaper_tz()))",
 				nextArg, nextArg,
 			))
 			args = append(args, yr+"-01-01")
@@ -254,7 +254,7 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, mo := range monthList {
 			dateConditions = append(dateConditions, fmt.Sprintf(
-				"(e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < ((($%d::date + INTERVAL '1 month')::date)::timestamp AT TIME ZONE 'UTC'))",
+				"(e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < ((($%d::date + INTERVAL '1 month')::date)::timestamp AT TIME ZONE nnaper_tz()))",
 				nextArg, nextArg,
 			))
 			args = append(args, mo+"-01")
@@ -288,20 +288,20 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 			grouped_lines AS (
 				SELECT
 					min(e.epoch_id::text) AS epoch_id,
-					COALESCE((e.timestamp AT TIME ZONE 'UTC')::date::text, 'None') AS day,
+					COALESCE((e.timestamp AT TIME ZONE nnaper_tz())::date::text, 'None') AS day,
 					min(to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS timestamp,
-					COALESCE(to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24'), 'None') AS h,
-					COALESCE(to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI'), 'None') AS m,
-					min(COALESCE(to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS'), 'None')) AS s,
+					COALESCE(to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'YYYY-MM-DD"T"HH24'), 'None') AS h,
+					COALESCE(to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'YYYY-MM-DD"T"HH24:MI'), 'None') AS m,
+					min(COALESCE(to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'YYYY-MM-DD"T"HH24:MI:SS'), 'None')) AS s,
 					NULL::numeric AS latitude,
 					NULL::numeric AS longitude,
 					ST_LineMerge(ST_SnapToGrid(ST_Collect(e.geom_line), %s)) AS continuous_geom
 				FROM epochs e
 				WHERE %s
 				GROUP BY
-					COALESCE((e.timestamp AT TIME ZONE 'UTC')::date::text, 'None'),
-					COALESCE(to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24'), 'None'),
-					COALESCE(to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI'), 'None')
+					COALESCE((e.timestamp AT TIME ZONE nnaper_tz())::date::text, 'None'),
+					COALESCE(to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'YYYY-MM-DD"T"HH24'), 'None'),
+					COALESCE(to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'YYYY-MM-DD"T"HH24:MI'), 'None')
 			),
 			tile_features AS (
 				SELECT
@@ -337,7 +337,7 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 				),
 				decimated AS (
 					SELECT DISTINCT ON (ST_SnapToGrid(%s, $%d))
-						COALESCE((e.timestamp AT TIME ZONE 'UTC')::date::text, 'None') AS day,
+						COALESCE((e.timestamp AT TIME ZONE nnaper_tz())::date::text, 'None') AS day,
 						%s AS geom_pt
 					FROM epochs e
 					WHERE %s
@@ -375,13 +375,13 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 				decimated AS (
 					SELECT DISTINCT ON (
 						ST_SnapToGrid(%s, $%d),
-						COALESCE((e.timestamp AT TIME ZONE 'UTC')::date::text, 'None')
+						COALESCE((e.timestamp AT TIME ZONE nnaper_tz())::date::text, 'None')
 					)
-						COALESCE((e.timestamp AT TIME ZONE 'UTC')::date::text, 'None') AS day,
+						COALESCE((e.timestamp AT TIME ZONE nnaper_tz())::date::text, 'None') AS day,
 						%s AS geom_pt
 					FROM epochs e
 					WHERE %s
-					ORDER BY ST_SnapToGrid(%s, $%d), COALESCE((e.timestamp AT TIME ZONE 'UTC')::date::text, 'None'), e.timestamp ASC
+					ORDER BY ST_SnapToGrid(%s, $%d), COALESCE((e.timestamp AT TIME ZONE nnaper_tz())::date::text, 'None'), e.timestamp ASC
 				),
 				tile_features AS (
 					SELECT
@@ -416,11 +416,11 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 			limited AS (
 				SELECT
 					e.epoch_id::text AS epoch_id,
-					COALESCE((e.timestamp AT TIME ZONE 'UTC')::date::text, 'None') AS day,
+					COALESCE((e.timestamp AT TIME ZONE nnaper_tz())::date::text, 'None') AS day,
 					to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS timestamp,
-					COALESCE(to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24'), 'None') AS h,
-					COALESCE(to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI'), 'None') AS m,
-					COALESCE(to_char(e.timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS'), 'None') AS s,
+					COALESCE(to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'YYYY-MM-DD"T"HH24'), 'None') AS h,
+					COALESCE(to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'YYYY-MM-DD"T"HH24:MI'), 'None') AS m,
+					COALESCE(to_char(e.timestamp AT TIME ZONE nnaper_tz(), 'YYYY-MM-DD"T"HH24:MI:SS'), 'None') AS s,
 					%s
 					%s AS raw_geom
 				FROM epochs e

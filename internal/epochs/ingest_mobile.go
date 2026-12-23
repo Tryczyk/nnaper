@@ -52,63 +52,85 @@ func isFiniteInRange(v, minV, maxV float64) bool {
 }
 
 func validateMobilePoints(raw []MobileTelemetryPoint) ([]validatedMobilePoint, string) {
-	out := make([]validatedMobilePoint, 0, len(raw))
-	for i, p := range raw {
-		tsStr := strings.TrimSpace(p.Timestamp)
-		ts, err := time.Parse(time.RFC3339Nano, tsStr)
-		if err != nil {
-			return nil, fmt.Sprintf("Punkt %d: nieprawidłowy znacznik czasu (wymagany format RFC3339).", i)
-		}
-		if !isFiniteCoord(p.Lat, p.Lon) || (p.Lat == 0 && p.Lon == 0) {
-			return nil, fmt.Sprintf("Punkt %d: nieprawidłowe współrzędne geograficzne.", i)
-		}
-
-		speed := 0.0
-		if p.SpeedKMH != nil {
-			if !isFiniteInRange(*p.SpeedKMH, 0, 2000) {
-				return nil, fmt.Sprintf("Punkt %d: prędkość poza zakresem (0..2000 km/h).", i)
-			}
-			speed = *p.SpeedKMH
-		}
-
-		var altPtr *float64
-		if p.AltitudeM != nil {
-			if !isFiniteInRange(*p.AltitudeM, -1000, 90000) {
-				return nil, fmt.Sprintf("Punkt %d: wysokość poza zakresem (-1000..90000 m).", i)
-			}
-			v := *p.AltitudeM
-			altPtr = &v
-		}
-
-		var hdopPtr *float64
-		if p.HDOP != nil {
-			if !isFiniteInRange(*p.HDOP, 0, 999) {
-				return nil, fmt.Sprintf("Punkt %d: wartość HDOP poza zakresem (0..999).", i)
-			}
-			v := *p.HDOP
-			hdopPtr = &v
-		}
-
-		var satPtr *int16
-		if p.NumSatellites != nil {
-			if *p.NumSatellites < 0 || *p.NumSatellites > 255 {
-				return nil, fmt.Sprintf("Punkt %d: liczba satelitów poza zakresem (0..255).", i)
-			}
-			v := int16(*p.NumSatellites)
-			satPtr = &v
-		}
-
-		out = append(out, validatedMobilePoint{
-			ts:            ts.UTC(),
-			lat:           p.Lat,
-			lon:           p.Lon,
-			speedKMH:      speed,
-			altitudeM:     altPtr,
-			hdop:          hdopPtr,
-			numSatellites: satPtr,
-		})
+	out, _, msg := validateMobilePointsAll(raw)
+	if msg != "" {
+		return nil, msg
 	}
 	return out, ""
+}
+
+// validateMobilePointsAll returns the valid points, the indexes of every invalid point and the first error message,
+// so offline clients can drop only the broken points instead of losing a whole batch.
+func validateMobilePointsAll(raw []MobileTelemetryPoint) (out []validatedMobilePoint, invalid []int, firstMsg string) {
+	out = make([]validatedMobilePoint, 0, len(raw))
+	for i, p := range raw {
+		vp, msg := validateMobilePoint(i, p)
+		if msg != "" {
+			invalid = append(invalid, i)
+			if firstMsg == "" {
+				firstMsg = msg
+			}
+			continue
+		}
+		out = append(out, vp)
+	}
+	return out, invalid, firstMsg
+}
+
+func validateMobilePoint(i int, p MobileTelemetryPoint) (validatedMobilePoint, string) {
+	tsStr := strings.TrimSpace(p.Timestamp)
+	ts, err := time.Parse(time.RFC3339Nano, tsStr)
+	if err != nil {
+		return validatedMobilePoint{}, fmt.Sprintf("Punkt %d: nieprawidłowy znacznik czasu (wymagany format RFC3339).", i)
+	}
+	if !isFiniteCoord(p.Lat, p.Lon) || (p.Lat == 0 && p.Lon == 0) {
+		return validatedMobilePoint{}, fmt.Sprintf("Punkt %d: nieprawidłowe współrzędne geograficzne.", i)
+	}
+
+	speed := 0.0
+	if p.SpeedKMH != nil {
+		if !isFiniteInRange(*p.SpeedKMH, 0, 2000) {
+			return validatedMobilePoint{}, fmt.Sprintf("Punkt %d: prędkość poza zakresem (0..2000 km/h).", i)
+		}
+		speed = *p.SpeedKMH
+	}
+
+	var altPtr *float64
+	if p.AltitudeM != nil {
+		if !isFiniteInRange(*p.AltitudeM, -1000, 90000) {
+			return validatedMobilePoint{}, fmt.Sprintf("Punkt %d: wysokość poza zakresem (-1000..90000 m).", i)
+		}
+		v := *p.AltitudeM
+		altPtr = &v
+	}
+
+	var hdopPtr *float64
+	if p.HDOP != nil {
+		if !isFiniteInRange(*p.HDOP, 0, 999) {
+			return validatedMobilePoint{}, fmt.Sprintf("Punkt %d: wartość HDOP poza zakresem (0..999).", i)
+		}
+		v := *p.HDOP
+		hdopPtr = &v
+	}
+
+	var satPtr *int16
+	if p.NumSatellites != nil {
+		if *p.NumSatellites < 0 || *p.NumSatellites > 255 {
+			return validatedMobilePoint{}, fmt.Sprintf("Punkt %d: liczba satelitów poza zakresem (0..255).", i)
+		}
+		v := int16(*p.NumSatellites)
+		satPtr = &v
+	}
+
+	return validatedMobilePoint{
+		ts:            ts.UTC(),
+		lat:           p.Lat,
+		lon:           p.Lon,
+		speedKMH:      speed,
+		altitudeM:     altPtr,
+		hdop:          hdopPtr,
+		numSatellites: satPtr,
+	}, ""
 }
 
 // HandleMobileTelemetryIngest implements idempotent offline-first batch ingestion
@@ -145,9 +167,12 @@ func (s *Service) HandleMobileTelemetryIngest(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	cleanPoints, errMsg := validateMobilePoints(req.Points)
+	cleanPoints, invalid, errMsg := validateMobilePointsAll(req.Points)
 	if errMsg != "" {
-		httpx.WriteError(w, http.StatusBadRequest, errMsg)
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{
+			"detail":         errMsg,
+			"invalid_points": invalid,
+		})
 		return
 	}
 

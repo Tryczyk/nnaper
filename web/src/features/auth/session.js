@@ -279,9 +279,12 @@ export async function updateAccountSettings(payload) {
   return data;
 }
 
-export async function deleteUserAccount() {
+export async function deleteUserAccount(currentPassword, code = '') {
   if (!isAuthenticated()) throw new Error('Wymagane logowanie');
-  const data = await apiJson('/api/auth/account', { method: 'DELETE' });
+  const data = await apiJson('/api/auth/account', {
+    method: 'DELETE',
+    json: { current_password: currentPassword, code }
+  });
   await clearNativeAuthToken().catch(() => {});
   clearProfilesCache();
   setActiveProfileId('', { silent: true });

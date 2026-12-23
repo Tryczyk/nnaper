@@ -88,7 +88,7 @@ func (s *Service) HandleBoxSelectEpochs(w http.ResponseWriter, r *http.Request) 
 		}
 		var dateOr []string
 		if len(validDates) > 0 {
-			dateOr = append(dateOr, fmt.Sprintf("(e.timestamp AT TIME ZONE 'UTC')::date = ANY($%d::date[])", nextArg))
+			dateOr = append(dateOr, fmt.Sprintf("(e.timestamp AT TIME ZONE nnaper_tz())::date = ANY($%d::date[])", nextArg))
 			args = append(args, validDates)
 			nextArg++
 		}

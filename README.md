@@ -162,6 +162,15 @@ npm run build
 # Testy kontraktowe i E2E (testy na żywo uruchamiają się automatycznie gdy API działa na :8000)
 npm run test:e2e
 
+# Testy integracyjne z PostGIS (osobna baza testowa; bez TEST_DATABASE_URL testy DB łączą się z lokalną bazą lub są pomijane)
+TEST_DATABASE_URL=postgresql://nnaper:nnaper@localhost:55432/nnaper_test NNAPER_REQUIRE_DB=1 go test ./...
+
+# Smoke w przeglądarce na jednorazowym, pustym stosie (port 8080 musi być wolny)
+node tests/e2e-browser/fixtures/make-pmtiles.mjs
+docker compose -p nnaper_smoke -f docker-compose.smoke.yml up -d --build --wait
+npm run test:browser:smoke
+docker compose -p nnaper_smoke -f docker-compose.smoke.yml down
+
 # Walidacja konfiguracji Docker
 docker compose config -q
 ```
@@ -178,7 +187,11 @@ docker compose config -q
 | `SESSION_TTL_DAYS` | `30` | Czas życia sesji w dniach |
 | `MAX_UPLOAD_MB` | `100` | Limit rozmiaru przesyłanych plików GPS (MB) |
 | `OSM_FILE_NAME` / `PMTILES_FILE` | `pomorskie.osm.pbf` / `pomorskie.pmtiles` | Nazwy plików mapy w katalogu `osm_data/` |
+| `APP_TIMEZONE` | `Europe/Warsaw` | Strefa IANA, w której ślady są dzielone na dni i godziny |
+| `OSM_AUTO_UPDATE_ENABLED` / `OSM_UPDATE_BASE_URL` | `false` / *(puste)* | Nocne diffy OSM (np. `https://download.geofabrik.de/europe/poland/updates`) |
+| `PMTILES_REBUILD_IF_STALE` | `false` | Przebudowa kafelków przy starcie Compose, gdy PBF jest nowszy |
+| `GLOBAL_HYBRID_ENABLED` | `true` | Dane spoza lokalnego regionu z publicznych serwerów (`GLOBAL_TILES_URL`, `GLOBAL_GEOCODER_URL`, `GLOBAL_OSRM_URL`, granice: `LOCAL_REGION_BBOX`) |
+| `LEGAL_OPERATOR_NAME` / `LEGAL_OPERATOR_ADDRESS` / `LEGAL_CONTACT_EMAIL` | *(puste)* | Dane operatora na stronach `/web/legal/` |
 | `CANARD_AUTO_SYNC` | `true` | Automatyczna synchronizacja fotoradarów/OPP/RedLight z Overpass |
 | `CANARD_SYNC_BBOX` | `49.0,14.1,54.9,24.2` | Obszar synchronizacji urządzeń CANARD (`minLat,minLon,maxLat,maxLon`) |
 | `WINDY_WEBCAMS_API_KEY` | *(puste)* | Opcjonalny klucz Windy Webcams v3 dla globalnych kamer |
-| `AISSTREAM_API_KEY` | *(puste)* | Opcjonalny klucz AISStream (zarezerwowany dla globalnego AIS) |

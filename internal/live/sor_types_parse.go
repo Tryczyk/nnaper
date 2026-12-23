@@ -66,8 +66,8 @@ type sorQueueSnapshot struct {
 }
 
 type sorTopsorRawResponse struct {
-	ResStatus int `json:"resstatus"`
-	Expecting int `json:"expecting"`
+	ResStatus int   `json:"resstatus"`
+	Expecting int   `json:"expecting"`
 	T         int64 `json:"t"`
 	Data      []struct {
 		Name  string `json:"name"`
@@ -345,4 +345,3 @@ func parseSORDirectoryJSON(data []byte) ([]sorHospitalMeta, error) {
 	}
 	return out, nil
 }
-

@@ -64,6 +64,7 @@ type PublicSharePayload struct {
 	DurationS     float64        `json:"duration_s,omitempty"`
 	PointsCount   int            `json:"points_count,omitempty"`
 	RedactedCount int            `json:"redacted_count,omitempty"`
+	Truncated     bool           `json:"truncated,omitempty"`
 	BBox          *[4]float64    `json:"bbox,omitempty"`
 	Discovery     map[string]any `json:"discovery,omitempty"`
 }

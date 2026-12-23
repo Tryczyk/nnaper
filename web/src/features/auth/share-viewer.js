@@ -50,6 +50,7 @@ function renderBanner(data, onClose) {
     const parts = [];
     if (Number.isFinite(data.distance_km)) parts.push(`Dystans: ${data.distance_km.toFixed(1)} km`);
     if (Number.isFinite(data.points_count)) parts.push(`Punkty: ${data.points_count}`);
+    if (data.truncated) parts.push('Pokazano tylko początek śladu (limit punktów)');
     if (data.redacted_count > 0) parts.push(`Ukryte strefy prywatności: ${data.redacted_count}`);
     if (data.discovery && Number.isFinite(data.discovery.coverage_pct)) {
       parts.push(`Odkrycie: ${data.discovery.coverage_pct.toFixed(2)}%`);

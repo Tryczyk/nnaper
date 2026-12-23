@@ -1,3 +1,4 @@
+import { localDateString } from '../../core/local-date.js';
 import { escapeHtml } from '../../core/dom.js';
 import { escapeXml, haversineKm, sanitizeCsvCell } from '../../core/geo.js';
 
@@ -183,7 +184,7 @@ export function splitIntoContiguousSegments(points) {
   const segments = [];
   let currentSeg = [points[0]];
   let prevTime = points[0].timestamp ? Date.parse(points[0].timestamp) : NaN;
-  let prevDate = points[0].timestamp ? points[0].timestamp.slice(0, 10) : '';
+  let prevDate = points[0].timestamp ? localDateString(points[0].timestamp) : '';
 
   for (let i = 1; i < points.length; i++) {
     const prev = points[i - 1];
@@ -191,7 +192,7 @@ export function splitIntoContiguousSegments(points) {
     const currTime = curr.timestamp ? Date.parse(curr.timestamp) : NaN;
     const dtSec = Number.isNaN(prevTime) || Number.isNaN(currTime) ? 0 : Math.abs(currTime - prevTime) / 1000;
     const dKm = haversineKm(prev.lat, prev.lon, curr.lat, curr.lon);
-    const currDate = curr.timestamp ? curr.timestamp.slice(0, 10) : '';
+    const currDate = curr.timestamp ? localDateString(curr.timestamp) : '';
     const dateChanged = Boolean(prevDate && currDate && prevDate !== currDate);
 
     if (dateChanged || dtSec > 180 || dKm > 1.5 || (dtSec > 60 && dKm > 0.8)) {

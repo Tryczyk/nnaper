@@ -185,10 +185,10 @@ export async function runDiscoveryLiveTests({ API_BASE, httpRequest, runSuite, c
     });
   } finally {
     if (userBToken) {
-      try { await httpRequest('DELETE', '/api/auth/account', null, { Authorization: `Bearer ${userBToken}` }); } catch {}
+      try { await httpRequest('DELETE', '/api/auth/account', { current_password: 'TestPassword123!' }, { Authorization: `Bearer ${userBToken}` }); } catch {}
     }
     if (userCToken) {
-      try { await httpRequest('DELETE', '/api/auth/account', null, { Authorization: `Bearer ${userCToken}` }); } catch {}
+      try { await httpRequest('DELETE', '/api/auth/account', { current_password: 'TestPassword123!' }, { Authorization: `Bearer ${userCToken}` }); } catch {}
     }
   }
 }

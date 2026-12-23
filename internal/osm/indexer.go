@@ -70,20 +70,20 @@ type addressRecord struct {
 }
 
 type roadEdgeRecord struct {
-	osmWayID       int64
-	sourceNode     int64
-	targetNode     int64
-	oneway         int16
-	highway        string
-	name           string
-	roadRef        string
-	lengthM        float64
-	speedKMH       float64
-	durationS      float64
-	isRoundabout   bool
-	speedBumps     int
-	crossings      int
-	trafficSignals int
+	osmWayID         int64
+	sourceNode       int64
+	targetNode       int64
+	oneway           int16
+	highway          string
+	name             string
+	roadRef          string
+	lengthM          float64
+	speedKMH         float64
+	durationS        float64
+	isRoundabout     bool
+	speedBumps       int
+	crossings        int
+	trafficSignals   int
 	isIntersection   bool
 	accessRestricted bool
 	wkt              string

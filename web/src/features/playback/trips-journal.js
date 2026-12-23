@@ -1,6 +1,7 @@
 import { apiJson } from '../../core/api.js';
 import { escapeHtml, setModalOpen, showToast } from '../../core/dom.js';
 import { events, EVENTS } from '../../core/events.js';
+import { localDateString } from '../../core/local-date.js';
 import { getActiveProfileId, isAuthenticated } from '../auth/session.js';
 
 export function formatTripDuration(seconds) {
@@ -9,12 +10,6 @@ export function formatTripDuration(seconds) {
   const m = Math.floor((s % 3600) / 60);
   if (h > 0) return `${h} h ${m} min`;
   return `${Math.max(1, m)} min`;
-}
-
-export function extractTripDayUTC(startIso) {
-  const s = String(startIso || '');
-  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : '';
 }
 
 export function initTripsJournal(map) {
@@ -135,7 +130,7 @@ export function initTripsJournal(map) {
         });
 
         card.querySelector('.btn-trip-replay')?.addEventListener('click', () => {
-          const day = extractTripDayUTC(tr.start_time);
+          const day = tr.day || localDateString(tr.start_time);
           closeModal();
           events.emit(EVENTS.PLAYBACK_OPEN, {
             day,

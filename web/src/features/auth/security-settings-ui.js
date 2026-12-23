@@ -8,6 +8,8 @@ const SECURITY_EVENT_LABELS = {
   password_changed: 'Zmiana hasła',
   '2fa_enabled': 'Włączenie 2FA (TOTP)',
   '2fa_disabled': 'Wyłączenie 2FA (TOTP)',
+  password_reset_by_admin: 'Reset hasła przez administratora',
+  identity_check_failed: 'Nieudane potwierdzenie tożsamości',
   session_revoked: 'Unieważnienie sesji',
   account_exported: 'Eksport danych RODO'
 };

@@ -6,34 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"nnaper/internal/auth"
-)
 
-func openDatesTestPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	dbURL := os.Getenv("DB_URL")
-	if dbURL == "" {
-		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("PostgreSQL unavailable: %v", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		t.Skipf("PostgreSQL ping failed: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
-}
+	"nnaper/internal/testdb"
+)
 
 func authReq(method, target, userID string) *http.Request {
 	req := httptest.NewRequest(method, target, nil)
@@ -86,7 +65,7 @@ func TestHandleDatesAndTimeTreeGuards(t *testing.T) {
 }
 
 func TestDatesAndTimeTreeIsolation_DB(t *testing.T) {
-	pool := openDatesTestPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	svc := NewService(pool)
 
@@ -161,5 +140,42 @@ func TestDatesAndTimeTreeIsolation_DB(t *testing.T) {
 	_ = json.Unmarshal(recTime.Body.Bytes(), &timeTree)
 	if secs := timeTree["14"]["25"]; len(secs) != 1 || secs[0] != "36" {
 		t.Fatalf("expected 14:25:[36] in time tree, got %+v", timeTree)
+	}
+}
+
+// 22:30Z in June is already the next day in Warsaw; hours must follow the same zone.
+func TestDaysAndHoursFollowAppTimezone_DB(t *testing.T) {
+	pool := testdb.OpenInZone(t, "Europe/Warsaw")
+	ctx := context.Background()
+	svc := NewService(pool)
+
+	var userID, profileID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash) VALUES ($1, 'h') RETURNING user_id::text`,
+		fmt.Sprintf("dates_tz_%d", time.Now().UnixNano())).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE user_id = $1::uuid`, userID) })
+	if err := pool.QueryRow(ctx, `INSERT INTO profiles (user_id, name) VALUES ($1::uuid, 'car') RETURNING profile_id::text`, userID).Scan(&profileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO epochs (profile_id, timestamp, geom)
+		VALUES ($1::uuid, '2026-06-15T22:30:00Z', ST_SetSRID(ST_MakePoint(18.6, 54.3), 4326))`, profileID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	svc.HandleDatesTree(rec, authReq(http.MethodGet, "/api/dates-tree?profile_id="+profileID, userID))
+	var days map[string]map[string][]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &days)
+	if got := days["2026"]["06"]; len(got) != 1 || got[0] != "16" {
+		t.Fatalf("expected day 16, got %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	svc.HandleTimeTree(rec, authReq(http.MethodGet, "/api/time-tree?day=2026-06-16&profile_id="+profileID, userID))
+	var hours map[string]map[string][]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &hours)
+	if _, ok := hours["00"]["30"]; !ok {
+		t.Fatalf("expected 00:30, got %s", rec.Body.String())
 	}
 }

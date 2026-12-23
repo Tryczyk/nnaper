@@ -97,6 +97,10 @@ export function initSettingsModal() {
             <p class="settings-danger-desc">
               Usunięcie konta bezpowrotnie kasuje Twoje dane logowania, wszystkie profile oraz zapisane trasy GPS.
             </p>
+            <div class="settings-inline-form">
+              <input type="password" id="delete-account-password" placeholder="Aktualne hasło" autocomplete="current-password" aria-label="Aktualne hasło">
+              <input type="text" id="delete-account-code" placeholder="Kod 2FA (jeśli włączone)" autocomplete="one-time-code" aria-label="Kod 2FA lub kod zapasowy">
+            </div>
             <div class="settings-danger-actions">
               <button type="button" id="btn-delete-account" class="export-btn-danger settings-delete-btn">
                 Usuń konto
@@ -310,6 +314,13 @@ export function initSettingsModal() {
       window.alert('Musisz być zalogowany, aby usunąć konto.');
       return;
     }
+    const passwordEl = modal.querySelector('#delete-account-password');
+    const codeEl = modal.querySelector('#delete-account-code');
+    if (!passwordEl?.value) {
+      window.alert('Podaj aktualne hasło, aby usunąć konto.');
+      passwordEl?.focus();
+      return;
+    }
     if (!window.confirm('Czy na pewno chcesz BEZPOWROTNIE usunąć swoje konto oraz WSZYSTKIE profile i trasy GPS?\n\nTej operacji NIE MOŻNA cofnąć!')) {
       return;
     }
@@ -319,12 +330,14 @@ export function initSettingsModal() {
       btn.textContent = 'Usuwanie konta...';
     }
     try {
-      await deleteUserAccount();
+      await deleteUserAccount(passwordEl.value, codeEl?.value.trim() || '');
       close();
       window.alert('Twoje konto oraz wszystkie dane zostały bezpowrotnie usunięte.');
     } catch (err) {
       window.alert(`Błąd usuwania konta: ${err.message}`);
     } finally {
+      passwordEl.value = '';
+      if (codeEl) codeEl.value = '';
       if (btn) {
         btn.disabled = false;
         btn.textContent = 'Usuń konto';

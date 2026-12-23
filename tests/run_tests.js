@@ -252,7 +252,7 @@ function httpRequest(method, urlPath, body = null, headers = {}) {
     } finally {
       if (testToken) {
         try {
-          await httpRequest('DELETE', '/api/auth/account', null, { Authorization: `Bearer ${testToken}` });
+          await httpRequest('DELETE', '/api/auth/account', { current_password: 'TestPassword123!' }, { Authorization: `Bearer ${testToken}` });
         } catch {}
       }
     }

@@ -303,9 +303,23 @@ paths:
         - BearerAuth: []
         - CookieSessionAuth: []
           CSRFHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password]
+              properties:
+                current_password: { type: string, format: password }
+                code: { type: string, description: Kod TOTP lub zapasowy; wymagany, gdy konto ma włączone 2FA }
       responses:
         '200':
           description: Konto zostało usunięte
+        '400':
+          description: Brak treści JSON
+        '403':
+          description: Nieprawidłowe hasło albo kod 2FA
 
   /api/auth/profiles:
     get:
@@ -367,7 +381,7 @@ paths:
         '200':
           description: Paczka została już wcześniej dostarczona (`duplicate=true`, `inserted=0`)
         '400':
-          description: Błąd walidacji paczki lub współrzędnych
+          description: Błąd walidacji; `invalid_points` zawiera indeksy wadliwych punktów, które klient może usunąć i ponowić resztę
         '404':
           description: Profil nie istnieje lub nie należy do użytkownika
         '413':

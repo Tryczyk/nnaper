@@ -11,14 +11,14 @@ import (
 )
 
 func (m *Manager) persistenceLoop() {
-	defer m.wg.Done()
+	defer m.persistWG.Done()
 	for job := range m.persistCh {
 		m.persistJobToDB(job)
 	}
 }
 
 func (m *Manager) enqueuePersistLocked(job *JobRecord, force bool) {
-	if m.pool == nil || job == nil || job.UserID == "" {
+	if m.pool == nil || m.persistDone || job == nil || job.UserID == "" {
 		return
 	}
 	if !force {

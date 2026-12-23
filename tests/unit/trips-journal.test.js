@@ -7,7 +7,6 @@ vi.mock('../../web/src/features/auth/session.js', () => ({
 
 import { events, EVENTS } from '../../web/src/core/events.js';
 import {
-  extractTripDayUTC,
   formatTripDuration,
   initTripsJournal
 } from '../../web/src/features/playback/trips-journal.js';
@@ -22,10 +21,9 @@ describe('playback/trips-journal', () => {
     document.body.innerHTML = '';
   });
 
-  it('formats durations and extracts UTC day from timestamps', () => {
+  it('formats durations', () => {
     expect(formatTripDuration(45)).toBe('1 min');
     expect(formatTripDuration(3900)).toBe('1 h 5 min');
-    expect(extractTripDayUTC('2026-06-15T23:50:00Z')).toBe('2026-06-15');
   });
 
   it('renders fetched trips and wires zoom, replay and delete actions', async () => {

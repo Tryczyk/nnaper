@@ -57,7 +57,7 @@ func (s *Service) HandleDeleteEpochsDay(w http.ResponseWriter, r *http.Request) 
 			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy format daty. Oczekiwano YYYY-MM-DD lub None.")
 			return
 		}
-		whereTime = fmt.Sprintf("timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND timestamp < (($%d::date + 1)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg)
+		whereTime = fmt.Sprintf("timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND timestamp < (($%d::date + 1)::timestamp AT TIME ZONE nnaper_tz())", nextArg, nextArg)
 		args = append(args, day)
 		nextArg++
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
+	"nnaper/internal/apptz"
 	"nnaper/migrations"
 )
 
@@ -27,6 +28,10 @@ func Connect(ctx context.Context, connString string) (*DB, error) {
 		return nil, fmt.Errorf("błąd parsowania DB_URL: %w", err)
 	}
 
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	cfg.ConnConfig.RuntimeParams["nnaper.tz"] = apptz.Location().String()
 	cfg.MaxConns = 32
 	cfg.MinConns = 4
 	cfg.MaxConnLifetime = 30 * time.Minute
@@ -76,6 +81,22 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 
 	gooseMu.Lock()
 	defer gooseMu.Unlock()
+
+	// Blokada w bazie: kilka procesów (repliki, równoległe pakiety testów) nie migruje schematu naraz.
+	lockConn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("db migrations: %w", err)
+	}
+	defer lockConn.Release()
+	const migrationLockKey = 0x6e6e61706572 // "nnaper"
+	if _, err := lockConn.Exec(ctx, `SELECT pg_advisory_lock($1)`, int64(migrationLockKey)); err != nil {
+		return fmt.Errorf("db migrations lock: %w", err)
+	}
+	defer func() {
+		if _, err := lockConn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, int64(migrationLockKey)); err != nil {
+			log.Printf("[DB WARNING] Failed releasing migration lock: %v", err)
+		}
+	}()
 
 	sqlDB := stdlib.OpenDBFromPool(pool)
 	defer func() {

@@ -306,6 +306,12 @@ body {
 }
 
 @media (max-width: 920px) and (max-height: 500px) {
+  #btn-search-submit,
+  #btn-search-open-planner,
+  #btn-search-open-live {
+    min-height: 44px;
+  }
+
   #menu,
   #menu-right,
   #route-planner-panel,
@@ -332,4 +338,11 @@ body {
     padding-right: env(safe-area-inset-right);
     overflow-y: auto;
   }
+}
+
+/* clip zamiast hidden: panele wysunięte poza ekran nie poszerzają dokumentu,
+   a fokus na ukrytym polu nie przewija całej strony w bok. */
+body {
+  position: relative;
+  overflow: clip;
 }

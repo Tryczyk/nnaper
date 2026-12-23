@@ -208,10 +208,10 @@ func buildAlternativeRoutes(
 	variants = append(variants, toAlternativeVariant(primaryID, primaryLabel, primary, cams))
 
 	type candidateSpec struct {
-		id         string
-		label      string
-		prefs      RoutePreferences
-		avoidPts   []AvoidPoint
+		id       string
+		label    string
+		prefs    RoutePreferences
+		avoidPts []AvoidPoint
 	}
 	candidates := []candidateSpec{
 		{

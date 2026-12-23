@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net"
@@ -17,7 +19,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"nnaper/internal/apptz"
 	"nnaper/internal/auth"
 	"nnaper/internal/canard"
 	"nnaper/internal/config"
@@ -42,6 +46,9 @@ func main() {
 	log.Println("[NNAPER] Inicjalizacja serwera Go...")
 
 	cfg := config.LoadConfig()
+	if err := apptz.Set(cfg.AppTimezone); err != nil {
+		log.Fatalf("[NNAPER FATAL] Nieprawidłowa strefa APP_TIMEZONE=%q: %v", cfg.AppTimezone, err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -53,6 +60,15 @@ func main() {
 	}
 	defer database.Close()
 	log.Println("[NNAPER] Połączenie z PostgreSQL oraz migracje schematu zakończone pomyślnie.")
+
+	if len(os.Args) > 1 {
+		if err := runCommand(ctx, database.Pool, os.Args[1:]); err != nil {
+			log.Printf("[NNAPER] %v", err)
+			database.Close()
+			os.Exit(1)
+		}
+		return
+	}
 
 	// Inicjalizacja serwisów domenowych
 	tilesService := tiles.NewService(database.Pool)
@@ -147,6 +163,7 @@ func main() {
 	liveTileLimiter := httpx.NewRateLimiter(480, 120)
 	refreshLimiter := httpx.NewRateLimiter(6, 3)
 	uploadLimiter := httpx.NewRateLimiter(12, 4)
+	telemetryLimiter := httpx.NewRateLimiter(60, 20)
 	exportLimiter := httpx.NewRateLimiter(24, 10)
 
 	appLogger := httpx.NewLogger(cfg.LogFormat)
@@ -284,10 +301,10 @@ func main() {
 			protected.Post("/auth/avatar", authService.HandleAvatar)
 			protected.Delete("/auth/avatar", authService.HandleAvatar)
 			protected.Post("/auth/logout", authService.HandleLogout)
-			protected.Post("/auth/password/change", authService.HandleChangePassword)
+			protected.With(authLimiter.Middleware).Post("/auth/password/change", authService.HandleChangePassword)
 			protected.Post("/auth/2fa/setup", authService.Handle2FASetup)
 			protected.Post("/auth/2fa/enable", authService.Handle2FAEnable)
-			protected.Post("/auth/2fa/disable", authService.Handle2FADisable)
+			protected.With(authLimiter.Middleware).Post("/auth/2fa/disable", authService.Handle2FADisable)
 			protected.Get("/auth/security-log", authService.HandleSecurityLog)
 			protected.Get("/auth/sessions", authService.HandleListSessions)
 			protected.Delete("/auth/sessions/{session_id}", authService.HandleRevokeSession)
@@ -295,7 +312,7 @@ func main() {
 			protected.Post("/auth/profiles", authService.HandleCreateProfile)
 			protected.Delete("/auth/profiles/{profile_id}", authService.HandleDeleteProfile)
 			protected.With(exportLimiter.Middleware).Get("/auth/account/export", authService.HandleExportAccount)
-			protected.Delete("/auth/account", authService.HandleDeleteAccount)
+			protected.With(authLimiter.Middleware).Delete("/auth/account", authService.HandleDeleteAccount)
 			protected.Get("/auth/settings", authService.HandleUpdateSettings)
 			protected.Put("/auth/settings", authService.HandleUpdateSettings)
 			protected.Post("/auth/settings", authService.HandleUpdateSettings)
@@ -330,7 +347,7 @@ func main() {
 			protected.Get("/playback-day", epochsService.HandlePlaybackDay)
 			protected.Get("/trips", epochsService.HandleListTrips)
 			protected.Delete("/trips", epochsService.HandleDeleteTrip)
-			protected.With(uploadLimiter.Middleware).Post("/v1/telemetry/ingest", epochsService.HandleMobileTelemetryIngest)
+			protected.With(telemetryLimiter.Middleware).Post("/v1/telemetry/ingest", epochsService.HandleMobileTelemetryIngest)
 
 			// Eksport danych (używany w panelu Playback)
 			protected.With(exportLimiter.Middleware).Get("/export-data", exportService.HandleExportData)
@@ -413,6 +430,28 @@ func main() {
 	}
 
 	log.Println("[NNAPER] Serwer zatrzymany.")
+}
+
+// runCommand obsługuje polecenia administracyjne uruchamiane z linii poleceń serwera.
+func runCommand(ctx context.Context, pool *pgxpool.Pool, args []string) error {
+	const usage = "użycie: nnaper-server reset-password [--disable-2fa] <nazwa użytkownika lub e-mail>"
+	if args[0] != "reset-password" {
+		return fmt.Errorf("nieznane polecenie %q; %s", args[0], usage)
+	}
+	fs := flag.NewFlagSet("reset-password", flag.ContinueOnError)
+	disable2FA := fs.Bool("disable-2fa", false, "wyłącz także 2FA")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New(usage)
+	}
+	username, password, err := auth.AdminResetPassword(ctx, pool, fs.Arg(0), *disable2FA)
+	if err != nil {
+		return fmt.Errorf("reset hasła: %w", err)
+	}
+	fmt.Printf("Hasło tymczasowe użytkownika %s: %s\nWszystkie sesje zostały wylogowane. Zmień hasło po zalogowaniu.\n", username, password)
+	return nil
 }
 
 func authorizeDiagnosticsRequest(r *http.Request, expectedToken string) bool {

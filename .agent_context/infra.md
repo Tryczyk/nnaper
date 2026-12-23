@@ -13,3 +13,6 @@
 - 2026-12-09: Skonfigurowano synchronizację kontekstu między komputerami przez `C:\sync\napper\` (junctions + hardlink + `.git/info/exclude`).
 - 2026-12-18: Przełączono konfigurację i artefakty OSM/PMTiles/OSRM na całą Polskę (`poland.*`), naprawiono CSP pod same-origin Caddy oraz miniatury herbów Wikimedia, dodano szablony produkcyjne (`docker-compose.prod.yml`, `Caddyfile.prod`), PWA oraz konfigurację Capacitor i OpenAPI 3.1.
 - 2026-12-23: Zastąpiono dowiązania Syncthinga (`.agent_state.md`, `.antigravity`, `.agent_context`) fizycznymi plikami śledzonymi w repozytorium git i dodano `AGENTS.md` w katalogu głównym (`graphify-out` pozostaje poza gitem w `.git/info/exclude`).
+- 2026-12-24: obraz API na `debian:trixie-slim` z `pyosmium` (`internal/osm/updater_tool.go`); `osm_data` w prod zapisywalne. `osrm/entrypoint.sh` buduje nowy graf w tle i podmienia go po zmianie PBF. PMTiles tylko przez `PMTILES_REBUILD_IF_STALE=true`.
+- 2026-12-24: CI: PostGIS z `NNAPER_REQUIRE_DB=1`, `gofmt`, `govulncheck`, `npm audit`, test aktualizacji OSM w obrazie, Playwright `@smoke` na `docker-compose.smoke.yml` (pusta baza). Dodano Dependabot.
+- 2026-12-24: `Caddyfile.prod` ma nagłówki cache jak `Caddyfile`; Compose przekazuje `GLOBAL_*`, `APP_TIMEZONE`, `LEGAL_*`. Usunięto `AISSTREAM_API_KEY`.

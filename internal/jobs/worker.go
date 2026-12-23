@@ -171,7 +171,7 @@ func (m *Manager) refreshProfileStats(profileID string) {
 		ordered AS (
 			SELECT
 				pt,
-				LAG(pt) OVER (PARTITION BY (timestamp AT TIME ZONE 'UTC')::date ORDER BY timestamp ASC) AS prev_pt
+				LAG(pt) OVER (PARTITION BY (timestamp AT TIME ZONE nnaper_tz())::date ORDER BY timestamp ASC) AS prev_pt
 			FROM filtered
 		),
 		fallback_dist AS (
@@ -191,7 +191,7 @@ func (m *Manager) refreshProfileStats(profileID string) {
 		agg AS (
 			SELECT
 				count(*) AS epochs_count,
-				count(DISTINCT (timestamp AT TIME ZONE 'UTC')::date) AS days_count,
+				count(DISTINCT (timestamp AT TIME ZONE nnaper_tz())::date) AS days_count,
 				COALESCE(round(max(speed_kmh)::numeric, 2), 0) AS max_speed_kmh,
 				COALESCE(round(avg(speed_kmh)::numeric, 2), 0) AS avg_speed_kmh,
 				COALESCE(round((sum(ST_Length(geom_line::geography)) / 1000.0)::numeric, 2), 0) AS snapped_km,

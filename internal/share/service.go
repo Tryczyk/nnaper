@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -13,17 +12,30 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 
 	"nnaper/internal/auth"
+	"nnaper/internal/cache"
 	"nnaper/internal/httpx"
 )
 
+const maxSharePoints = 50000
+
 type Service struct {
 	pool *pgxpool.Pool
+
+	// Publiczny link odkryć nie wymaga logowania, więc jego kosztowne sumy są cache'owane.
+	discoveryCache *cache.LRU[map[string]any]
+	networkCache   *cache.LRU[float64]
+	sf             singleflight.Group
 }
 
 func NewService(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool}
+	return &Service{
+		pool:           pool,
+		discoveryCache: cache.NewLRU[map[string]any](1024, 0, 5*time.Minute, nil),
+		networkCache:   cache.NewLRU[float64](1, 0, time.Hour, nil),
+	}
 }
 
 func requireUserID(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -365,35 +377,12 @@ func (s *Service) HandleGetPublicShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if scope == "discovery" {
-		var visitedEdges int64
-		var visitedMeters float64
-		if profileID != nil && *profileID != "" {
-			_ = s.pool.QueryRow(ctx, `
-				SELECT COUNT(*), COALESCE(SUM(e.length_m), 0)
-				FROM profile_road_coverage c
-				JOIN osm_road_edges e ON e.edge_id = c.edge_id
-				WHERE c.profile_id = $1::uuid
-			`, *profileID).Scan(&visitedEdges, &visitedMeters)
-		} else {
-			_ = s.pool.QueryRow(ctx, `
-				SELECT COUNT(*), COALESCE(SUM(e.length_m), 0)
-				FROM user_road_coverage c
-				JOIN osm_road_edges e ON e.edge_id = c.edge_id
-				WHERE c.user_id = $1::uuid
-			`, userID).Scan(&visitedEdges, &visitedMeters)
+		stats, err := s.discoveryStats(ctx, userID, profileID)
+		if err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd odczytu statystyk odkrycia.", err)
+			return
 		}
-		var totalMeters float64
-		_ = s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(length_m), 0) FROM osm_road_edges`).Scan(&totalMeters)
-		pct := 0.0
-		if totalMeters > 0 {
-			pct = math.Round((visitedMeters/totalMeters)*10000) / 100
-		}
-		out.Discovery = map[string]any{
-			"visited_edges":  visitedEdges,
-			"visited_km":     math.Round((visitedMeters/1000.0)*100) / 100,
-			"total_km":       math.Round((totalMeters/1000.0)*100) / 100,
-			"coverage_pct":   pct,
-		}
+		out.Discovery = stats
 		httpx.WriteJSON(w, http.StatusOK, out)
 		return
 	}
@@ -419,8 +408,8 @@ func (s *Service) HandleGetPublicShare(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowe parametry udostępnienia.")
 			return
 		}
-		args = append(args, d, d.Add(24*time.Hour))
-		conds = append(conds, fmt.Sprintf("e.timestamp >= $%d AND e.timestamp < $%d", len(args)-1, len(args)))
+		args = append(args, d.Format("2006-01-02"))
+		conds = append(conds, fmt.Sprintf("e.timestamp >= ($%[1]d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < (($%[1]d::date + 1)::timestamp AT TIME ZONE nnaper_tz())", len(args)))
 	} else {
 		t1, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(params["start_time"]))
 		t2, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(params["end_time"]))
@@ -434,8 +423,8 @@ func (s *Service) HandleGetPublicShare(w http.ResponseWriter, r *http.Request) {
 		JOIN profiles p ON p.profile_id = e.profile_id
 		WHERE %s
 		ORDER BY e.timestamp ASC, e.epoch_id ASC
-		LIMIT 50000
-	`, strings.Join(conds, " AND "))
+		LIMIT %d
+	`, strings.Join(conds, " AND "), maxSharePoints+1)
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd ładowania udostępnionej trasy.", err)
@@ -446,9 +435,19 @@ func (s *Service) HandleGetPublicShare(w http.ResponseWriter, r *http.Request) {
 	pts := make([]ShareTrackPoint, 0, 512)
 	for rows.Next() {
 		var pt ShareTrackPoint
-		if err := rows.Scan(&pt.Timestamp, &pt.Lat, &pt.Lon); err == nil {
-			pts = append(pts, pt)
+		if err := rows.Scan(&pt.Timestamp, &pt.Lat, &pt.Lon); err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd odczytu udostępnionej trasy.", err)
+			return
 		}
+		pts = append(pts, pt)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd odczytu udostępnionej trasy.", err)
+		return
+	}
+	if len(pts) > maxSharePoints {
+		pts = pts[:maxSharePoints]
+		out.Truncated = true
 	}
 
 	segs, visibleCnt, redactedCnt, distKM, durS, bbox := FilterPointsOutsidePrivacyZones(pts, zones)

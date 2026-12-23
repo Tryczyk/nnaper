@@ -14,7 +14,7 @@ const VIEWPORTS = [
 
 test.describe('Responsive viewports and Offline mode resilience', () => {
   for (const vp of VIEWPORTS) {
-    test(`layout fits without horizontal overflow at ${vp.name} (${vp.width}x${vp.height})`, async ({ page }) => {
+    test(`@smoke layout fits without horizontal overflow at ${vp.name} (${vp.width}x${vp.height})`, async ({ page }) => {
       const guards = attachStrictGuards(page);
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await openAppHome(page);

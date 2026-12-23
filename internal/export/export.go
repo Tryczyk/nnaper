@@ -70,7 +70,7 @@ func buildScopeFilter(
 				if _, ok := httpx.ParseDateYYYYMMDD(dayStr); !ok {
 					return scopeFilter{}, fmt.Errorf("nieprawidłowa data dnia (wymagany format YYYY-MM-DD)")
 				}
-				whereClauses = append(whereClauses, fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg))
+				whereClauses = append(whereClauses, fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE nnaper_tz())", nextArg, nextArg))
 				params = append(params, dayStr)
 				nextArg++
 			}
@@ -80,7 +80,7 @@ func buildScopeFilter(
 			return scopeFilter{}, fmt.Errorf("nieprawidłowy rok lub miesiąc")
 		}
 		startDate := fmt.Sprintf("%04d-%02d-01", year, month)
-		whereClauses = append(whereClauses, fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < ((($%d::date + INTERVAL '1 month')::date)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg))
+		whereClauses = append(whereClauses, fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < ((($%d::date + INTERVAL '1 month')::date)::timestamp AT TIME ZONE nnaper_tz())", nextArg, nextArg))
 		params = append(params, startDate)
 		nextArg++
 	case "year":
@@ -88,7 +88,7 @@ func buildScopeFilter(
 			return scopeFilter{}, fmt.Errorf("nieprawidłowy rok")
 		}
 		startDate := fmt.Sprintf("%04d-01-01", year)
-		whereClauses = append(whereClauses, fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < ((($%d::date + INTERVAL '1 year')::date)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg))
+		whereClauses = append(whereClauses, fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < ((($%d::date + INTERVAL '1 year')::date)::timestamp AT TIME ZONE nnaper_tz())", nextArg, nextArg))
 		params = append(params, startDate)
 		nextArg++
 	case "days", "custom", "active":
@@ -118,7 +118,7 @@ func buildScopeFilter(
 		}
 		var conds []string
 		if len(validDates) > 0 {
-			conds = append(conds, fmt.Sprintf("(e.timestamp AT TIME ZONE 'UTC')::date = ANY($%d::date[])", nextArg))
+			conds = append(conds, fmt.Sprintf("(e.timestamp AT TIME ZONE nnaper_tz())::date = ANY($%d::date[])", nextArg))
 			params = append(params, validDates)
 			nextArg++
 		}
@@ -141,7 +141,7 @@ func buildScopeFilter(
 				if _, ok := httpx.ParseDateYYYYMMDD(dayStr); !ok {
 					return scopeFilter{}, fmt.Errorf("nieprawidłowa data dnia")
 				}
-				whereClauses = append(whereClauses, fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE 'UTC')", nextArg, nextArg))
+				whereClauses = append(whereClauses, fmt.Sprintf("e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < (($%d::date + 1)::timestamp AT TIME ZONE nnaper_tz())", nextArg, nextArg))
 				params = append(params, dayStr)
 				nextArg++
 			}

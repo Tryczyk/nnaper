@@ -21,7 +21,7 @@ services:
     volumes:
       - nnaper_uploads:/app/uploads
       - ./data:/app/data
-      - ./osm_data:/app/osm_data:ro
+      - ./osm_data:/app/osm_data
       - ./init_db.sql:/app/init_db.sql:ro
 
   osrm:

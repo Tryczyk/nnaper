@@ -6,16 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"nnaper/internal/auth"
-	"nnaper/internal/db"
+
+	"nnaper/internal/testdb"
 )
 
 func reqWithUser(method, target, body, userID string) *http.Request {
@@ -91,35 +90,8 @@ func TestSavedAuthAndParamGuards(t *testing.T) {
 	}
 }
 
-func openSavedTestPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	dbURL := os.Getenv("DB_URL")
-	if dbURL == "" {
-		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("PostgreSQL unavailable: %v", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		t.Skipf("PostgreSQL ping failed: %v", err)
-	}
-	var exists *string
-	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.user_saved_places')::text`).Scan(&exists); err != nil || exists == nil {
-		if mErr := (&db.DB{Pool: pool}).RunMigrations(ctx); mErr != nil {
-			pool.Close()
-			t.Fatalf("RunMigrations failed: %v", mErr)
-		}
-	}
-	t.Cleanup(pool.Close)
-	return pool
-}
-
 func TestSavedPlacesAndRoutesCRUD_Isolation_DB(t *testing.T) {
-	pool := openSavedTestPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 

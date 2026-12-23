@@ -4,6 +4,9 @@ const DB_NAME = 'nnaper_mobile_telemetry';
 const STORE_NAME = 'batches';
 const DB_VERSION = 1;
 
+// Statusy, których ponawianie tej samej paczki nie naprawi. Paczka jest odkładana (failed), nie kasowana.
+const PERMANENT_STATUSES = new Set([400, 404, 409, 413, 422]);
+
 export function generateClientBatchId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -33,17 +36,19 @@ function openTelemetryDB() {
   });
 }
 
+function byCreatedAt(a, b) {
+  return (a.created_at || 0) - (b.created_at || 0);
+}
+
 function createMemoryBackingStore() {
   const map = new Map();
   return {
-    async put(batch) {
-      map.set(batch.client_batch_id, structuredClone ? structuredClone(batch) : { ...batch, points: [...batch.points] });
-    },
-    async delete(id) {
-      map.delete(id);
+    async replace(removeIds, putBatches) {
+      removeIds.forEach((id) => map.delete(id));
+      putBatches.forEach((b) => map.set(b.client_batch_id, { ...b, points: b.points.map((p) => ({ ...p })) }));
     },
     async getAll() {
-      return Array.from(map.values()).sort((a, b) => a.created_at - b.created_at);
+      return Array.from(map.values()).sort(byCreatedAt);
     }
   };
 }
@@ -60,24 +65,18 @@ function createIdbBackingStore() {
   }
 
   return {
-    async put(batch) {
+    // Jedna transakcja: scalenie lub podział paczki nigdy nie gubi punktów przy zamknięciu aplikacji.
+    async replace(removeIds, putBatches) {
       const db = await getDb();
-      if (!db) return fallback.put(batch);
+      if (!db) return fallback.replace(removeIds, putBatches);
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(batch);
+        const store = tx.objectStore(STORE_NAME);
+        removeIds.forEach((id) => store.delete(id));
+        putBatches.forEach((b) => store.put(b));
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
-      });
-    },
-    async delete(id) {
-      const db = await getDb();
-      if (!db) return fallback.delete(id);
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).delete(id);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
       });
     },
     async getAll() {
@@ -86,11 +85,7 @@ function createIdbBackingStore() {
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const req = tx.objectStore(STORE_NAME).getAll();
-        req.onsuccess = () => {
-          const rows = Array.isArray(req.result) ? req.result : [];
-          rows.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
-          resolve(rows);
-        };
+        req.onsuccess = () => resolve((Array.isArray(req.result) ? req.result : []).sort(byCreatedAt));
         req.onerror = () => reject(req.error);
       });
     }
@@ -108,25 +103,35 @@ async function defaultSendBatch(batch) {
   });
 }
 
-export function createOfflineTelemetryQueue({ maxBatchSize = 500, sendBatch = defaultSendBatch } = {}) {
+function countPoints(batches) {
+  return batches.reduce((acc, b) => acc + (Array.isArray(b.points) ? b.points.length : 0), 0);
+}
+
+export function createOfflineTelemetryQueue({
+  maxBatchSize = 500,
+  sendBatch = defaultSendBatch,
+  getOwnerId = () => ''
+} = {}) {
   const store = createIdbBackingStore();
+  const batchLimit = Math.max(1, Math.min(5000, Number(maxBatchSize) || 500));
   let flushing = false;
 
-  async function enqueuePoints(profileId, points) {
+  // Paczki sprzed wprowadzenia user_id traktujemy jako należące do bieżącego konta.
+  const isOwn = (b) => !b.user_id || b.user_id === (getOwnerId() || '');
+
+  async function enqueuePoints(profileId, points, ownerId = getOwnerId()) {
     if (!profileId || !Array.isArray(points) || points.length === 0) return [];
-    const safeLimit = Math.max(1, Math.min(5000, Number(maxBatchSize) || 500));
     const created = [];
-    for (let i = 0; i < points.length; i += safeLimit) {
-      const slice = points.slice(i, i + safeLimit);
-      const batch = {
+    for (let i = 0; i < points.length; i += batchLimit) {
+      created.push({
         client_batch_id: generateClientBatchId(),
+        user_id: ownerId || '',
         profile_id: profileId,
         created_at: Date.now() + i,
-        points: slice
-      };
-      await store.put(batch);
-      created.push(batch);
+        points: points.slice(i, i + batchLimit)
+      });
     }
+    await store.replace([], created);
     return created;
   }
 
@@ -134,44 +139,121 @@ export function createOfflineTelemetryQueue({ maxBatchSize = 500, sendBatch = de
     return store.getAll();
   }
 
+  async function listReady() {
+    return (await listBatches()).filter((b) => isOwn(b) && !b.failed);
+  }
+
+  async function listFailed() {
+    return (await listBatches()).filter((b) => isOwn(b) && b.failed);
+  }
+
   async function getPendingCount() {
-    const batches = await listBatches();
-    return batches.reduce((acc, b) => acc + (Array.isArray(b.points) ? b.points.length : 0), 0);
+    return countPoints(await listReady());
+  }
+
+  async function getFailedCount() {
+    return countPoints(await listFailed());
+  }
+
+  // Scala drobne paczki. Paczka już raz wysyłana zachowuje client_batch_id (idempotentne ponowienie).
+  async function coalesce() {
+    const groups = new Map();
+    for (const b of await listReady()) {
+      if (b.attempted) continue;
+      const key = `${b.user_id || ''}|${b.profile_id}`;
+      const list = groups.get(key) || [];
+      const last = list[list.length - 1];
+      if (last && last.size + b.points.length <= batchLimit) {
+        last.items.push(b);
+        last.size += b.points.length;
+      } else {
+        list.push({ items: [b], size: b.points.length });
+      }
+      groups.set(key, list);
+    }
+    for (const list of groups.values()) {
+      for (const { items } of list) {
+        if (items.length < 2) continue;
+        await store.replace(
+          items.map((b) => b.client_batch_id),
+          [{ ...items[0], client_batch_id: generateClientBatchId(), points: items.flatMap((b) => b.points) }]
+        );
+      }
+    }
   }
 
   async function flush() {
-    if (flushing) {
-      return { sentBatches: 0, sentPoints: 0, droppedBatches: 0, remainingPoints: await getPendingCount() };
-    }
-    flushing = true;
-    let sentBatches = 0;
-    let sentPoints = 0;
-    let droppedBatches = 0;
-
-    try {
-      const batches = await listBatches();
-      for (const batch of batches) {
-        try {
-          await sendBatch(batch);
-          await store.delete(batch.client_batch_id);
-          sentBatches++;
-          sentPoints += Array.isArray(batch.points) ? batch.points.length : 0;
-        } catch (err) {
-          // Permanent validation error (400/422) drops only the broken batch; 401/5xx/network stops & keeps client_batch_id for idempotent retry.
-          if (err?.status === 400 || err?.status === 422) {
-            await store.delete(batch.client_batch_id);
-            droppedBatches++;
-            continue;
-          }
-          break;
+    const result = { sentBatches: 0, sentPoints: 0, droppedBatches: 0, droppedPoints: 0 };
+    if (!flushing) {
+      flushing = true;
+      try {
+        await coalesce();
+        for (const queued of await listReady()) {
+          if (!(await sendOne(queued, result))) break;
         }
+      } finally {
+        flushing = false;
       }
-      const remainingPoints = await getPendingCount();
-      return { sentBatches, sentPoints, droppedBatches, remainingPoints };
-    } finally {
-      flushing = false;
+    }
+    return { ...result, remainingPoints: await getPendingCount(), failedPoints: await getFailedCount() };
+  }
+
+  // Zwraca false, gdy błąd jest przejściowy (sieć, 401, 429, 5xx) i trzeba przerwać wysyłkę.
+  async function sendOne(queued, result) {
+    let batch = { ...queued, attempted: true };
+    if (!queued.attempted) await store.replace([], [batch]);
+
+    for (;;) {
+      try {
+        await sendBatch(batch);
+        await store.replace([batch.client_batch_id], []);
+        result.sentBatches++;
+        result.sentPoints += batch.points.length;
+        return true;
+      } catch (err) {
+        if (!PERMANENT_STATUSES.has(err?.status)) return false;
+
+        const invalid = new Set(Array.isArray(err?.data?.invalid_points) ? err.data.invalid_points : []);
+        const valid = batch.points.filter((_, i) => !invalid.has(i));
+        if (valid.length > 0 && valid.length < batch.points.length) {
+          // Serwer wskazał wadliwe punkty: usuwamy tylko je i wysyłamy resztę.
+          result.droppedPoints += batch.points.length - valid.length;
+          const next = { ...batch, client_batch_id: generateClientBatchId(), points: valid };
+          await store.replace([batch.client_batch_id], [next]);
+          batch = next;
+          continue;
+        }
+        await store.replace([], [{ ...batch, failed: true, error: String(err?.message || ''), status: err.status }]);
+        result.droppedBatches++;
+        return true;
+      }
     }
   }
 
-  return { enqueuePoints, listBatches, getPendingCount, flush };
+  // Przenosi odłożone paczki do wskazanego profilu i przywraca je do wysyłki.
+  async function retryFailed(profileId, ownerId = getOwnerId()) {
+    const failed = await listFailed();
+    if (!profileId || failed.length === 0) return 0;
+    await store.replace(
+      failed.map((b) => b.client_batch_id),
+      failed.map((b) => ({
+        client_batch_id: generateClientBatchId(),
+        user_id: ownerId || '',
+        profile_id: profileId,
+        created_at: b.created_at,
+        points: b.points
+      }))
+    );
+    return countPoints(failed);
+  }
+
+  async function discardFailed() {
+    const failed = await listFailed();
+    await store.replace(failed.map((b) => b.client_batch_id), []);
+    return countPoints(failed);
+  }
+
+  return {
+    enqueuePoints, listBatches, getPendingCount, getFailedCount, flush, retryFailed, discardFailed
+  };
 }

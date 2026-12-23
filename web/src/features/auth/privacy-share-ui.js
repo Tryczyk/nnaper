@@ -1,3 +1,4 @@
+import { localDateString } from '../../core/local-date.js';
 import { apiJson } from '../../core/api.js';
 import { getActiveProfileId, isAuthenticated } from './session.js';
 
@@ -14,6 +15,17 @@ function buildPublicShareUrl(token) {
   }
   const base = `${window.location.origin}${window.location.pathname}`;
   return `${base}?share=${encodeURIComponent(token)}`;
+}
+
+export function buildShareParams(scope, date) {
+  if (scope === 'day') return { day: date };
+  if (scope === 'trip') {
+    return {
+      start_time: new Date(`${date}T00:00:00`).toISOString(),
+      end_time: new Date(`${date}T23:59:59.999`).toISOString()
+    };
+  }
+  return {};
 }
 
 export function buildPrivacyAndShareSectionsHtml() {
@@ -92,7 +104,7 @@ export function initPrivacyShareSettings(modal) {
     const needsDate = scopeSelect.value === 'day' || scopeSelect.value === 'trip';
     dateInput.style.display = needsDate ? '' : 'none';
     if (needsDate && !dateInput.value) {
-      dateInput.value = new Date().toISOString().slice(0, 10);
+      dateInput.value = localDateString();
     }
   };
   scopeSelect?.addEventListener('change', syncDateVisibility);
@@ -265,10 +277,8 @@ export function initPrivacyShareSettings(modal) {
     const scope = scopeSelect?.value || 'discovery';
     const label = modal.querySelector('#share-link-label')?.value.trim() || '';
     const ttl_hours = Number(modal.querySelector('#share-link-ttl')?.value || 168);
-    const dateVal = dateInput?.value || new Date().toISOString().slice(0, 10);
-    const params = scope === 'day'
-      ? { date: dateVal }
-      : (scope === 'trip' ? { from: `${dateVal}T00:00:00Z`, to: `${dateVal}T23:59:59Z` } : {});
+    const dateVal = dateInput?.value || localDateString();
+    const params = buildShareParams(scope, dateVal);
 
     try {
       const res = await apiJson('/api/share', {

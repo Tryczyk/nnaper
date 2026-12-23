@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -168,13 +167,12 @@ func (s *Service) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var u User
 	var pwHash, totpSecret string
-	var backupHashes []string
 	err := s.pool.QueryRow(ctx, `
 		SELECT user_id::text, username, email, password_hash, avatar_url, COALESCE(role, 'user'),
-		       COALESCE(totp_enabled, FALSE), COALESCE(totp_secret, ''), COALESCE(totp_backup_hashes, '{}'::text[]), created_at
+		       COALESCE(totp_enabled, FALSE), COALESCE(totp_secret, ''), created_at
 		FROM users
 		WHERE LOWER(username) = LOWER($1) OR (email IS NOT NULL AND LOWER(email) = LOWER($1))
-	`, ident).Scan(&u.UserID, &u.Username, &u.Email, &pwHash, &u.AvatarURL, &u.Role, &u.TOTPEnabled, &totpSecret, &backupHashes, &u.CreatedAt)
+	`, ident).Scan(&u.UserID, &u.Username, &u.Email, &pwHash, &u.AvatarURL, &u.Role, &u.TOTPEnabled, &totpSecret, &u.CreatedAt)
 
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -206,29 +204,12 @@ func (s *Service) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		ok := false
-		if codeInput != "" && VerifyTOTPCode(totpSecret, codeInput, time.Now().UTC()) {
-			ok = true
-		} else if candidate := backupInput; candidate != "" {
-			if matched, remaining := consumeBackupCode(backupHashes, candidate); matched {
-				ok = true
-				usedBackupCode = true
-				_, _ = s.pool.Exec(ctx, `
-					UPDATE users SET totp_backup_hashes = $1, updated_at = CURRENT_TIMESTAMP
-					WHERE user_id = $2::uuid
-				`, remaining, u.UserID)
-			}
-		} else if codeInput != "" {
-			// Also allow entering backup code into the primary 2FA code field for convenience.
-			if matched, remaining := consumeBackupCode(backupHashes, codeInput); matched {
-				ok = true
-				usedBackupCode = true
-				_, _ = s.pool.Exec(ctx, `
-					UPDATE users SET totp_backup_hashes = $1, updated_at = CURRENT_TIMESTAMP
-					WHERE user_id = $2::uuid
-				`, remaining, u.UserID)
-			}
+		ok, backupUsed, err := s.useSecondFactor(ctx, u.UserID, totpSecret, codeInput, backupInput)
+		if err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd weryfikacji kodu 2FA.", err)
+			return
 		}
+		usedBackupCode = backupUsed
 		if !ok {
 			RecordSecurityEvent(ctx, s.pool, r, u.UserID, "login_2fa_failed", nil)
 			httpx.WriteJSON(w, http.StatusUnauthorized, map[string]any{
@@ -323,6 +304,18 @@ func (s *Service) HandleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if user == nil {
 		httpx.WriteError(w, http.StatusUnauthorized, "Wymagane logowanie.")
+		return
+	}
+
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		Code            string `json:"code"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req, 16<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "Podaj aktualne hasło, aby usunąć konto.")
+		return
+	}
+	if !s.confirmIdentity(w, r, user.UserID, req.CurrentPassword, req.Code) {
 		return
 	}
 

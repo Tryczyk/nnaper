@@ -210,13 +210,19 @@ func (m *Manager) HandleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		_ = os.Remove(savedPath)
+		httpx.WriteError(w, http.StatusServiceUnavailable, "Serwer jest zatrzymywany. Spróbuj ponownie za chwilę.")
+		return
+	}
 	m.jobs[jobID] = job
 	m.pruneJobsLocked()
 	m.enqueuePersistLocked(job, true)
 	jobSnapshot := job.clone() // Race-free value snapshot before spawning goroutine!
+	m.wg.Add(1)
 	m.mu.Unlock()
 
-	m.wg.Add(1)
 	go m.runBackgroundJob(jobID, savedPath, safeFilename, userID, targetProfileID, targetProfileName, snap, filters, fileSize)
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{

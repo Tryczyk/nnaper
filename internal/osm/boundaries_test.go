@@ -5,10 +5,10 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"nnaper/internal/db"
+
+	"nnaper/internal/testdb"
 )
 
 func TestFoldPolish(t *testing.T) {
@@ -280,25 +280,9 @@ func TestExtractPomorskieBoundaries(t *testing.T) {
 }
 
 func TestDiscoveryHierarchyAndFallback_DB(t *testing.T) {
-	dbURL := os.Getenv("DB_URL")
-	if dbURL == "" {
-		dbURL = "postgresql://nnaper:nnaper@localhost:5432/nnaper_db"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := context.Background()
+	pool := testdb.Open(t)
 
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("PostgreSQL unavailable: %v", err)
-	}
-	defer pool.Close()
-	if err := pool.Ping(ctx); err != nil {
-		t.Skipf("PostgreSQL ping failed: %v", err)
-	}
-
-	if err := db.EnsureDiscoverySchema(ctx, pool); err != nil {
-		t.Fatalf("EnsureDiscoverySchema failed: %v", err)
-	}
 	if IsBoundariesIndexing() {
 		t.Fatalf("IsBoundariesIndexing should be false when idle")
 	}

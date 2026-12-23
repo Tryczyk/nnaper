@@ -58,7 +58,7 @@ func TestBuildHeatmapQueryConditionsValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(where, "AT TIME ZONE 'UTC'") {
+	if !strings.Contains(where, "AT TIME ZONE nnaper_tz()") {
 		t.Fatalf("expected UTC timezone normalization in WHERE, got: %s", where)
 	}
 	if len(args) != 4 {

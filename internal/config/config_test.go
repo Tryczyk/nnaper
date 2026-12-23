@@ -8,10 +8,10 @@ import (
 
 func TestParseDotEnvValue(t *testing.T) {
 	cases := map[string]string{
-		`plain`:               "plain",
-		`"quoted value"`:      "quoted value",
-		`'single "inner"'`:    `single "inner"`,
-		`value # comment`:     "value",
+		`plain`:                 "plain",
+		`"quoted value"`:        "quoted value",
+		`'single "inner"'`:      `single "inner"`,
+		`value # comment`:       "value",
 		`"value # not comment"`: "value # not comment",
 	}
 	for in, want := range cases {

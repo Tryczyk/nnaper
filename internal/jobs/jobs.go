@@ -99,13 +99,16 @@ type Manager struct {
 
 	appCtx    context.Context
 	appCancel context.CancelFunc
-	wg        sync.WaitGroup
+	wg        sync.WaitGroup // zadania parsera
+	persistWG sync.WaitGroup // pojedynczy worker zapisu do DB
 	sem       chan struct{}
 
 	mu          sync.RWMutex
 	jobs        map[string]*JobRecord
 	lastPersist map[string]time.Time
 	persistCh   chan JobRecord
+	closing     bool // chronione przez mu: nie przyjmujemy nowych zadań
+	persistDone bool // chronione przez mu: persistCh jest zamknięty
 
 	historyMu   sync.RWMutex
 	historyFile string
@@ -152,7 +155,7 @@ func NewManager(pool *pgxpool.Pool, cfg *config.Config, tilesService *tiles.Serv
 	mgr.loadJobs()
 
 	// Single ordered DB persistence worker eliminates out-of-order status regressions & pool storms.
-	mgr.wg.Add(1)
+	mgr.persistWG.Add(1)
 	go mgr.persistenceLoop()
 
 	return mgr
@@ -193,22 +196,47 @@ func (m *Manager) QueueStats() QueueStats {
 	return stats
 }
 
-// Shutdown cancels active parsing jobs and drains ordered DB persistence cleanly.
+// Shutdown cancels active parsing jobs, waits for them to record their final state,
+// and only then closes and drains the DB persistence queue.
 func (m *Manager) Shutdown(timeout time.Duration) {
 	if m == nil {
 		return
 	}
+	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		return
+	}
+	m.closing = true
+	m.mu.Unlock()
 	m.appCancel()
-	close(m.persistCh)
 
+	deadline := time.Now().Add(timeout)
+	if !waitTimeout(&m.wg, timeout) {
+		log.Printf("[PARSER JOBS WARNING] Parser jobs still running after %v", timeout)
+	}
+
+	// Senders hold m.mu, so closing under the same lock can never race with a send.
+	m.mu.Lock()
+	m.persistDone = true
+	close(m.persistCh)
+	m.mu.Unlock()
+
+	if !waitTimeout(&m.persistWG, max(time.Until(deadline), time.Second)) {
+		log.Printf("[PARSER JOBS WARNING] Job persistence did not drain before shutdown")
+	}
+}
+
+func waitTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
-		m.wg.Wait()
+		wg.Wait()
 		close(done)
 	}()
 	select {
 	case <-done:
+		return true
 	case <-time.After(timeout):
-		log.Printf("[PARSER JOBS WARNING] Shutdown timed out after %v", timeout)
+		return false
 	}
 }

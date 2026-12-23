@@ -216,13 +216,13 @@ func (s *Service) buildHeatmapQueryConditions(r *http.Request, userID string, st
 
 		var dateConds []string
 		if len(validDates) > 0 {
-			dateConds = append(dateConds, fmt.Sprintf("((e.timestamp AT TIME ZONE 'UTC')::date = ANY($%d::date[]))", nextArg))
+			dateConds = append(dateConds, fmt.Sprintf("((e.timestamp AT TIME ZONE nnaper_tz())::date = ANY($%d::date[]))", nextArg))
 			args = append(args, validDates)
 			nextArg++
 		}
 		for _, yr := range yearList {
 			dateConds = append(dateConds, fmt.Sprintf(
-				"(e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < ((($%d::date + INTERVAL '1 year')::date)::timestamp AT TIME ZONE 'UTC'))",
+				"(e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < ((($%d::date + INTERVAL '1 year')::date)::timestamp AT TIME ZONE nnaper_tz()))",
 				nextArg, nextArg,
 			))
 			args = append(args, yr+"-01-01")
@@ -230,7 +230,7 @@ func (s *Service) buildHeatmapQueryConditions(r *http.Request, userID string, st
 		}
 		for _, mo := range monthList {
 			dateConds = append(dateConds, fmt.Sprintf(
-				"(e.timestamp >= ($%d::date::timestamp AT TIME ZONE 'UTC') AND e.timestamp < ((($%d::date + INTERVAL '1 month')::date)::timestamp AT TIME ZONE 'UTC'))",
+				"(e.timestamp >= ($%d::date::timestamp AT TIME ZONE nnaper_tz()) AND e.timestamp < ((($%d::date + INTERVAL '1 month')::date)::timestamp AT TIME ZONE nnaper_tz()))",
 				nextArg, nextArg,
 			))
 			args = append(args, mo+"-01")

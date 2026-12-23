@@ -104,7 +104,7 @@ func (s *Service) HandleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !VerifyPassword(req.CurrentPassword, currentHash) {
-		httpx.WriteError(w, http.StatusUnauthorized, "Aktualne hasło jest nieprawidłowe.")
+		httpx.WriteError(w, http.StatusForbidden, "Aktualne hasło jest nieprawidłowe.")
 		return
 	}
 
@@ -179,7 +179,7 @@ func (s *Service) Handle2FASetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.pool.Exec(ctx, `
-		UPDATE users SET totp_secret = $1, updated_at = CURRENT_TIMESTAMP
+		UPDATE users SET totp_secret = $1, totp_last_step = 0, updated_at = CURRENT_TIMESTAMP
 		WHERE user_id = $2::uuid
 	`, secret, user.UserID); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd zapisu klucza 2FA.", err)
@@ -275,13 +275,10 @@ func (s *Service) Handle2FADisable(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	var pwHash, secret string
 	var enabled bool
-	var backupHashes []string
 	if err := s.pool.QueryRow(ctx, `
-		SELECT password_hash, COALESCE(totp_secret, ''), COALESCE(totp_enabled, FALSE), COALESCE(totp_backup_hashes, '{}'::text[])
-		FROM users WHERE user_id = $1::uuid
-	`, user.UserID).Scan(&pwHash, &secret, &enabled, &backupHashes); err != nil {
+		SELECT COALESCE(totp_enabled, FALSE) FROM users WHERE user_id = $1::uuid
+	`, user.UserID).Scan(&enabled); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd odczytu konfiguracji 2FA.", err)
 		return
 	}
@@ -289,20 +286,13 @@ func (s *Service) Handle2FADisable(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "2FA nie jest włączone na tym koncie.")
 		return
 	}
-	if !VerifyPassword(req.CurrentPassword, pwHash) {
-		httpx.WriteError(w, http.StatusUnauthorized, "Nieprawidłowe aktualne hasło.")
-		return
-	}
-	validTOTP := VerifyTOTPCode(secret, req.Code, time.Now().UTC())
-	validBackup, _ := consumeBackupCode(backupHashes, req.Code)
-	if !validTOTP && !validBackup {
-		httpx.WriteError(w, http.StatusUnauthorized, "Nieprawidłowy kod TOTP lub zapasowy.")
+	if !s.confirmIdentity(w, r, user.UserID, req.CurrentPassword, req.Code) {
 		return
 	}
 
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE users
-		SET totp_enabled = FALSE, totp_secret = NULL, totp_backup_hashes = '{}'::text[], updated_at = CURRENT_TIMESTAMP
+		SET totp_enabled = FALSE, totp_secret = NULL, totp_last_step = 0, totp_backup_hashes = '{}'::text[], updated_at = CURRENT_TIMESTAMP
 		WHERE user_id = $1::uuid
 	`, user.UserID); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd wyłączania 2FA.", err)

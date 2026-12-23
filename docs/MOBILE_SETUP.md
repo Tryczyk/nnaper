@@ -48,7 +48,7 @@ npx cap open android
 ### Google Play (`android/app/src/main/AndroidManifest.xml`)
 - `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` — odczyt GPS podczas nagrywania trasy.
 - `ACCESS_BACKGROUND_LOCATION`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `POST_NOTIFICATIONS`, `WAKE_LOCK` — ciągłe nagrywanie śladu w tle poprzez `@capacitor-community/background-geolocation` (z powiadomieniem Foreground Service i automatycznym fallbackiem do `@capacitor/geolocation`).
-- **Data Safety Form**: zadeklaruj precyzyjną lokalizację oraz konto użytkownika; zapewniono eksport RODO Art. 20 (`GET /api/auth/account/export`) i usunięcie konta (`DELETE /api/auth/account`).
+- **Data Safety Form**: zadeklaruj precyzyjną lokalizację oraz konto użytkownika; zapewniono eksport RODO Art. 20 (`GET /api/auth/account/export`) i usunięcie konta (`DELETE /api/auth/account`, potwierdzane hasłem i kodem 2FA).
 
 ### Apple App Store (`ios/App/App/Info.plist`)
 - `NSLocationWhenInUseUsageDescription`, `NSLocationAlwaysAndWhenInUseUsageDescription` oraz `NSMotionUsageDescription`.
