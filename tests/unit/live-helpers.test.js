@@ -16,6 +16,7 @@ import {
   buildAirQualityPopup,
   buildWeatherPopup
 } from '../../web/src/features/live/live-popups.js';
+import { createWeatherRadarController } from '../../web/src/features/live/live-weather-roads.js';
 
 describe('features/live/live-helpers', () => {
   it('formats aircraft altitude and ground state cleanly', () => {
@@ -112,5 +113,60 @@ describe('features/live/live-helpers', () => {
     expect(aqiEl.textContent).not.toContain('Województwo:');
     expect(aqiEl.textContent).not.toContain('Pozycja:');
     expect(aqiEl.textContent).not.toContain('Źródło:');
+  });
+
+  it('mounts 512px RainViewer frames separately and switches opacity cleanly when rewinding 2h', async () => {
+    const sources = new Map();
+    const layers = new Map();
+    const paintState = new Map();
+    const fakeMap = {
+      getSource: (id) => sources.get(id),
+      getLayer: (id) => layers.get(id),
+      addSource: (id, def) => sources.set(id, def),
+      addLayer: (def) => layers.set(def.id, def),
+      removeSource: (id) => sources.delete(id),
+      removeLayer: (id) => layers.delete(id),
+      setPaintProperty: (id, prop, val) => paintState.set(`${id}:${prop}`, val)
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        maxzoom: 7,
+        tile_size: 512,
+        latest_time: 1700007200,
+        frames: [
+          { time: 1700000000, tile_url: 'https://tilecache.rainviewer.com/v2/radar/old/512/{z}/{x}/{y}/2/1_1.png' },
+          { time: 1700007200, tile_url: 'https://tilecache.rainviewer.com/v2/radar/now/512/{z}/{x}/{y}/2/1_1.png' }
+        ]
+      })
+    });
+    try {
+      const state = { radar: true };
+      const ctrl = createWeatherRadarController({
+        map: fakeMap,
+        state,
+        isMapStyleReady: () => true,
+        updateStatusPill: () => {}
+      });
+      await ctrl.fetchRadar();
+      expect(sources.get('live-radar-src-1700007200')?.tileSize).toBe(512);
+      expect(sources.get('live-radar-src-1700007200')?.maxzoom).toBe(7);
+      expect(paintState.get('live-radar-layer-1700007200:raster-opacity')).toBe(0.58);
+
+      // Click prev -> rewinds 2h to frame 0, mounts old frame at 0.58 and hides latest frame
+      document.getElementById('btn-radar-prev')?.click();
+      expect(sources.get('live-radar-src-1700000000')?.tileSize).toBe(512);
+      expect(paintState.get('live-radar-layer-1700000000:raster-opacity')).toBe(0.58);
+      expect(paintState.get('live-radar-layer-1700007200:raster-opacity')).toBe(0);
+      expect(ctrl.getTimeLabel()).toContain('-2h');
+
+      ctrl.resetRadarOnDisable();
+      expect(sources.size).toBe(0);
+      expect(layers.size).toBe(0);
+      document.getElementById('live-radar-player')?.remove();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });
