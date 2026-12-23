@@ -124,38 +124,46 @@ func buildAlternativeRoutes(
 	seen := make(map[string]bool)
 	variants := make([]RouteAlternative, 0, 3)
 
-	primaryID := "custom"
-	primaryLabel := "Wybrana"
-	if req.Preferences.PreferUnvisited {
+	obstaclesChecked := hasObstacleSelections(req)
+	discoveryChecked := req.Preferences.PreferUnvisited || req.Preferences.AvoidTraversed || req.Preferences.AversionTraversed > 0
+
+	primaryID := "fastest"
+	primaryLabel := "Najszybsza"
+	if discoveryChecked {
 		primaryID = "discovery"
 		primaryLabel = "Odkrywcza"
-	} else if !hasActiveAversions(req.Preferences) {
-		primaryID = "fastest"
-		primaryLabel = "Najszybsza"
+	} else if obstaclesChecked {
+		primaryID = "calm"
+		primaryLabel = "Bez przeszkód"
 	}
 	seen[alternativeSignature(primary)] = true
 	variants = append(variants, toAlternativeVariant(primaryID, primaryLabel, primary, cams))
 
-	candidates := []struct {
-		id    string
-		label string
-		prefs RoutePreferences
-	}{
+	type candidateSpec struct {
+		id         string
+		label      string
+		prefs      RoutePreferences
+		avoidPts   []AvoidPoint
+	}
+	candidates := []candidateSpec{
 		{
-			id:    "fastest",
-			label: "Najszybsza",
-			prefs: RoutePreferences{
-				AvoidHighways:     req.Preferences.AvoidHighways,
-				AversionHighways:  req.Preferences.AversionHighways,
-				AvoidBelowSpeedKMH: req.Preferences.AvoidBelowSpeedKMH,
-				AvoidAboveSpeedKMH: req.Preferences.AvoidAboveSpeedKMH,
-			},
+			id:       "fastest",
+			label:    "Najszybsza",
+			prefs:    RoutePreferences{},
+			avoidPts: nil,
 		},
-		{
-			id:    "calm",
-			label: "Bez przeszkód",
-			prefs: withCalmObstacleWeights(req.Preferences),
-		},
+	}
+	if obstaclesChecked {
+		calmPrefs := req.Preferences
+		calmPrefs.PreferUnvisited = false
+		calmPrefs.AvoidTraversed = false
+		calmPrefs.AversionTraversed = 0
+		candidates = append(candidates, candidateSpec{
+			id:       "calm",
+			label:    "Bez przeszkód",
+			prefs:    calmPrefs,
+			avoidPts: req.AvoidPoints,
+		})
 	}
 	if userID != "" {
 		disc := req.Preferences
@@ -163,11 +171,12 @@ func buildAlternativeRoutes(
 		if disc.DiscoveryBias <= 0 {
 			disc.DiscoveryBias = 0.55
 		}
-		candidates = append(candidates, struct {
-			id    string
-			label string
-			prefs RoutePreferences
-		}{id: "discovery", label: "Odkrywcza", prefs: disc})
+		candidates = append(candidates, candidateSpec{
+			id:       "discovery",
+			label:    "Odkrywcza",
+			prefs:    disc,
+			avoidPts: req.AvoidPoints,
+		})
 	}
 
 	for _, cand := range candidates {
@@ -177,7 +186,7 @@ func buildAlternativeRoutes(
 		if cand.id == primaryID {
 			continue
 		}
-		altResp, ok := g.routeAllLegs(req.Points, req.AvoidPoints, req.AvoidMode, cand.prefs)
+		altResp, ok := g.routeAllLegs(req.Points, cand.avoidPts, req.AvoidMode, cand.prefs)
 		if !ok || len(altResp.Coordinates) < 2 {
 			continue
 		}
@@ -196,22 +205,12 @@ func buildAlternativeRoutes(
 	return variants
 }
 
-func hasActiveAversions(p RoutePreferences) bool {
-	return p.AversionSpeedBumps > 0 || p.AversionCrossings > 0 || p.AversionTrafficSignals > 0 ||
-		p.AversionRoundabouts > 0 || p.AversionIntersections > 0 || p.AversionTraversed > 0 ||
-		p.AvoidTraversed || p.AvoidHighways || p.AversionHighways > 0
-}
-
-func withCalmObstacleWeights(p RoutePreferences) RoutePreferences {
-	p.PreferUnvisited = false
-	if p.AversionSpeedBumps < 5 {
-		p.AversionSpeedBumps = 5
-	}
-	if p.AversionTrafficSignals < 4 {
-		p.AversionTrafficSignals = 4
-	}
-	if p.AversionCrossings < 4 {
-		p.AversionCrossings = 4
-	}
-	return p
+func hasObstacleSelections(req RoutePlanRequest) bool {
+	p := req.Preferences
+	return len(req.AvoidPoints) > 0 ||
+		p.AversionSpeedBumps > 0 || p.AversionCrossings > 0 || p.AversionTrafficSignals > 0 ||
+		p.AversionRoundabouts > 0 || p.AversionIntersections > 0 ||
+		p.AvoidHighways || p.AversionHighways > 0 ||
+		p.AvoidBelowSpeed || p.AversionBelowSpeed > 0 ||
+		p.AvoidAboveSpeed || p.AversionAboveSpeed > 0
 }

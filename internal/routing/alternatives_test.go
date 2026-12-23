@@ -73,17 +73,44 @@ func TestBuildAlternativeRoutesVariantsAndNewRoads(t *testing.T) {
 	}
 
 	alts := buildAlternativeRoutes(context.Background(), nil, g, req, "user-123", primary)
-	if len(alts) < 2 {
-		t.Fatalf("expected at least 2 distinct alternatives (fastest vs discovery/calm), got %d", len(alts))
+	for _, alt := range alts {
+		if alt.ID == "calm" || alt.Label == "Bez przeszkód" {
+			t.Fatalf("did not expect 'Bez przeszkód' variant when no obstacles are checked, got %+v", alts)
+		}
+	}
+	if len(alts) != 2 {
+		t.Fatalf("expected 2 distinct alternatives (fastest + discovery) for logged-in user without obstacles, got %d: %+v", len(alts), alts)
 	}
 
 	var foundDiscovery bool
 	for _, alt := range alts {
-		if alt.NewRoadsM == 2400 && alt.NewRoadsPercent == 100 {
+		if alt.ID == "discovery" && alt.NewRoadsM == 2400 && alt.NewRoadsPercent == 100 {
 			foundDiscovery = true
 		}
 	}
 	if !foundDiscovery {
-		t.Fatalf("expected alternative selecting 2400m unvisited roads, got %+v", alts)
+		t.Fatalf("expected discovery alternative selecting 2400m unvisited roads, got %+v", alts)
+	}
+
+	// Anonymous user with no obstacles checked -> only 1 variant ("fastest"), no "Bez przeszkód"
+	anonAlts := buildAlternativeRoutes(context.Background(), nil, g, req, "", primary)
+	if len(anonAlts) != 1 || anonAlts[0].ID != "fastest" {
+		t.Fatalf("expected only fastest variant when no obstacles are checked for guest, got %+v", anonAlts)
+	}
+
+	// With speed bumps obstacle checked -> "Bez przeszkód" (calm) + "Najszybsza" (fastest) appear
+	reqWithBumps := RoutePlanRequest{
+		Points:       [][2]float64{{18.60, 54.35}, {18.62, 54.35}},
+		AvoidMode:    "exclude",
+		Alternatives: true,
+		Preferences:  RoutePreferences{AversionSpeedBumps: 8},
+	}
+	calmPrimary, ok := g.routeAllLegs(reqWithBumps.Points, nil, reqWithBumps.AvoidMode, reqWithBumps.Preferences)
+	if !ok {
+		t.Fatal("calm primary route failed")
+	}
+	bumpAlts := buildAlternativeRoutes(context.Background(), nil, g, reqWithBumps, "", calmPrimary)
+	if len(bumpAlts) != 2 || bumpAlts[0].ID != "calm" || bumpAlts[1].ID != "fastest" {
+		t.Fatalf("expected calm ('Bez przeszkód') and fastest ('Najszybsza') variants when obstacles are checked, got %+v", bumpAlts)
 	}
 }
