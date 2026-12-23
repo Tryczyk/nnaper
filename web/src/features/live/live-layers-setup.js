@@ -13,6 +13,7 @@ export const LIVE_LAYERS = {
   incidents: { sourceId: 'live-incidents-src', layerId: 'live-incidents-layer', label: 'Utrudnienia',  refreshMs: 180000 },
   weather:   { sourceId: 'live-weather-src',   layerId: 'live-weather-layer',   label: 'Pogoda IMGW',  refreshMs: 300000 },
   aqi:       { sourceId: 'live-aqi-src',       layerId: 'live-aqi-layer',       label: 'GIOŚ AQI',     refreshMs: 600000 },
+  sor:       { sourceId: 'live-sor-src',       layerId: 'live-sor-layer',       label: 'Kolejki SOR',  refreshMs: 300000 },
   radar:     { sourceId: 'live-radar-src',     layerId: 'live-radar-layer',     label: 'Radar opadów', refreshMs: 300000 }
 };
 
@@ -139,7 +140,8 @@ export function ensurePointLayer(map, key, { isMapStyleReady, absoluteApiUrl, sh
     cameras: { type: 'symbol', layout: { 'icon-image': 'icon-live-camera', 'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.65, 10, 0.85, 14, 1.0], 'icon-allow-overlap': false, 'icon-padding': 2 } },
     incidents: { type: 'symbol', layout: { 'icon-image': 'icon-live-incident', 'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.65, 10, 0.85, 14, 1.0], 'icon-allow-overlap': true } },
     weather: { type: 'symbol', layout: { 'icon-image': ['case', ['>', ['coalesce', ['get', 'warning_level'], 0], 0], 'icon-live-weather-warn', 'icon-live-weather'], 'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.72, 9, 0.92, 12, 1.05], 'icon-allow-overlap': true, 'text-field': ['get', 'temp_label'], 'text-font': ['Overpass Regular'], 'text-size': 11, 'text-offset': [0, 1.45], 'text-allow-overlap': false }, paint: { 'text-color': '#f8fafc', 'text-halo-color': '#090d16', 'text-halo-width': 2 } },
-    aqi: { type: 'circle', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 5, 9, 7.5, 13, 10], 'circle-color': ['coalesce', ['get', 'index_color'], '#64748b'], 'circle-stroke-color': '#090d16', 'circle-stroke-width': 2, 'circle-opacity': 0.94 } }
+    aqi: { type: 'circle', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 5, 9, 7.5, 13, 10], 'circle-color': ['coalesce', ['get', 'index_color'], '#64748b'], 'circle-stroke-color': '#090d16', 'circle-stroke-width': 2, 'circle-opacity': 0.94 } },
+    sor: { type: 'circle', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 5.5, 9, 8, 13, 11], 'circle-color': ['coalesce', ['get', 'wait_color'], '#64748b'], 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2, 'circle-opacity': 0.95 } }
   };
 
   const spec = layerSpecs[key];

@@ -23,6 +23,7 @@ import {
   buildWeatherPopup
 } from './live-popups.js';
 import { createLiveSearchController } from './live-search.js';
+import { buildSorPopup } from './live-sor-popup.js';
 import { createTransitController } from './live-transit.js';
 import { createWeatherRadarController } from './live-weather-roads.js';
 
@@ -32,7 +33,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   const state = {
     aircraft: false, airports: false, ships: false, ports: false,
     rail: false, transit: false, virtual: false, stops: false,
-    cameras: false, incidents: false, weather: false, aqi: false, radar: false
+    cameras: false, incidents: false, weather: false, aqi: false, sor: false, radar: false
   };
   const counts = {};
   Object.keys(state).forEach((k) => { counts[k] = 0; });
@@ -139,7 +140,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         cameras: `/api/live/cameras?bbox=${bbox}`,
         incidents: `/api/live/incidents?bbox=${bbox}`,
         weather: '/api/live/weather',
-        aqi: '/api/live/air-quality'
+        aqi: '/api/live/air-quality',
+        sor: `/api/live/sor?bbox=${bbox}`
       };
       const res = await fetch(apiUrl(endpoints[key]), { credentials: 'same-origin', signal: controller.signal });
       if (!res.ok) return;
@@ -217,14 +219,14 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   map.on('moveend', () => {
     clearTimeout(moveEndDebounce);
     moveEndDebounce = setTimeout(() => {
-      for (const k of ['aircraft', 'airports', 'ports', 'rail', 'stops', 'cameras', 'incidents']) { if (state[k]) fetchLayer(k); }
+      for (const k of ['aircraft', 'airports', 'ports', 'rail', 'stops', 'cameras', 'incidents', 'sor']) { if (state[k]) fetchLayer(k); }
       if (state.transit || state.virtual) transitCtrl.fetchUrbanTransit();
       if (state.ships) { ensureLayer('ships'); maritimeCtrl.updateRenderedShipCount(); }
     }, 650);
   });
   map.on('sourcedata', (e) => { if (state.ships && e.sourceId === LIVE_LAYERS.ships.sourceId && e.isSourceLoaded) maritimeCtrl.scheduleShipCountUpdate(250); });
 
-  const CLICK_PRIORITY = ['aircraft', 'ships', 'rail', 'transit', 'virtual', 'stops', 'airports', 'ports', 'cameras', 'incidents', 'weather', 'aqi'];
+  const CLICK_PRIORITY = ['aircraft', 'ships', 'rail', 'transit', 'virtual', 'stops', 'airports', 'ports', 'cameras', 'incidents', 'sor', 'weather', 'aqi'];
   map.on('click', (e) => {
     if (e._nnaperPopupHandled || document.getElementById('route-planner-panel')?.classList.contains('active') || document.body.classList.contains('playback-mode') || document.body.classList.contains('measure-mode') || isStyleStudioOpen?.()) return;
     const activeLayers = CLICK_PRIORITY.filter((k) => state[k] && map.getLayer(LIVE_LAYERS[k].layerId)).map((k) => LIVE_LAYERS[k].layerId);
@@ -244,7 +246,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
       [LIVE_LAYERS.cameras.layerId]: () => buildCameraPopup(props, coords),
       [LIVE_LAYERS.incidents.layerId]: () => buildIncidentPopup(props, coords),
       [LIVE_LAYERS.weather.layerId]: () => buildWeatherPopup(props, coords),
-      [LIVE_LAYERS.aqi.layerId]: () => buildAirQualityPopup(props, coords)
+      [LIVE_LAYERS.aqi.layerId]: () => buildAirQualityPopup(props, coords),
+      [LIVE_LAYERS.sor.layerId]: () => buildSorPopup(props)
     };
     const dom = builders[f.layer.id]?.();
     if (dom) { e._nnaperPopupHandled = true; events.emit(EVENTS.MAP_POPUP_OPENED, 'live'); popup.setLngLat(coords).setDOMContent(dom).addTo(map); }

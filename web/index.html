@@ -310,7 +310,7 @@
 
     <div class="live-center-search-wrap">
       <input type="search" id="live-center-search" class="live-center-search-input"
-        placeholder="Szukaj lotniska (EPGD), portu, stacji PKP..."
+        placeholder="Szukaj lotniska (EPGD), portu, stacji PKP, szpitala SOR..."
         autocomplete="off" spellcheck="false" />
       <div id="live-center-search-results" class="live-center-search-results"></div>
     </div>
@@ -555,6 +555,35 @@
               <span class="toggle-switch"></span>
             </span>
           </button>
+        </div>
+      </details>
+
+      <!-- 4b. SZPITALE & SOR (TOPSOR) -->
+      <details class="live-cat-card" data-accent="sor">
+        <summary class="live-cat-summary">
+          <span class="live-cat-summary-left">
+            <span class="live-cat-chevron">&#9654;</span>
+            <span>Szpitale — kolejki SOR (TOPSOR)</span>
+          </span>
+        </summary>
+        <div class="live-cat-content">
+          <button id="btn-live-sor" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Kolejki na SOR (pacjent.gov.pl)</span>
+              <span class="live-row-sub">Czas oczekiwania i liczba pacjentów (odświeżane co 5 min)</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-sor" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+          <div class="live-sor-legend" aria-label="Legenda czasu oczekiwania SOR">
+            <span><i class="live-legend-dot" style="background:#10b981"></i>&le;60 min</span>
+            <span><i class="live-legend-dot" style="background:#f59e0b"></i>1–2 h</span>
+            <span><i class="live-legend-dot" style="background:#f97316"></i>2–4 h</span>
+            <span><i class="live-legend-dot" style="background:#ef4444"></i>&gt;4 h</span>
+            <span><i class="live-legend-dot" style="background:#64748b"></i>brak danych</span>
+          </div>
         </div>
       </details>
 

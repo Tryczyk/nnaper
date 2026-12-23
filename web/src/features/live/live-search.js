@@ -1,6 +1,7 @@
 import { apiUrl } from '../../core/api.js';
 import { events, EVENTS } from '../../core/events.js';
 import { buildAirportPopup, buildPortPopup, buildStopDeparturePopup } from './live-popups.js';
+import { buildSorPopup } from './live-sor-popup.js';
 
 export function createLiveSearchController({ map, state, toggleLayer, popup, getPopupHooks }) {
   const searchInput = document.getElementById('live-center-search');
@@ -32,16 +33,18 @@ export function createLiveSearchController({ map, state, toggleLayer, popup, get
       const controller = new AbortController();
       searchAborter = controller;
       try {
-        const [aRes, pRes, sRes] = await Promise.all([
+        const [aRes, pRes, sRes, sorRes] = await Promise.all([
           fetch(apiUrl(`/api/live/airports?q=${encodeURIComponent(q)}`), { credentials: 'same-origin', signal: controller.signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
           fetch(apiUrl(`/api/live/ports?q=${encodeURIComponent(q)}`), { credentials: 'same-origin', signal: controller.signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch(apiUrl(`/api/live/transit/stops?q=${encodeURIComponent(q)}`), { credentials: 'same-origin', signal: controller.signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+          fetch(apiUrl(`/api/live/transit/stops?q=${encodeURIComponent(q)}`), { credentials: 'same-origin', signal: controller.signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(apiUrl(`/api/live/sor?q=${encodeURIComponent(q)}`), { credentials: 'same-origin', signal: controller.signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
         ]);
         if (controller.signal.aborted || (searchInput.value || '').trim() !== q) return;
         const items = [];
         (aRes?.features || []).slice(0, 5).forEach((f) => items.push({ kind: 'Lotnisko', title: `${f.properties.name} (${f.properties.icao || f.properties.iata || ''})`, coords: f.geometry.coordinates, props: f.properties, zoom: 12, layer: 'airports' }));
         (pRes?.features || []).slice(0, 4).forEach((f) => items.push({ kind: 'Port', title: `${f.properties.name} (${f.properties.country || ''})`, coords: f.geometry.coordinates, props: f.properties, zoom: 12, layer: 'ports' }));
         (sRes?.features || []).slice(0, 6).forEach((f) => items.push({ kind: f.properties.is_rail ? 'PKP' : 'Przystanek', title: `${f.properties.name} · ${f.properties.city || ''}`, coords: f.geometry.coordinates, props: f.properties, zoom: f.properties.is_rail ? 13 : 15, layer: 'stops' }));
+        (sorRes?.features || []).slice(0, 5).forEach((f) => items.push({ kind: 'SOR', title: `${f.properties.name} · ${f.properties.city || ''}`, coords: f.geometry.coordinates, props: f.properties, zoom: 13, layer: 'sor' }));
 
         if (!searchResultsEl) return;
         searchResultsEl.innerHTML = '';
@@ -62,6 +65,7 @@ export function createLiveSearchController({ map, state, toggleLayer, popup, get
               if (it.layer === 'stops') dom = buildStopDeparturePopup(it.props, it.coords, getPopupHooks());
               else if (it.layer === 'airports') dom = buildAirportPopup(it.props, it.coords);
               else if (it.layer === 'ports') dom = buildPortPopup(it.props, it.coords);
+              else if (it.layer === 'sor') dom = buildSorPopup(it.props);
               if (dom) { events.emit(EVENTS.MAP_POPUP_OPENED, 'live'); popup.setLngLat(it.coords).setDOMContent(dom).addTo(map); }
             });
             searchResultsEl.appendChild(btn);
