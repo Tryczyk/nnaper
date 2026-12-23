@@ -156,14 +156,13 @@ export function bindRouteContextAndExport({
     let sourcePlaces = getPoints().map((p) => p?.place).filter(Boolean);
     const lastRoute = getLastCalculatedRoute();
     if (sourcePlaces.length < 2 && Array.isArray(lastRoute?.points)) sourcePlaces = lastRoute.points;
-    return buildGoogleMapsRouteUrl(sourcePlaces);
+    return buildGoogleMapsRouteUrl(sourcePlaces, {
+      coordinates: lastRoute?.coordinates,
+      legs: lastRoute?.segmentRoutes
+    });
   };
 
   btnRouteGoogleMaps?.addEventListener('click', () => {
-    if (getLastCalculatedRoute()?.isAuto) {
-      if (routePlannerStats) routePlannerStats.textContent = 'Trasa automatyczna jest zoptymalizowana pod eksport GPX (1:1). Użyj przycisku "Pobierz GPX (1:1)".';
-      return;
-    }
     const url = resolveGoogleUrl();
     if (!url) {
       if (routePlannerStats) routePlannerStats.textContent = 'Wybierz co najmniej 2 punkty trasy z prawidłowymi współrzędnymi.';

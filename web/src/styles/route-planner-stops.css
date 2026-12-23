@@ -121,6 +121,32 @@
   cursor: grabbing;
 }
 
+.inline-route-via-marker {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 3px solid #38bdf8;
+  box-shadow: 0 2px 6px rgba(2, 6, 23, 0.7);
+  box-sizing: border-box;
+  transition: transform 0.12s ease;
+}
+
+.inline-route-via-marker:hover {
+  transform: scale(1.22);
+}
+
+.inline-route-drag-ghost {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.95);
+  border: 2.5px solid #0ea5e9;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.28), 0 2px 6px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
 .route-planner-list li span {
   flex: 0 0 auto;
 }

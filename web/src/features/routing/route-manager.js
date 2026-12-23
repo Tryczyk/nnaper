@@ -57,7 +57,73 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   const routeAlternativesContainer = document.getElementById('route-alternatives-container');
   const autoRouteConfig = { enabled: false, target_km: 25, target_minutes: 35, return_to_start: true };
 
-  const layerRenderer = createRouteMapLayerRenderer(map, { colorSeqRef });
+  let avoidControls = null;
+
+  const layerRenderer = createRouteMapLayerRenderer(map, {
+    colorSeqRef,
+    isPickingAvoidPoint: () => Boolean(avoidControls?.isPickingAvoidPoint?.()),
+    onMarkerDragEnd: (point) => {
+      stopsUi.renderInlineRouteLists();
+      scheduleInlineRouteCalculation(80);
+      geocoder.reverseGeocodeInlinePoint(point);
+      updateGoogleMapsOutputIfVisible();
+    },
+    onViaMarkerRemove: (point) => {
+      const idx = inlineRouteState.points.indexOf(point);
+      if (idx === -1) return;
+      inlineRouteState.points.splice(idx, 1);
+      normalizePointTypes(inlineRouteState.points);
+      renderInlineRouteMarkers();
+      scheduleInlineRouteCalculation(60);
+      updateGoogleMapsOutputIfVisible();
+    },
+    onPolylineDragInsert: (legIndex, lon, lat) => {
+      // If user drags an auto-generated loop/route that only had a start point, materialize its end point first
+      const validBefore = inlineRouteState.points.filter((p) => p?.place);
+      if (validBefore.length < 2 && Array.isArray(lastCalculatedPlannedRoute?.coordinates) && lastCalculatedPlannedRoute.coordinates.length >= 2) {
+        const coords = lastCalculatedPlannedRoute.coordinates;
+        const firstC = coords[0];
+        const lastC = coords[coords.length - 1];
+        if (validBefore.length === 0) {
+          const pStart = { type: 'start', place: { lon: firstC[0], lat: firstC[1], name: 'Start', display_name: `${firstC[1].toFixed(5)}, ${firstC[0].toFixed(5)}` } };
+          assignPointColor(pStart, null, null, colorSeqRef);
+          inlineRouteState.points.push(pStart);
+        }
+        const pEnd = { type: 'destination', place: { lon: lastC[0], lat: lastC[1], name: 'Cel', display_name: `${lastC[1].toFixed(5)}, ${lastC[0].toFixed(5)}` } };
+        assignPointColor(pEnd, inlineRouteState.points[0], null, colorSeqRef);
+        inlineRouteState.points.push(pEnd);
+        autoRouteConfig.enabled = false;
+      }
+
+      const pts = inlineRouteState.points;
+      let validSeen = -1;
+      let insertAfterIdx = pts.length - 2;
+      for (let i = 0; i < pts.length; i++) {
+        if (pts[i]?.place) {
+          validSeen++;
+          if (validSeen === legIndex) {
+            insertAfterIdx = i;
+            break;
+          }
+        }
+      }
+      insertAfterIdx = Math.max(0, Math.min(insertAfterIdx, Math.max(0, pts.length - 1)));
+      const place = {
+        lon: Number(lon),
+        lat: Number(lat),
+        name: 'Punkt kształtujący',
+        display_name: `${Number(lat).toFixed(5)}, ${Number(lon).toFixed(5)}`
+      };
+      const viaPoint = { type: 'stop', isVia: true, _needsRoadSnap: true, place };
+      assignPointColor(viaPoint, pts[insertAfterIdx], pts[insertAfterIdx + 1], colorSeqRef);
+      pts.splice(insertAfterIdx + 1, 0, viaPoint);
+      normalizePointTypes(pts);
+      renderInlineRouteMarkers();
+      scheduleInlineRouteCalculation(60);
+      geocoder.reverseGeocodeInlinePoint(viaPoint);
+      updateGoogleMapsOutputIfVisible();
+    }
+  });
   const geocoder = createRouteGeocoder({ getPoints: () => inlineRouteState.points, routePlannerStops });
   const briefing = createRouteBriefingRenderer({
     map,
@@ -79,7 +145,10 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     if (sourcePlaces.length < 2 && Array.isArray(lastCalculatedPlannedRoute?.points)) {
       sourcePlaces = lastCalculatedPlannedRoute.points;
     }
-    const url = buildGoogleMapsRouteUrl(sourcePlaces);
+    const url = buildGoogleMapsRouteUrl(sourcePlaces, {
+      coordinates: lastCalculatedPlannedRoute?.coordinates,
+      legs: lastCalculatedPlannedRoute?.segmentRoutes
+    });
     if (routeGoogleUrl) routeGoogleUrl.value = url || '';
     if (btnOpenGoogleUrl) {
       if (url) btnOpenGoogleUrl.href = url;
@@ -153,6 +222,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       activeAlternativeId: alt.id
     };
     syncNavButtonsState();
+    updateGoogleMapsOutputIfVisible();
   }
 
   function abortActiveRouteCalculation() {
@@ -173,6 +243,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       signal: activeRouteAbortController.signal,
       forceAutoGenerate,
       getRoutePoints: () => inlineRouteState.points.filter((p) => p?.place),
+      getAllPoints: () => inlineRouteState.points,
       setPointsTrimmedToStart: () => {
         if (inlineRouteState.points.length > 1) inlineRouteState.points = [inlineRouteState.points[0]];
       },
@@ -196,7 +267,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     });
   }
 
-  function scheduleInlineRouteCalculation() {
+  function scheduleInlineRouteCalculation(delayMs = 350) {
     clearTimeout(inlineRouteCalculationTimer);
     abortActiveRouteCalculation();
     inlineRouteCalculationId++;
@@ -209,10 +280,10 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       else if (validCount < 2 && !autoRouteConfig.enabled) routePlannerStats.textContent = 'Wybierz co najmniej dwa punkty trasy (lub użyj generatora trasy).';
       else routePlannerStats.textContent = 'Wyznaczanie trasy...';
     }
-    inlineRouteCalculationTimer = setTimeout(() => calculateInlineRoute(false), 350);
+    inlineRouteCalculationTimer = setTimeout(() => calculateInlineRoute(false), delayMs);
   }
 
-  const avoidControls = createRouteAvoidControls({
+  avoidControls = createRouteAvoidControls({
     map,
     routePlannerPanel,
     routePlannerStats,

@@ -370,6 +370,7 @@ export function createRouteAvoidControls({
     addAvoidPoint,
     syncAvoidanceFromStorage,
     applySavedPreferences,
-    resetPickingState: () => { pickingAvoidPointOnMap = false; }
+    resetPickingState: () => { pickingAvoidPointOnMap = false; },
+    isPickingAvoidPoint: () => pickingAvoidPointOnMap
   };
 }

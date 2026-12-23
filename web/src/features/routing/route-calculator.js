@@ -75,6 +75,32 @@ export async function requestOsrmRoutesForCoords(coordinates, { signal } = {}) {
     : [];
 }
 
+function snapDraggedRoutePointsToLegs(routePoints, legs, layerRenderer, allPoints) {
+  if (!Array.isArray(routePoints) || !Array.isArray(legs) || legs.length === 0) return;
+  let snappedAny = false;
+  routePoints.forEach((pt, idx) => {
+    if (!pt?._needsRoadSnap || !pt.place) return;
+    let snappedCoord = null;
+    if (idx === 0) {
+      const c0 = legs[0]?.coordinates || legs[0]?.geometry?.coordinates;
+      if (Array.isArray(c0) && c0.length > 0) snappedCoord = c0[0];
+    } else {
+      const leg = legs[Math.min(idx - 1, legs.length - 1)];
+      const coords = leg?.coordinates || leg?.geometry?.coordinates;
+      if (Array.isArray(coords) && coords.length > 0) snappedCoord = coords[coords.length - 1];
+    }
+    if (Array.isArray(snappedCoord) && Number.isFinite(snappedCoord[0]) && Number.isFinite(snappedCoord[1])) {
+      pt.place.lon = Number(snappedCoord[0]);
+      pt.place.lat = Number(snappedCoord[1]);
+      snappedAny = true;
+    }
+    pt._needsRoadSnap = false;
+  });
+  if (snappedAny && layerRenderer?.renderMapMarkersOnly) {
+    layerRenderer.renderMapMarkersOnly(Array.isArray(allPoints) ? allPoints : routePoints);
+  }
+}
+
 export async function executeRouteCalculation({
   map,
   calculationId,
@@ -82,6 +108,7 @@ export async function executeRouteCalculation({
   signal,
   forceAutoGenerate,
   getRoutePoints,
+  getAllPoints,
   setPointsTrimmedToStart,
   autoRouteConfig,
   routeAvoidPoints,
@@ -139,6 +166,9 @@ export async function executeRouteCalculation({
       const legs = (shouldAutoGenerate || !Array.isArray(planData.legs) || !planData.legs.length)
         ? [{ distance_m: planData.distance_m, duration_s: planData.duration_s, coordinates: planData.coordinates }]
         : planData.legs;
+      if (!shouldAutoGenerate) {
+        snapDraggedRoutePointsToLegs(routePoints, legs, layerRenderer, getAllPoints?.());
+      }
       const segmentRoutes = layerRenderer.renderCalculatedLegs(legs, shouldAutoGenerate, routePoints);
       if (shouldAutoGenerate) {
         try {
@@ -221,6 +251,7 @@ export async function executeRouteCalculation({
       if (!routes.length) throw new Error(`Brak trasy dla odcinka ${i + 1}`);
       osrmLegs.push(routes[0]);
     }
+    snapDraggedRoutePointsToLegs(routePoints, osrmLegs, layerRenderer, getAllPoints?.());
     const segmentRoutes = layerRenderer.renderCalculatedLegs(osrmLegs, false, routePoints);
     const distance = segmentRoutes.reduce((sum, s) => sum + Number(s.distance || 0), 0);
     const duration = segmentRoutes.reduce((sum, s) => sum + Number(s.duration || 0), 0);
