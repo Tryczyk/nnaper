@@ -23,3 +23,4 @@
 - 2026-12-24: `APP_TIMEZONE` (`internal/apptz`): w SQL dni i godziny zawsze przez `nnaper_tz()` (migracja `00016`), `'UTC'` tylko dla znaczników kończących się na `Z`. `/api/trips` zwraca `day`.
 - 2026-12-24: publiczny share `discovery` z cache 5 min (suma sieci 1 h, `discovery_stats.go`); ślad powyżej 50 000 pkt ma `truncated: true`.
 - 2026-12-24: ingest mobilny ma własny limiter 60/min i zwraca `invalid_points`. Testy DB przez `internal/testdb`.
+- 2026-12-24: `GET /api/live/fuel-prices` (`internal/live/fuel_prices.go`): finwire.pl, cache w pamięci 30 min, ostatnie dobre dane przy awarii. Źródło publikuje ceny dzień wcześniej, więc `current` wybiera data w Europe/Warsaw; wpis starszy niż 7 dni nie jest `current`.

@@ -268,6 +268,7 @@ func main() {
 		api.With(liveLimiter.Middleware).Get("/live/weather", liveService.HandleWeather)
 		api.With(liveLimiter.Middleware).Get("/live/air-quality", liveService.HandleAirQuality)
 		api.With(liveLimiter.Middleware).Get("/live/sor", liveService.HandleSOR)
+		api.With(liveLimiter.Middleware).Get("/live/fuel-prices", liveService.HandleFuelPrices)
 		api.With(liveLimiter.Middleware).Get("/live/transit", liveService.HandleTransit)
 		api.With(liveLimiter.Middleware).Get("/live/transit/stops", liveService.HandleTransitStops)
 		api.With(liveLimiter.Middleware).Get("/live/transit/departures", liveService.HandleTransitDepartures)

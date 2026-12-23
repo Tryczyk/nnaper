@@ -897,6 +897,16 @@ paths:
         '200':
           description: GeoJSON FeatureCollection z placówkami SOR i czasem oczekiwania
 
+  /api/live/fuel-prices:
+    get:
+      tags: [Telemetry]
+      summary: Maksymalne ceny paliw w Polsce (CPN) z obwieszczeń Ministra Energii
+      responses:
+        '200':
+          description: "`current` (null, gdy nie obowiązuje cena maksymalna), `previous` i `upcoming`; zł za litr z VAT"
+        '502':
+          description: Źródło niedostępne i brak danych w pamięci
+
   /api/live/transit:
     get:
       tags: [Telemetry]

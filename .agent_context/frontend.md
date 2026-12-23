@@ -18,3 +18,4 @@
 - 2026-12-24: linki `day`/`trip` wysyłały złe nazwy pól (zawsze 400) — `buildShareParams`. Data lokalna: `core/local-date.js`, nie `toISOString()`.
 - 2026-12-24: `body { overflow: clip }` w `responsive.css`: zwinięty prawy panel poszerzał dokument i fokus przewijał stronę w bok.
 - 2026-12-24: strony `web/public/legal/` wypełnia `legal.js` z `LEGAL_*` (runtime-config).
+- 2026-12-24: karta „Ceny paliw — maksymalne (CPN)” na górze Centrum Live (`live-fuel-prices.js`), ładowana przy otwarciu panelu; to nie jest warstwa mapy.

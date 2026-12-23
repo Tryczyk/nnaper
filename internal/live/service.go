@@ -205,6 +205,9 @@ type Service struct {
 	sorDirMu               sync.RWMutex
 	sorDirList             []sorHospitalMeta
 	sorDirAt               time.Time
+
+	fuelPricesURL string
+	fuel          fuelPriceStore
 }
 
 func NewService(pool *pgxpool.Pool, opts Options) *Service {
@@ -310,8 +313,9 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		shipTrackCache: cache.NewLRU[[]byte](128, 8<<20, 60*time.Second, func(b []byte) int64 {
 			return int64(len(b))
 		}),
-		vesselsMeta: make(map[int64]aisVesselMeta),
-		camsByID:    make(map[string]cameraEntry),
+		fuelPricesURL: defaultFuelPricesURL,
+		vesselsMeta:   make(map[int64]aisVesselMeta),
+		camsByID:      make(map[string]cameraEntry),
 	}
 }
 

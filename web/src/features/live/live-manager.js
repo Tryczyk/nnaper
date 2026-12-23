@@ -22,6 +22,7 @@ import {
   buildTransitPopup,
   buildWeatherPopup
 } from './live-popups.js';
+import { createFuelPricesController } from './live-fuel-prices.js';
 import { createLiveSearchController } from './live-search.js';
 import { buildSorPopup } from './live-sor-popup.js';
 import { createTransitController } from './live-transit.js';
@@ -182,7 +183,10 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     if (ms > 0) timers[key] = setInterval(() => { if (state[key] && !document.hidden) fetchLayer(key); }, ms);
   }
 
+  const fuelPrices = createFuelPricesController(document.getElementById('live-fuel-prices'));
+
   const openLiveCenter = () => {
+    fuelPrices.load();
     if (!panelEl) return;
     if (document.getElementById('route-planner-panel')?.classList.contains('active')) document.getElementById('btn-toggle-route-planner')?.click();
     panelEl.classList.add('active'); menuEl?.classList.add('live-center-open'); document.body.classList.add('live-center-open');
