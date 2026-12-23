@@ -43,6 +43,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   let routeAvoidPoints = [];
   let inlineRouteCalculationTimer = null;
   let inlineRouteCalculationId = 0;
+  let activeRouteAbortController = null;
   let importFeedbackTimer = null;
 
   const routePreferences = {
@@ -155,12 +156,22 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     syncNavButtonsState();
   }
 
+  function abortActiveRouteCalculation() {
+    if (activeRouteAbortController) {
+      try { activeRouteAbortController.abort(); } catch {}
+      activeRouteAbortController = null;
+    }
+  }
+
   function calculateInlineRoute(forceAutoGenerate = false) {
+    abortActiveRouteCalculation();
     const calculationId = ++inlineRouteCalculationId;
+    activeRouteAbortController = new AbortController();
     return executeRouteCalculation({
       map,
       calculationId,
       getCurrentCalcId: () => inlineRouteCalculationId,
+      signal: activeRouteAbortController.signal,
       forceAutoGenerate,
       getRoutePoints: () => inlineRouteState.points.filter((p) => p?.place),
       setPointsTrimmedToStart: () => {
@@ -188,6 +199,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
 
   function scheduleInlineRouteCalculation() {
     clearTimeout(inlineRouteCalculationTimer);
+    abortActiveRouteCalculation();
     inlineRouteCalculationId++;
     lastCalculatedPlannedRoute = null;
     syncNavButtonsState();
@@ -442,6 +454,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   function loadOfflineRouteDirect(savedRoute) {
     if (!savedRoute || !Array.isArray(savedRoute.coordinates) || savedRoute.coordinates.length < 2) return false;
     clearTimeout(inlineRouteCalculationTimer);
+    abortActiveRouteCalculation();
     inlineRouteCalculationId++;
     const pts = Array.isArray(savedRoute.points) ? savedRoute.points : [];
     colorSeqRef.value = 0;

@@ -5,11 +5,72 @@ import { getActiveProfileId } from '../auth/session.js';
 import { inlineRoutePlaceLabel } from './route-geometry.js';
 import { clearRouteAlternativesCards, renderRouteAlternativesCards } from './route-alternatives-ui.js';
 
-export async function requestOsrmRoutesForCoords(coordinates) {
-  const resp = await fetch(`${getOsrmUrl()}/route/v1/driving/${coordinates}?overview=full&steps=false&geometries=geojson&alternatives=false`);
-  if (!resp.ok) throw new Error(`OSRM zwrócił ${resp.status}`);
-  const data = await resp.json();
-  return Array.isArray(data.routes)
+function createScopedSignal(parentSignal, timeoutMs) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  };
+}
+
+function appendWarningBanner(routePlannerStats, messages, critical = false) {
+  if (!routePlannerStats || !Array.isArray(messages) || messages.length === 0) return;
+  const banner = document.createElement('div');
+  banner.className = critical ? 'route-warning-banner route-warning-banner--critical' : 'route-warning-banner';
+  banner.setAttribute('role', 'alert');
+  banner.textContent = messages.join(' ');
+  routePlannerStats.appendChild(banner);
+}
+
+function hasActiveCustomPreferences(prefs = {}) {
+  return Boolean(
+    prefs.avoid_highways || prefs.avoid_traversed || prefs.prefer_unvisited ||
+    prefs.avoid_below_speed || prefs.avoid_above_speed ||
+    Number(prefs.aversion_highways) > 0 || Number(prefs.aversion_traversed) > 0 ||
+    Number(prefs.aversion_speed_bumps) > 0 || Number(prefs.aversion_crossings) > 0 ||
+    Number(prefs.aversion_traffic_signals) > 0 || Number(prefs.aversion_roundabouts) > 0
+  );
+}
+
+export async function requestOsrmRoutesForCoords(coordinates, { signal } = {}) {
+  const resp = await fetch(
+    `${getOsrmUrl()}/route/v1/driving/${coordinates}?overview=full&steps=false&geometries=geojson&alternatives=false`,
+    { signal }
+  );
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch {
+    data = null;
+  }
+  if (!resp.ok || (data?.code && data.code !== 'Ok')) {
+    const code = data?.code || '';
+    const err = new Error(
+      code === 'NoRoute' || code === 'NoSegment'
+        ? 'Brak połączenia drogowego między wybranymi punktami.'
+        : `OSRM zwrócił błąd (${code || resp.status}).`
+    );
+    err.osrmCode = code;
+    throw err;
+  }
+  return Array.isArray(data?.routes)
     ? data.routes.filter((r) => Array.isArray(r.geometry?.coordinates) && r.geometry.coordinates.length >= 2)
     : [];
 }
@@ -18,6 +79,7 @@ export async function executeRouteCalculation({
   map,
   calculationId,
   getCurrentCalcId,
+  signal,
   forceAutoGenerate,
   getRoutePoints,
   setPointsTrimmedToStart,
@@ -49,9 +111,11 @@ export async function executeRouteCalculation({
   clearRouteAlternativesCards(alternativesContainer);
   layerRenderer.clearInlineRouteLayer();
 
+  const planScope = createScopedSignal(signal, 15000);
   try {
     const planData = await apiJson('/api/route/plan', {
       method: 'POST',
+      signal: planScope.signal,
       json: {
         points: points.map((p) => [Number(p.lon), Number(p.lat)]),
         avoid_points: routeAvoidPoints,
@@ -66,7 +130,7 @@ export async function executeRouteCalculation({
       },
       skipAuthEvent: true
     });
-    if (calculationId !== getCurrentCalcId()) return;
+    if (signal?.aborted || calculationId !== getCurrentCalcId()) return;
     if (Array.isArray(planData.coordinates) && planData.coordinates.length >= 2) {
       if (shouldAutoGenerate) {
         setPointsTrimmedToStart();
@@ -90,7 +154,16 @@ export async function executeRouteCalculation({
         `Nowe drogi: ${obs.new_roads_percent !== undefined ? obs.new_roads_percent : 100}%`
       ];
       if (planData.source === 'global_osrm') statsParts.push('(Global OSRM)');
+      else if (planData.source === 'local_osrm') statsParts.push('(OSRM)');
+      else if (planData.source === 'straight_line') statsParts.push('(Linia prosta)');
       briefing.renderRouteStatsWithFuel(planData.distance_m, planData.duration_s, statsParts.join(' | '), planData.coordinates, calculationId);
+
+      const warnings = Array.isArray(planData.warnings) ? [...planData.warnings] : [];
+      const isStraightLine = planData.source === 'straight_line';
+      if (isStraightLine && warnings.length === 0) {
+        warnings.push('Ostrzeżenie: brak połączenia drogowego lub niedostępny silnik trasowania — wyświetlono awaryjną linię prostą.');
+      }
+      appendWarningBanner(routePlannerStats, warnings, isStraightLine);
 
       const alts = Array.isArray(planData.alternatives) ? planData.alternatives : [];
       const activeAltId = alts[0]?.id || '';
@@ -119,14 +192,32 @@ export async function executeRouteCalculation({
       return;
     }
   } catch (err) {
-    console.warn('Fallback z /api/route/plan do OSRM:', err);
+    if (signal?.aborted || calculationId !== getCurrentCalcId()) return;
+    if (planScope.didTimeout()) {
+      console.warn('Przekroczono limit czasu /api/route/plan (15 s) — próba fallbacku OSRM.');
+    } else {
+      console.warn('Fallback z /api/route/plan do OSRM:', err);
+    }
+  } finally {
+    planScope.cleanup();
   }
 
+  if (shouldAutoGenerate && points.length < 2) {
+    onRouteCleared();
+    layerRenderer.clearInlineRouteLayer();
+    if (routePlannerStats) routePlannerStats.textContent = 'Nie udało się wygenerować trasy automatycznej (API niedostępne lub brak dróg w pobliżu).';
+    return;
+  }
+
+  const osrmScope = createScopedSignal(signal, 8000);
   try {
     const osrmLegs = [];
     for (let i = 0; i < points.length - 1; i++) {
-      const routes = await requestOsrmRoutesForCoords(`${points[i].lon},${points[i].lat};${points[i + 1].lon},${points[i + 1].lat}`);
-      if (calculationId !== getCurrentCalcId()) return;
+      const routes = await requestOsrmRoutesForCoords(
+        `${points[i].lon},${points[i].lat};${points[i + 1].lon},${points[i + 1].lat}`,
+        { signal: osrmScope.signal }
+      );
+      if (signal?.aborted || calculationId !== getCurrentCalcId()) return;
       if (!routes.length) throw new Error(`Brak trasy dla odcinka ${i + 1}`);
       osrmLegs.push(routes[0]);
     }
@@ -134,7 +225,14 @@ export async function executeRouteCalculation({
     const distance = segmentRoutes.reduce((sum, s) => sum + Number(s.distance || 0), 0);
     const duration = segmentRoutes.reduce((sum, s) => sum + Number(s.duration || 0), 0);
     const allCoords = segmentRoutes.flatMap((s) => (Array.isArray(s.geometry?.coordinates) ? s.geometry.coordinates : []));
-    briefing.renderRouteStatsWithFuel(distance, duration, '', allCoords, calculationId);
+    briefing.renderRouteStatsWithFuel(distance, duration, '(Bezpośredni fallback OSRM)', allCoords, calculationId);
+    if ((routeAvoidPoints && routeAvoidPoints.length > 0) || hasActiveCustomPreferences(routePreferences)) {
+      appendWarningBanner(
+        routePlannerStats,
+        ['Trasa wyznaczona bezpośrednio przez OSRM — strefy unikania i preferencje dróg zostały pominięte.'],
+        false
+      );
+    }
     onRouteResolved({
       points: routePoints.map((p) => ({ ...p.place, name: inlineRoutePlaceLabel(p.place) })),
       segmentRoutes,
@@ -146,9 +244,18 @@ export async function executeRouteCalculation({
       isAuto: false
     });
   } catch (err) {
+    if (signal?.aborted || calculationId !== getCurrentCalcId()) return;
     onRouteCleared();
     layerRenderer.clearInlineRouteLayer();
-    if (routePlannerStats) routePlannerStats.textContent = 'Nie udało się wyznaczyć trasy.';
+    if (routePlannerStats) {
+      routePlannerStats.textContent = osrmScope.didTimeout()
+        ? 'Przekroczono limit czasu wyznaczania trasy.'
+        : (err?.osrmCode === 'NoRoute' || err?.osrmCode === 'NoSegment'
+          ? err.message
+          : 'Nie udało się wyznaczyć trasy.');
+    }
     console.error('Błąd wyznaczania trasy OSRM:', err);
+  } finally {
+    osrmScope.cleanup();
   }
 }
