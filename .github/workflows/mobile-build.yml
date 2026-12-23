@@ -45,7 +45,7 @@ jobs:
         run: chmod +x gradlew && ./gradlew assembleDebug
 
       - name: Upload Android APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nnaper-android-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
@@ -102,7 +102,7 @@ jobs:
 
       - name: Upload Android Release artifacts
         if: env.HAS_KEYSTORE == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nnaper-android-release
           path: |
