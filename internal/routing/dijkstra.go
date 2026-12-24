@@ -27,7 +27,7 @@ func ComputeEdgeCost(e GraphEdge, avoidPoints []AvoidPoint, avoidMode string, pr
 			case 2:
 				cost *= 1.15
 			case 1:
-				if e.Highway == "residential" {
+				if e.Highway == "residential" && !(prefs.preferNew && !isTraversed) {
 					cost *= 2.80
 				} else {
 					cost *= 1.30
@@ -38,6 +38,8 @@ func ComputeEdgeCost(e GraphEdge, avoidPoints []AvoidPoint, avoidMode string, pr
 
 			if !isTraversed {
 				cost *= 0.50
+			} else if prefs.preferNew {
+				cost *= 3
 			}
 		}
 	}

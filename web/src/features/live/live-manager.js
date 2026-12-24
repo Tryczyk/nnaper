@@ -15,6 +15,7 @@ import {
   buildAirQualityPopup,
   buildAirportPopup,
   buildCameraPopup,
+  buildHydroPopup,
   buildIncidentPopup,
   buildPortPopup,
   buildShipPopup,
@@ -23,6 +24,8 @@ import {
   buildWeatherPopup
 } from './live-popups.js';
 import { createFuelPricesController } from './live-fuel-prices.jsx';
+import { createLightningController } from './live-lightning.js';
+import { createSatellitesController } from './live-satellites.jsx';
 import { createLiveSearchController } from './live-search.js';
 import { buildSorPopup } from './live-sor-popup.js';
 import { createTransitController } from './live-transit.js';
@@ -34,7 +37,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   const state = {
     aircraft: false, airports: false, ships: false, ports: false,
     rail: false, transit: false, virtual: false, stops: false,
-    cameras: false, incidents: false, weather: false, aqi: false, sor: false, radar: false
+    cameras: false, incidents: false, weather: false, aqi: false, sor: false, radar: false,
+    hydro: false, lightning: false, satellites: false
   };
   const counts = {};
   Object.keys(state).forEach((k) => { counts[k] = 0; });
@@ -87,7 +91,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     if (launcherBadge) { launcherBadge.textContent = n > 0 ? `LIVE · ${n}` : '0 aktywnych'; launcherBadge.classList.toggle('has-active', n > 0); }
     if (panelBadge) { panelBadge.textContent = String(n); panelBadge.classList.toggle('has-active', n > 0); }
     if (n === 0 || !isLivePanelOpen()) { statusPill.classList.add('hidden'); return; }
-    statusPill.textContent = `LIVE · ${activeKeys.map((k) => (k === 'radar' ? `Radar: ${radarCtrl?.getTimeLabel() || 'aktywny'}` : `${LIVE_LAYERS[k].label}: ${counts[k] || 0}`)).join('  |  ')}`;
+    statusPill.textContent = `LIVE · ${activeKeys.map((k) => (k === 'radar' ? `Radar: ${radarCtrl?.getTimeLabel() || 'aktywny'}` : k === 'lightning' ? `Burze: ${lightningCtrl.getTimeLabel()}` : `${LIVE_LAYERS[k].label}: ${counts[k] || 0}`)).join('  |  ')}`;
     statusPill.classList.remove('hidden');
   }
 
@@ -95,6 +99,12 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   const ensureLayer = (key) => ensurePointLayer(map, key, { isMapStyleReady, absoluteApiUrl, shipTypeFilter: filters.shipType });
 
   radarCtrl = createWeatherRadarController({ map, state, isMapStyleReady, updateStatusPill });
+  const lightningCtrl = createLightningController({ map, state, isMapStyleReady, updateStatusPill });
+  const satellitesCtrl = createSatellitesController({
+    map, state, ensureLayer, isMapStyleReady,
+    onCount: (n) => { counts.satellites = n; updateCountUI('satellites'); updateStatusPill(); },
+    passesEl: document.getElementById('live-satellite-passes')
+  });
   const aviationCtrl = createAviationController({ map, ensureOverlays, state, filters, fetchLayer });
   const maritimeCtrl = createMaritimeController({ map, ensureOverlays, state, filters, counts, updateCountUI, updateStatusPill });
 
@@ -130,6 +140,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     aborters[key] = controller;
     try {
       if (key === 'ships') { ensureLayer('ships'); maritimeCtrl.scheduleShipCountUpdate(350); return; }
+      if (key === 'lightning') { lightningCtrl.refresh(); return; }
+      if (key === 'satellites') { await satellitesCtrl.refresh(); return; }
       if (key === 'radar') { await radarCtrl.fetchRadar(controller.signal); return; }
 
       const bbox = getBBoxParam();
@@ -143,6 +155,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
         incidents: `/api/live/incidents?bbox=${bbox}`,
         weather: '/api/live/weather',
         aqi: '/api/live/air-quality',
+        hydro: '/api/live/hydro',
         sor: `/api/live/sor?bbox=${bbox}`
       };
       const res = await fetch(apiUrl(endpoints[key]), { credentials: 'same-origin', signal: controller.signal });
@@ -167,6 +180,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     counts[key] = 0; updateCountUI(key);
     removeLayerAndSource(map, LIVE_LAYERS[key].layerId, LIVE_LAYERS[key].sourceId);
     if (key === 'radar') radarCtrl.resetRadarOnDisable();
+    if (key === 'lightning') lightningCtrl.disable();
+    if (key === 'satellites') satellitesCtrl.disable();
     if (key === 'ships') maritimeCtrl.clearShipTrack();
     if (key === 'aircraft') aviationCtrl.clearFlightTrack();
     if (key === 'transit' || key === 'virtual' || key === 'rail') transitCtrl.cleanupOnDisable(key);
@@ -235,7 +250,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   });
   map.on('sourcedata', (e) => { if (state.ships && e.sourceId === LIVE_LAYERS.ships.sourceId && e.isSourceLoaded) maritimeCtrl.scheduleShipCountUpdate(250); });
 
-  const CLICK_PRIORITY = ['aircraft', 'ships', 'rail', 'transit', 'virtual', 'stops', 'airports', 'ports', 'cameras', 'incidents', 'sor', 'weather', 'aqi'];
+  const CLICK_PRIORITY = ['aircraft', 'ships', 'rail', 'transit', 'virtual', 'stops', 'airports', 'ports', 'cameras', 'incidents', 'sor', 'weather', 'aqi', 'hydro', 'satellites'];
   map.on('click', (e) => {
     if (e._nnaperPopupHandled || document.getElementById('route-planner-panel')?.classList.contains('active') || document.body.classList.contains('playback-mode') || document.body.classList.contains('measure-mode') || isStyleStudioOpen?.()) return;
     const activeLayers = CLICK_PRIORITY.filter((k) => state[k] && map.getLayer(LIVE_LAYERS[k].layerId)).map((k) => LIVE_LAYERS[k].layerId);
@@ -256,6 +271,8 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
       [LIVE_LAYERS.incidents.layerId]: () => buildIncidentPopup(props, coords),
       [LIVE_LAYERS.weather.layerId]: () => buildWeatherPopup(props, coords),
       [LIVE_LAYERS.aqi.layerId]: () => buildAirQualityPopup(props, coords),
+      [LIVE_LAYERS.hydro.layerId]: () => buildHydroPopup(props),
+      [LIVE_LAYERS.satellites.layerId]: () => satellitesCtrl.buildPopup(props),
       [LIVE_LAYERS.sor.layerId]: () => buildSorPopup(props)
     };
     const dom = builders[f.layer.id]?.();

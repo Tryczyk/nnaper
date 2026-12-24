@@ -97,6 +97,20 @@ describe('parser/parser-manager', () => {
     await vi.waitFor(() => expect($('parser-file-list').textContent).toContain('Przerwano'));
   });
 
+  it('abort of a running import tells how many points stayed and refreshes the map', async () => {
+    const updated = vi.fn();
+    const off = events.on(EVENTS.TRACKS_UPDATED, updated);
+    const xhr = await start(file('a.nmea'));
+    jobs = [{ job_id: 'j1', status: 'running', percent: 10, epochs: 5000, profile_id: 'p1', filename: 'a.nmea' }];
+    xhr.respond(200, { job_id: 'j1' });
+    await vi.waitFor(() => expect($('parser-current-stage').textContent).toContain('10%'));
+    jobs = [{ ...jobs[0], status: 'error', stage: 'aborted', message: 'Punkty zapisane wcześniej zostają na mapie: 5000.' }];
+    $('btn-abort-parser').click();
+    await vi.waitFor(() => expect($('parser-current-stage').textContent).toContain('5000'), { timeout: 3000 });
+    expect(updated).toHaveBeenCalledWith({ profile_id: 'p1' });
+    off();
+  });
+
   it('asks about files already imported and can skip them', async () => {
     jobs = [{ job_id: 'old', status: 'done', filename: 'a.nmea', epochs: 7, profile_id: 'p1' }];
     await new Promise((r) => setTimeout(r, 20)); // koniec synchronizacji z otwarcia okna

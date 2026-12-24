@@ -96,6 +96,17 @@ func TestMobileRidesAreMatchedToRoads_DB(t *testing.T) {
 		return
 	}
 
+	statsFresh := func() (fresh bool) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT stats_updated_at IS NOT NULL FROM profiles WHERE profile_id = $1::uuid`, prof).Scan(&fresh); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if _, err := pool.Exec(ctx, `UPDATE profiles SET stats_updated_at = NOW() WHERE profile_id = $1::uuid`, prof); err != nil {
+		t.Fatal(err)
+	}
+
 	invalidated = 0
 	if err := svc.snapPendingRides(ctx, osrm, 4); err != nil {
 		t.Fatal(err)
@@ -124,6 +135,9 @@ func TestMobileRidesAreMatchedToRoads_DB(t *testing.T) {
 	// 20 punktów z telefonu to 19 odcinków, także na styku paczek.
 	if s, l, q := state(); s != 20 || l != 19 || q != 0 || invalidated != 1 {
 		t.Fatalf("snapped=%d lines=%d queued=%d invalidated=%d", s, l, q, invalidated)
+	}
+	if statsFresh() {
+		t.Fatal("matching changes the distance, so cached statistics must be recalculated")
 	}
 	var full bool
 	var deltas int

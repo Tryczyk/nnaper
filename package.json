@@ -48,7 +48,8 @@
     "maplibre-gl": "^5.24.2",
     "pmtiles": "^3.2.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "satellite.js": "6.0.2"
   },
   "devDependencies": {
     "@capacitor/android": "^9.2.0",

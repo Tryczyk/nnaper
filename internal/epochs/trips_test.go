@@ -127,6 +127,39 @@ func TestTripsAPIIsolationAndDirtySync_DB(t *testing.T) {
 		t.Fatalf("expected 1 trip with 2 epochs for userA, got code=%d trips=%+v", rec.Code, respA.Trips)
 	}
 
+	// Najnowsze przejazdy ze wszystkich profili, z pełną liczbą i bez obcinania punktów.
+	var profA2 string
+	if err := pool.QueryRow(ctx, `INSERT INTO profiles (user_id, name) VALUES ($1::uuid, 'Rower') RETURNING profile_id::text`, userA).Scan(&profA2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO epochs (profile_id, timestamp, geom)
+		SELECT $1::uuid, $2::timestamptz + make_interval(days => d, mins => m), ST_SetSRID(ST_MakePoint(18.6, 54.3 + m * 0.001), 4326)
+		FROM generate_series(-1, 3) d, generate_series(0, 4) m
+	`, profA2, baseT); err != nil {
+		t.Fatal(err)
+	}
+	list := func(query string) (trips []TripSummary, total int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		svc.HandleListTrips(rec, authTripReq(http.MethodGet, "/api/trips?"+query, "", userA))
+		var out struct {
+			Trips []TripSummary `json:"trips"`
+			Total int           `json:"total"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("list %s: %d %s", query, rec.Code, rec.Body)
+		}
+		return out.Trips, out.Total
+	}
+	trips, total := list("limit=2")
+	if total != 6 || len(trips) != 2 || trips[0].StartTime.Day() != 18 || trips[1].StartTime.Day() != 17 || trips[1].EpochsCount != 5 || trips[0].EpochsCount != 5 {
+		t.Fatalf("limit=2: total=%d %+v", total, trips)
+	}
+	if trips, total = list("from=2026-06-14&to=2026-06-15"); total != 3 || len(trips) != 3 || trips[2].ProfileID != profA2 || trips[2].StartTime.Day() != 14 {
+		t.Fatalf("date range: total=%d %+v", total, trips)
+	}
+
 	// Delete trip for User A and verify discovery sync flags become dirty
 	delBody := fmt.Sprintf(`{"profile_id":%q,"start_time":%q,"end_time":%q}`, profA, respA.Trips[0].StartTime.Format(time.RFC3339), respA.Trips[0].EndTime.Format(time.RFC3339))
 	rec = httptest.NewRecorder()

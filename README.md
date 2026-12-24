@@ -27,9 +27,15 @@ Dedykowany, szeroki panel **Centrum Live** (`360 px`) z 5 sekcjami akordeonowymi
   * **Przystanki & Dworce PKP + Tablice odjazdów LED na żywo**: kliknięcie dowolnego przystanku lub dworca PKP otwiera tablicę odjazdów (real-time dla Gdańska, Szczecina i Krakowa + rozkłady GTFS z agregacją peronów `parent_station` dla całej Polski).
 * **Ceny paliw (CPN)** (`/api/live/fuel-prices`): maksymalne ceny Pb95, Pb98 i ON w Polsce z obwieszczeń Ministra Energii (`finwire.pl`, CC BY 4.0), ze zmianą względem poprzednich i wykresem od marca 2026. Kalkulator paliwa w planerze trasy sam wstawia cenę wybranego paliwa.
 * **Dziennik tankowań** (`/api/refuels`): litry, koszty, rzeczywiste spalanie i koszt kilometra liczone od pełna do pełna (dystans z licznika albo z nagranych przejazdów), edycja i eksport CSV. Dziennik podróży pokazuje na tej podstawie szacunkowy koszt paliwa każdego przejazdu.
+* **ISS i satelity** (`/api/live/satellites`): pozycje na żywo, tor lotu i godziny przelotów nad użytkownikiem z informacją, czy będzie je widać.
+* **Odznaki i serie** (`/api/stats/badges`): progi kilometrów, gmin, powiatów i województw, dni jazdy i dni z nową drogą z rzędu.
+* **Zabierz mnie w nieznane**: pętla o zadanym czasie przez jak najwięcej nieprzejechanych dróg (`prefer_new_roads` w `/api/route/plan`).
 * **Podsumowanie miesiąca i roku** (`/api/trips/summary`): kilometry, nowe drogi, najdłuższy przejazd i porównanie z poprzednim okresem.
 * **Pogoda & Środowisko**:
   * **Animowany radar opadów (`RainViewer`, 2h / 13 klatek)** z odtwarzaczem osi czasu.
+  * **Stany rzek IMGW-PIB** (`/api/live/hydro`): ok. 880 wodowskazów, kolor według stanu ostrzegawczego i alarmowego.
+  * **Burze**: wyładowania z satelity Meteosat (EUMETSAT, obraz co 5 min, opóźnienie ok. 15 min).
+  * **Pogoda na trasie** (`/api/route/weather`): temperatura, opad i wiatr na godzinę dojazdu, z ostrzeżeniami (Open-Meteo; darmowe tylko do użytku niekomercyjnego).
   * **Pogoda i ostrzeżenia IMGW-PIB** (`/api/live/weather` — 62 stacje synoptyczne + alerty st. 1–3).
   * **Jakość powietrza GIOŚ** (`/api/live/air-quality` — ~288 stacji w całej Polsce: indeks AQI, PM10, PM2.5, NO₂, O₃, SO₂).
 * **Drogi & Kamery na żywo** (`/api/live/cameras`, `/api/live/camera-image`, `/api/live/incidents`): aktywne kamery `EismoInfo LT (LKS-94)`, `Fintraffic Digitraffic FI`, `Vegagerðin IS`, filtrowane `TRISTAR Gdynia`, `OSM` oraz utrudnienia drogowe (`Autobahn.de`, `Digitraffic`, `Gdańsk ZTM`).

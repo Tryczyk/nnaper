@@ -16,3 +16,4 @@
 - 2026-12-24: obraz API na `debian:trixie-slim` z `pyosmium` (`internal/osm/updater_tool.go`); `osm_data` w prod zapisywalne. `osrm/entrypoint.sh` buduje nowy graf w tle i podmienia go po zmianie PBF. PMTiles tylko przez `PMTILES_REBUILD_IF_STALE=true`.
 - 2026-12-24: CI: PostGIS z `NNAPER_REQUIRE_DB=1`, `gofmt`, `govulncheck`, `npm audit`, test aktualizacji OSM w obrazie, Playwright `@smoke` na `docker-compose.smoke.yml` (pusta baza). Dependabot wyłączony na życzenie użytkownika (zakładał gałąź na każdą aktualizację).
 - 2026-12-24: `Caddyfile.prod` ma nagłówki cache jak `Caddyfile`; Compose przekazuje `GLOBAL_*`, `APP_TIMEZONE`, `LEGAL_*`. Usunięto `AISSTREAM_API_KEY`.
+- 2026-12-24: pobieranie map w `docker-compose.yml` idzie do pliku `.part` i dopiero gotowy plik dostaje właściwą nazwę. `Caddyfile` kompresuje odpowiedzi (`zstd gzip`).

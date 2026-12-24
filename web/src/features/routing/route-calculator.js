@@ -174,6 +174,7 @@ export async function executeRouteCalculation({
         target_km: autoRouteConfig.target_km,
         target_minutes: autoRouteConfig.target_minutes,
         return_to_start: autoRouteConfig.return_to_start,
+        prefer_new_roads: Boolean(shouldAutoGenerate && autoRouteConfig.prefer_new_roads),
         profile_id: getActiveProfileId(),
         alternatives: !shouldAutoGenerate
       },
@@ -203,7 +204,7 @@ export async function executeRouteCalculation({
       const statsParts = [
         `Przejścia: ${obs.crossings || 0}`, `Progi: ${obs.speed_bumps || 0}`,
         `Światła: ${obs.traffic_signals || 0}`, `Ronda: ${obs.roundabouts || 0}`,
-        `Nowe drogi: ${obs.new_roads_percent !== undefined ? obs.new_roads_percent : 100}%`
+        `Nowe drogi: ${planData.new_roads_m > 0 ? `${(planData.new_roads_m / 1000).toFixed(1)} km, ` : ''}${obs.new_roads_percent !== undefined ? obs.new_roads_percent : 100}%`
       ];
       if (planData.source === 'global_osrm') statsParts.push('(Global OSRM)');
       else if (planData.source === 'local_osrm') statsParts.push('(OSRM)');

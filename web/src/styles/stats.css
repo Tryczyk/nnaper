@@ -215,3 +215,51 @@
 .fuel-chart-table td:first-child {
   text-align: left;
 }
+
+/* Odznaki i serie */
+.badge-grid,
+.badge-regions {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.badge-grid {
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+}
+.badge-grid li {
+  padding: 8px 10px;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  background: #0f172a;
+}
+.badge-grid li.is-earned {
+  border-color: #b45309;
+}
+.badge-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.badge-head strong,
+.badge-section {
+  color: #f8fafc;
+}
+.badge-section {
+  font-size: 13px;
+}
+.badge-progress {
+  height: 5px;
+  margin: 5px 0;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #334155;
+}
+.badge-progress i {
+  display: block;
+  height: 100%;
+  background: #f59e0b;
+}

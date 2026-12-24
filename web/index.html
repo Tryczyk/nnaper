@@ -547,6 +547,16 @@
             </span>
           </button>
 
+          <button id="btn-live-lightning" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Burze i wyładowania</span>
+              <span class="live-row-sub">Satelita Meteosat (EUMETSAT), ostatnie minuty</span>
+            </span>
+            <span class="live-row-right">
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+
           <button id="btn-live-weather" class="live-row-toggle" type="button" aria-pressed="false">
             <span class="live-row-main">
               <span>Pogoda i ostrzeżenia IMGW-PIB</span>
@@ -568,6 +578,47 @@
               <span class="toggle-switch"></span>
             </span>
           </button>
+
+          <button id="btn-live-hydro" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>Stany rzek (IMGW-PIB)</span>
+              <span class="live-row-sub">Stan wody względem progów ostrzegawczych i alarmowych</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-hydro" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+          <div class="live-sor-legend" aria-label="Legenda stanów rzek">
+            <span><i class="live-legend-dot" style="background:#ef4444"></i>alarmowy</span>
+            <span><i class="live-legend-dot" style="background:#f59e0b"></i>ostrzegawczy</span>
+            <span><i class="live-legend-dot" style="background:#38bdf8"></i>poniżej progów</span>
+            <span><i class="live-legend-dot" style="background:#a5b4fc"></i>bez progów</span>
+            <span><i class="live-legend-dot" style="background:#64748b"></i>brak pomiaru</span>
+          </div>
+        </div>
+      </details>
+
+      <!-- 4a. KOSMOS -->
+      <details class="live-cat-card" data-accent="space">
+        <summary class="live-cat-summary">
+          <span class="live-cat-summary-left">
+            <span class="live-cat-chevron">&#9654;</span>
+            <span>Kosmos — ISS i satelity</span>
+          </span>
+        </summary>
+        <div class="live-cat-content">
+          <button id="btn-live-satellites" class="live-row-toggle" type="button" aria-pressed="false">
+            <span class="live-row-main">
+              <span>ISS i jasne satelity na żywo</span>
+              <span class="live-row-sub">Pozycje z orbit CelesTrak; kliknięcie pokazuje tor lotu</span>
+            </span>
+            <span class="live-row-right">
+              <span id="live-count-satellites" class="live-count-pill">0</span>
+              <span class="toggle-switch"></span>
+            </span>
+          </button>
+          <div id="live-satellite-passes"></div>
         </div>
       </details>
 

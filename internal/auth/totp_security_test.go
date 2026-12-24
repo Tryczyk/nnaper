@@ -245,14 +245,29 @@ func TestPasswordChange2FAAndSecurityLog_DB(t *testing.T) {
 	}
 
 	// 6. RODO export must NOT contain TOTP secret, backup hashes, or password hash
+	if _, err := pool.Exec(ctx, `
+		WITH p AS (INSERT INTO user_saved_places (user_id, name, lat, lon, geom) VALUES ($1::uuid, 'Exp Dom', 54, 18, ST_SetSRID(ST_MakePoint(18, 54), 4326))),
+		     r AS (INSERT INTO user_saved_routes (user_id, name, waypoints_json) VALUES ($1::uuid, 'Exp Trasa', '[{"lat":54,"lon":18}]')),
+		     z AS (INSERT INTO user_privacy_zones (user_id, label, lat, lon, radius_m) VALUES ($1::uuid, 'Exp Strefa', 54, 18, 200)),
+		     l AS (INSERT INTO layer_presets (user_id, name, config) VALUES ($1::uuid, 'Exp Preset', '{}'))
+		INSERT INTO shared_links (token_hash, user_id, scope, label) VALUES ('secret-hash-' || $1, $1::uuid, 'trip', 'Exp Link')
+	`, userID); err != nil {
+		t.Fatal(err)
+	}
 	exportRec := doJSON(http.MethodGet, "/api/auth/account/export", nil, token2, svc.HandleExportAccount)
 	if exportRec.Code != http.StatusOK {
 		t.Fatalf("account export failed: %d %s", exportRec.Code, exportRec.Body.String())
 	}
 	expBody := exportRec.Body.String()
-	for _, forbidden := range []string{setupResp.Secret, "totp_secret", "totp_backup_hashes", "password_hash", "PBKDF2"} {
+	for _, forbidden := range []string{setupResp.Secret, "totp_secret", "totp_backup_hashes", "password_hash", "PBKDF2", "secret-hash-"} {
 		if strings.Contains(expBody, forbidden) {
 			t.Fatalf("RODO export leaked sensitive field/value %q", forbidden)
+		}
+	}
+
+	for _, want := range []string{"Exp Dom", "Exp Trasa", "Exp Strefa", "Exp Preset", "Exp Link"} {
+		if !strings.Contains(expBody, want) {
+			t.Fatalf("export is missing %q: %s", want, expBody)
 		}
 	}
 

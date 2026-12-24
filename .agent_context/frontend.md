@@ -26,3 +26,7 @@
 - 2026-12-24: `gps-recorder.js`: punkty, których nie udało się zapisać w telefonie, czekają w pamięci (`unsaved`) z profilem, do którego należą. `startExternal()` zwraca `false`, gdy trwa ręczne nagrywanie; wstrzymane nagranie wraca po nawigacji. `capacitor.config.ts`: `android.useLegacyBridge` jest potrzebne wtyczce GPS w tle.
 - 2026-12-24: `apiJson` ma `onResponse` (nagłówki) i zgłasza przerwane pobieranie (`INTERRUPTED`). `downloadBlob` jest w `core/dom.js`.
 - 2026-12-24: koszt przejazdu: `features/stats/trip-cost.js`, liczony w przeglądarce z `/api/refuels`; bez zmierzonego spalania nic nie pokazuje.
+- 2026-12-24: `satellite.js` przypięte do 6.0.2: wersja 7 ciąga WASM i psuje build Vite. `sunPos().rsun` to tam tablica, cień Ziemi liczony własną funkcją (`satellite-math.js`, ładowany dopiero po włączeniu warstwy).
+- 2026-12-24: burze (`live-lightning.js`): kafelki WMS EUMETSAT prosto z przeglądarki, zawsze z jawnym `time` (odpowiedź jest cache'owana 7 dni); host w CSP obu Caddyfile.
+- 2026-12-24: `route-weather.js`: prognoza pobierana dopiero po kliknięciu, żeby nie odpytywać Open-Meteo przy każdym przeliczeniu trasy.
+- 2026-12-24: `gps-recorder.js` `start()`: nieudany start wraca do poprzedniego stanu i zgłasza błąd.

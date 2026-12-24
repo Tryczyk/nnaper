@@ -870,6 +870,26 @@ paths:
         '200':
           description: Dane pogodowe
 
+  /api/live/hydro:
+    get:
+      tags: [Telemetry]
+      summary: Stany rzek IMGW-PIB względem progów ostrzegawczych i alarmowych
+      responses:
+        '200':
+          description: "GeoJSON; `status`: alarm, warning, normal, unrated (stacja bez progów) lub none (brak aktualnego pomiaru)"
+        '502':
+          description: Źródło niedostępne i brak wcześniejszych danych
+
+  /api/live/satellites:
+    get:
+      tags: [Telemetry]
+      summary: Orbity ISS, Tiangong i jasnych satelitów (CelesTrak, format CCSDS OMM)
+      responses:
+        '200':
+          description: Elementy orbit; pozycje i przeloty liczy przeglądarka
+        '502':
+          description: Źródło niedostępne i brak wcześniejszych danych
+
   /api/live/air-quality:
     get:
       tags: [Telemetry]
@@ -984,6 +1004,38 @@ paths:
       responses:
         '200':
           description: Raport warunków na trasie
+
+  /api/route/weather:
+    post:
+      tags: [Routing]
+      summary: Prognoza (Open-Meteo) na godzinę dojazdu do kolejnych miejsc trasy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [coordinates, duration_s]
+              properties:
+                coordinates:
+                  type: array
+                  items:
+                    type: array
+                    items:
+                      type: number
+                duration_s:
+                  type: number
+                depart_at:
+                  type: string
+                  format: date-time
+                  description: Domyślnie teraz; koniec przejazdu najwyżej 6 dni naprzód
+      responses:
+        '200':
+          description: "`points`: co ok. 25 km miejsce, godzina dojazdu, temperatura, opad i wiatr"
+        '400':
+          description: Nieprawidłowa trasa lub zbyt odległy termin
+        '502':
+          description: Prognoza niedostępna
 
   /api/public/share/{token}:
     get:
@@ -1229,6 +1281,16 @@ paths:
       responses:
         '200':
           description: Usunięto przejazd
+
+  /api/stats/badges:
+    get:
+      tags: [Telemetry]
+      summary: Odznaki i serie dla całego konta
+      responses:
+        '200':
+          description: "`badges` (wartość, zdobyte progi, następny próg), `drive_streak`, `new_roads_streak` i `regions` (odwiedzone powiaty w województwach)"
+        '401':
+          description: Brak autoryzacji
 
   /api/trips/summary:
     get:

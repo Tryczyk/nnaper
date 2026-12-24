@@ -59,7 +59,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     avoid_traversed: false, avoid_highways: false
   };
   const routeAlternativesContainer = document.getElementById('route-alternatives-container');
-  const autoRouteConfig = { enabled: false, target_km: 25, target_minutes: 35, return_to_start: true };
+  const autoRouteConfig = { enabled: false, target_km: 25, target_minutes: 35, return_to_start: true, prefer_new_roads: false };
 
   let avoidControls = null;
 

@@ -23,6 +23,7 @@ import (
 
 	"nnaper/internal/apptz"
 	"nnaper/internal/auth"
+	"nnaper/internal/badges"
 	"nnaper/internal/canard"
 	"nnaper/internal/config"
 	"nnaper/internal/dates"
@@ -112,6 +113,7 @@ func main() {
 	shareService := share.NewService(database.Pool)
 	jobsManager := jobs.NewManager(database.Pool, cfg, tilesService, invalidateAllUserCaches)
 	osmUpdater := osm.NewUpdater(database.Pool, cfg, invalidateOSMCaches)
+	badgesService := badges.NewService(database.Pool)
 	discoveryService := discovery.NewService(database.Pool, cfg.OSMPBFPath)
 	canardService := canard.NewService(database.Pool, cfg.CanardSyncBbox, nil)
 	liveService := live.NewService(database.Pool, live.Options{
@@ -271,6 +273,8 @@ func main() {
 		api.With(liveLimiter.Middleware).Get("/live/incidents", liveService.HandleIncidents)
 		api.With(liveLimiter.Middleware).Get("/live/radar", liveService.HandleRadar)
 		api.With(liveLimiter.Middleware).Get("/live/weather", liveService.HandleWeather)
+		api.With(liveLimiter.Middleware).Get("/live/hydro", liveService.HandleHydro)
+		api.With(liveLimiter.Middleware).Get("/live/satellites", liveService.HandleSatellites)
 		api.With(liveLimiter.Middleware).Get("/live/air-quality", liveService.HandleAirQuality)
 		api.With(liveLimiter.Middleware).Get("/live/sor", liveService.HandleSOR)
 		api.With(liveLimiter.Middleware).Get("/live/fuel-prices", liveService.HandleFuelPrices)
@@ -292,6 +296,7 @@ func main() {
 		api.Get("/heatmap/grid", featuresService.HandleGetHeatmapGrid)
 		api.With(routeLimiter.Middleware).Post("/route/plan", routingService.HandlePlanRoute)
 		api.With(routeLimiter.Middleware).Post("/route/briefing", liveService.HandleRouteBriefing)
+		api.With(routeLimiter.Middleware).Post("/route/weather", liveService.HandleRouteWeather)
 		api.With(geocodeLimiter.Middleware).Get("/public/share/{token}", shareService.HandleGetPublicShare)
 
 		// Trasy chronione — wymagające aktywnej sesji (HttpOnly cookie + CSRF lub Authorization: Bearer)
@@ -353,6 +358,7 @@ func main() {
 			protected.Get("/playback-day", epochsService.HandlePlaybackDay)
 			protected.Get("/trips", epochsService.HandleListTrips)
 			protected.Get("/trips/summary", epochsService.HandleSummary)
+			protected.Get("/stats/badges", badgesService.HandleBadges)
 			protected.Delete("/trips", epochsService.HandleDeleteTrip)
 			protected.With(telemetryLimiter.Middleware).Post("/v1/telemetry/ingest", epochsService.HandleMobileTelemetryIngest)
 

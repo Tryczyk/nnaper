@@ -35,3 +35,12 @@
 - 2026-12-24: błąd w trakcie wysyłania strumienia: `httpx.AbortStream` zrywa połączenie, żeby klient nie dostał uciętego pliku jako poprawnego. `/api/export-data` ponad 500 tys. punktów przerzedza równomiernie (`X-Export-Total`, `X-Export-Step`).
 - 2026-12-24: sesja przedłuża się przy używaniu (`touchSession`, zapis najwyżej co 10 min), limit rok od zalogowania; `/api/auth/me` odnawia ciasteczka.
 - 2026-12-24: `PUT /api/refuels/{refuel_id}`: podmienia wszystkie pola, profil bez zmian.
+- 2026-12-24: `internal/profilestats` to jedyne miejsce liczenia kilometrów profilu (`DistanceSQL`: długość `geom_line`, a bez dopasowania odcinek między punktami). Migracja `00020` wymusza przeliczenie.
+- 2026-12-24: przerwany import odświeża statystyki i pokrycie, gdy cokolwiek zapisał (`worker.go`, `savedBeforeStop`). `ParseFile` zwraca statystyki także z błędem.
+- 2026-12-24: `/api/trips` wyznacza granice przejazdów w SQL i wczytuje punkty tylko najnowszych (`newestTrips`).
+- 2026-12-24: eksport konta: sekcje w `accountExportSections` (`legal_export.go`). Nowa tabela z danymi użytkownika musi tam trafić. Wcześniej eksport presetów czytał nieistniejącą tabelę `user_presets`.
+- 2026-12-24: `internal/live/feed.go`: jeden zbiór w pamięci, przy awarii źródła ostatnia dobra kopia i ponowna próba po 2 min. Używają go `hydro.go` i `satellites.go` (orbity także na dysku, 6 h: CelesTrak blokuje częste pobieranie).
+- 2026-12-24: czas pomiaru w danych hydro IMGW jest w UTC.
+- 2026-12-24: `prefer_new_roads` w `/api/route/plan`: spośród pętli w granicach 15% od celu wygrywa ta z największą długością nowych dróg, limit liczenia 8 s (`autoroute.go`).
+- 2026-12-24: GEOS 3.9 zwraca puste przecięcie dla linii biegnącej dokładnie N-S albo E-W; `coverageInsertSQL` używa dla nich siatki 1 mm. Stare pokrycie takich dróg poprawi dopiero pełne przeliczenie.
+- 2026-12-24: `internal/badges`: odznaki liczone na żywo, bez zapisu w bazie. Nowa droga liczona jak w podsumowaniu miesiąca.

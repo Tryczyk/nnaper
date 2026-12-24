@@ -202,12 +202,26 @@ export function initParserManager() {
     if (dom.btnDupCancel) dom.btnDupCancel.onclick = () => { dom.dupPromptEl.style.display = 'none'; };
   }
 
+  // Serwer kończy bieżącą paczkę po przerwaniu, więc liczbę zapisanych punktów zna dopiero po chwili.
+  async function reportAbortedJob(jobId) {
+    for (let i = 0; i < 30; i++) {
+      await new Promise((resolve) => { setTimeout(resolve, 1000); });
+      const data = await apiJson('/api/parser/jobs', { method: 'GET', cache: 'no-store' });
+      const job = (Array.isArray(data) ? data : data?.jobs || []).find((j) => j.job_id === jobId);
+      if (!job) return;
+      if (job.stage === 'aborting') continue;
+      if (dom.currentStageEl && !stateRef.isProcessing) dom.currentStageEl.textContent = job.message || 'Przetwarzanie zostało przerwane.';
+      if (job.epochs > 0) notifyDataAndProfilesUpdated(job.profile_id);
+      return;
+    }
+  }
+
   function abortProcessing() {
     stateRef.isProcessing = false; clearInterval(timerInterval); timerInterval = null; runner.stopPolling();
     if (stateRef.activeXhr) { try { stateRef.activeXhr.abort(); } catch {} stateRef.activeXhr = null; }
     if (stateRef.activeServerJobId) {
       const jid = stateRef.activeServerJobId; stateRef.activeServerJobId = null;
-      apiJson(`/api/parser/job/${encodeURIComponent(jid)}/abort`, { method: 'POST' }).catch(() => {});
+      apiJson(`/api/parser/job/${encodeURIComponent(jid)}/abort`, { method: 'POST' }).then(() => reportAbortedJob(jid)).catch(() => {});
     }
     if (dom.currentStageEl) dom.currentStageEl.textContent = 'Przetwarzanie zostało przerwane.';
     cleanupProcessingState(); ui.updateCsvInfoCardVisibility(stateRef.queue, false);

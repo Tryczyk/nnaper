@@ -3,6 +3,7 @@ import { escapeHtml } from '../../core/dom.js';
 import { readJSON, writeJSON } from '../../core/storage.js';
 import { fetchCurrentFuelPrice, FUELS } from '../live/fuel-prices-api.js';
 import { computeTripFuelEstimate } from '../live/live-helpers.js';
+import { mountRouteWeather } from './route-weather.js';
 
 const DEFAULT_FUEL = { burn: 7.0, price: 6.4 };
 const OWN_PRICE = 'own';
@@ -133,6 +134,7 @@ export function createRouteBriefingRenderer({ map, routePlannerStats, getCalcId,
         </div>
         <div class="route-fuel-result" id="route-fuel-result">Szac. paliwo: <strong>${est.liters.toFixed(1)} L</strong> (~<strong>${est.cost.toFixed(0)} zł</strong>)</div>
       </div>
+      <div id="route-weather-box" class="route-weather-box"></div>
       <div id="route-briefing-box" class="route-briefing-box" style="display: none;"></div>
     `;
 
@@ -171,6 +173,7 @@ export function createRouteBriefingRenderer({ map, routePlannerStats, getCalcId,
     applyCpnPrice();
 
     if (Array.isArray(routeCoords) && routeCoords.length >= 2) {
+      mountRouteWeather(routePlannerStats.querySelector('#route-weather-box'), routeCoords, Number(durationSeconds) || 0);
       fetchAndRenderRouteBriefing(routeCoords, calculationId);
     }
   }

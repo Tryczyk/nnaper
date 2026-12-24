@@ -306,7 +306,7 @@ func (m *Manager) HandleAbortJob(w http.ResponseWriter, r *http.Request) {
 
 	job.AbortRequested = true
 	job.Status = "error"
-	job.Stage = "aborted"
+	job.Stage = "aborting" // "aborted" ustawia zadanie, gdy wiadomo już, ile punktów zapisano
 	errMsg := "Przerwano na życzenie użytkownika."
 	job.Error = &errMsg
 	job.Message = errMsg

@@ -55,6 +55,13 @@ const LIVE_SVG_ICONS = {
     <rect x="7" y="7" width="34" height="34" rx="7" fill="#1e3a8a" stroke="#93c5fd" stroke-width="3"/>
     <text x="24" y="31" text-anchor="middle" font-family="sans-serif" font-weight="800" font-size="18" fill="#ffffff">PKP</text>
   </svg>`,
+  'icon-live-satellite': `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+    <g transform="rotate(-35 24 24)" stroke="#090d16" stroke-width="2.2" stroke-linejoin="round">
+      <rect x="3" y="17" width="14" height="14" rx="1.5" fill="#a855f7"/>
+      <rect x="31" y="17" width="14" height="14" rx="1.5" fill="#a855f7"/>
+      <rect x="18" y="13" width="12" height="22" rx="3.5" fill="#f3e8ff"/>
+    </g>
+  </svg>`,
   'icon-live-weather': `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
     <circle cx="24" cy="24" r="19" fill="#0f172a" stroke="#38bdf8" stroke-width="3"/>
     <circle cx="24" cy="24" r="10" fill="#38bdf8" opacity="0.28"/>

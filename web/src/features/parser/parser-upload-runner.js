@@ -90,6 +90,7 @@ export function createUploadAndPollRunner({
               it.status = 'error'; it.error = job.error || job.message; it.message = `Błąd: ${job.error || job.message}`;
               ui.updateFileRow(it);
             });
+            if (job.epochs > 0) onJobDone(job); // część pliku jest już w bazie
             reject(new Error(job.error || job.message || 'Błąd zadania serwera'));
           }
         } catch (err) {

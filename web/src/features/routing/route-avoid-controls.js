@@ -196,7 +196,7 @@ export function createRouteAvoidControls({
       ['rng-av-round', 'chk-av-round', '<label for="chk-av-round" class="route-compact-slider-label">Ronda</label>']
     ].map(([id, chkId, html]) => `<div class="route-compact-slider-row" data-avoid-id="${id}"><button type="button" class="route-drag-handle route-avoid-drag-handle" title="Przeciągnij, aby zmienić priorytet" aria-label="Zmień priorytet">${dragIcon}</button><input type="checkbox" id="${chkId}" class="route-avoid-checkbox" />${html}</div>`).join('');
 
-    box.innerHTML = `<div class="route-quick-actions-row"><button type="button" id="btn-route-use-my-loc" class="route-clean-btn route-clean-btn-blue">Moja lokalizacja</button><button type="button" id="btn-route-pick-avoid" class="route-clean-btn route-clean-btn-red">+ Punkt unikania</button></div><div id="route-avoid-section" class="route-clean-section" style="display:none;"><div class="route-avoid-header"><span class="route-clean-section-title route-avoid-title">Punkty unikania</span></div><div id="route-avoid-list" class="route-avoid-list"></div></div><details id="route-prefs-details" class="route-advanced-box route-clean-details" open><summary class="route-clean-summary">Wagi unikania przeszkód i dróg (0–9)</summary><div class="route-clean-sliders-list">${rowsHtml}</div></details><div class="route-clean-section" id="route-recreation-generator-section"><div class="route-recreation-head"><span class="route-recreation-title">Generator trasy rekreacyjnej</span><input type="checkbox" id="chk-route-auto-mode" checked hidden /></div><div id="route-auto-params" class="route-auto-params"><div class="route-auto-grid"><label class="route-clean-metric-field"><span>Długość km</span><input type="number" id="inp-route-target-km" min="1" max="500" step="1" value="25" class="route-clean-num-input" /></label><label class="route-clean-metric-field"><span>Czas min</span><input type="number" id="inp-route-target-min" min="1" max="600" step="1" value="35" class="route-clean-num-input" /></label></div><label class="route-clean-subtoggle"><input type="checkbox" id="chk-route-auto-loop" checked /><span>Pętla powrotna do startu</span></label><button type="button" id="btn-route-generate-auto" class="route-clean-primary-btn"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Generuj</span></button><div id="route-auto-export-row" class="route-auto-export-row" hidden><button type="button" id="btn-route-auto-open-google" class="route-clean-btn route-clean-btn-blue" title="Otwórz wygenerowaną trasę rekreacyjną w Google Maps">Google Maps ↗</button><button type="button" id="btn-route-auto-copy-google" class="route-clean-btn" title="Skopiuj link Google Maps wygenerowanej trasy rekreacyjnej">Kopiuj link Google</button></div></div></div>`;
+    box.innerHTML = `<div class="route-quick-actions-row"><button type="button" id="btn-route-use-my-loc" class="route-clean-btn route-clean-btn-blue">Moja lokalizacja</button><button type="button" id="btn-route-pick-avoid" class="route-clean-btn route-clean-btn-red">+ Punkt unikania</button></div><div id="route-avoid-section" class="route-clean-section" style="display:none;"><div class="route-avoid-header"><span class="route-clean-section-title route-avoid-title">Punkty unikania</span></div><div id="route-avoid-list" class="route-avoid-list"></div></div><details id="route-prefs-details" class="route-advanced-box route-clean-details" open><summary class="route-clean-summary">Wagi unikania przeszkód i dróg (0–9)</summary><div class="route-clean-sliders-list">${rowsHtml}</div></details><div class="route-clean-section" id="route-recreation-generator-section"><div class="route-recreation-head"><span class="route-recreation-title">Generator trasy rekreacyjnej</span><input type="checkbox" id="chk-route-auto-mode" checked hidden /></div><div id="route-auto-params" class="route-auto-params"><div class="route-auto-grid"><label class="route-clean-metric-field"><span>Długość km</span><input type="number" id="inp-route-target-km" min="1" max="500" step="1" value="25" class="route-clean-num-input" /></label><label class="route-clean-metric-field"><span>Czas min</span><input type="number" id="inp-route-target-min" min="1" max="600" step="1" value="35" class="route-clean-num-input" /></label></div><label class="route-clean-subtoggle"><input type="checkbox" id="chk-route-auto-loop" checked /><span>Pętla powrotna do startu</span></label><button type="button" id="btn-route-generate-auto" class="route-clean-primary-btn"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Generuj</span></button><button type="button" id="btn-route-unknown" class="route-clean-btn route-unknown-btn" title="Pętla o podanym czasie przez jak najwięcej dróg, którymi jeszcze nie jechałeś">Zabierz mnie w nieznane</button><div id="route-auto-export-row" class="route-auto-export-row" hidden><button type="button" id="btn-route-auto-open-google" class="route-clean-btn route-clean-btn-blue" title="Otwórz wygenerowaną trasę rekreacyjną w Google Maps">Google Maps ↗</button><button type="button" id="btn-route-auto-copy-google" class="route-clean-btn" title="Skopiuj link Google Maps wygenerowanej trasy rekreacyjnej">Kopiuj link Google</button></div></div></div>`;
 
     const listSec = routePlannerPanel.querySelector('.route-list-section');
     if (listSec?.parentNode) listSec.parentNode.insertBefore(box, listSec.nextSibling);
@@ -235,10 +235,37 @@ export function createRouteAvoidControls({
     const inpMin = box.querySelector('#inp-route-target-min');
     const chkLoop = box.querySelector('#chk-route-auto-loop');
     const btnGenAuto = box.querySelector('#btn-route-generate-auto');
+    const btnUnknown = box.querySelector('#btn-route-unknown');
 
     inpKm?.addEventListener('input', () => { autoRouteConfig.target_km = parseFloat(inpKm.value) || 0; });
     inpMin?.addEventListener('input', () => { autoRouteConfig.target_minutes = parseFloat(inpMin.value) || 0; });
     chkLoop?.addEventListener('change', () => { autoRouteConfig.return_to_start = chkLoop.checked; });
+
+    const runGenerator = async (button) => {
+      const originalHtml = button.innerHTML;
+      btnGenAuto.disabled = true;
+      btnUnknown.disabled = true;
+      button.textContent = 'Generowanie...';
+      try {
+        await onGenerateAutoRoute();
+      } finally {
+        btnGenAuto.disabled = false;
+        btnUnknown.disabled = false;
+        button.innerHTML = originalHtml;
+      }
+    };
+
+    btnUnknown?.addEventListener('click', async () => {
+      if (!getCurrentUser()) {
+        if (routePlannerStats) routePlannerStats.textContent = 'Zaloguj się: bez historii przejazdów nie wiadomo, które drogi są nowe.';
+        return;
+      }
+      const min = parseFloat(inpMin?.value || '0') || 60;
+      if (inpMin) inpMin.value = String(min);
+      Object.assign(autoRouteConfig, { enabled: true, target_km: 0, target_minutes: min, return_to_start: true, prefer_new_roads: true });
+      if (chkLoop) chkLoop.checked = true;
+      await runGenerator(btnUnknown);
+    });
 
     btnGenAuto?.addEventListener('click', async () => {
       const km = parseFloat(inpKm?.value || '0') || 0;
@@ -251,16 +278,8 @@ export function createRouteAvoidControls({
       autoRouteConfig.target_km = km;
       autoRouteConfig.target_minutes = min;
       autoRouteConfig.return_to_start = Boolean(chkLoop?.checked);
-
-      const originalHtml = btnGenAuto.innerHTML;
-      btnGenAuto.disabled = true;
-      btnGenAuto.textContent = 'Generowanie...';
-      try {
-        await onGenerateAutoRoute();
-      } finally {
-        btnGenAuto.disabled = false;
-        btnGenAuto.innerHTML = originalHtml;
-      }
+      autoRouteConfig.prefer_new_roads = false;
+      await runGenerator(btnGenAuto);
     });
 
     box.querySelector('#btn-route-auto-open-google')?.addEventListener('click', () => onOpenAutoGoogleMaps?.());

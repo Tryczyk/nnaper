@@ -147,6 +147,7 @@ type RoutePreferences struct {
 	AvoidTraversed         bool    `json:"avoid_traversed"`
 	AvoidHighways          bool    `json:"avoid_highways"`
 	AutoExploratory        bool    `json:"auto_exploratory"`
+	preferNew              bool    // ustawiane przez PreferNewRoads
 }
 
 type RoutePlanRequest struct {
@@ -158,8 +159,10 @@ type RoutePlanRequest struct {
 	TargetKM      float64          `json:"target_km"`
 	TargetMinutes float64          `json:"target_minutes"`
 	ReturnToStart bool             `json:"return_to_start"`
-	ProfileID     string           `json:"profile_id"`
-	Alternatives  bool             `json:"alternatives"`
+	// PreferNewRoads: wśród pętli o zadanej długości wygrywa ta z największą liczbą nieprzejechanych dróg.
+	PreferNewRoads bool   `json:"prefer_new_roads"`
+	ProfileID      string `json:"profile_id"`
+	Alternatives   bool   `json:"alternatives"`
 }
 
 type RouteObstacleSummary struct {

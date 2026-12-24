@@ -5,7 +5,45 @@ import (
 	"context"
 	"math"
 	"sort"
+	"time"
 )
+
+const (
+	newRoadsTolerance  = 0.15 // dopuszczalna odchyłka od zadanego czasu lub długości
+	newRoadsTimeBudget = 8 * time.Second
+)
+
+// targetDeviation zwraca względną odchyłkę trasy od celu i mnożnik promienia, który ją zmniejsza.
+func targetDeviation(req RoutePlanRequest, targetKM, distM, durS float64) (dev, ratio float64) {
+	var ratios []float64
+	if req.TargetMinutes > 0 && durS > 0 {
+		ratios = append(ratios, req.TargetMinutes*60/durS)
+	}
+	if (req.TargetKM > 0 || req.TargetMinutes <= 0) && distM > 0 {
+		ratios = append(ratios, targetKM*1000/distM)
+	}
+	if len(ratios) == 0 {
+		return math.MaxFloat64, 1
+	}
+	for _, r := range ratios {
+		dev += math.Abs(1-1/r) / float64(len(ratios))
+		ratio += r / float64(len(ratios))
+	}
+	return dev, math.Max(0.2, math.Min(2.5, ratio))
+}
+
+// newRoadMeters liczy nowe drogi na trasie; odcinek przejechany dwa razy liczy się raz.
+func (g *Graph) newRoadMeters(steps []prevStep) float64 {
+	seen := make(map[int]bool, len(steps))
+	total := 0.0
+	for _, st := range steps {
+		if !seen[st.edgeIdx] && !g.Edges[st.edgeIdx].InitiallyTraversed {
+			total += g.Edges[st.edgeIdx].LengthM
+		}
+		seen[st.edgeIdx] = true
+	}
+	return total
+}
 
 // scoreAutoRouteCandidate ocenia dopasowanie trasy kandydata zgodnie z kryteriami użytkownika.
 func scoreAutoRouteCandidate(req RoutePlanRequest, targetKM float64, distM float64, durationS float64) (score float64, isOptimal bool) {
@@ -233,6 +271,7 @@ func (g *Graph) buildCircularLoopRoute(req RoutePlanRequest, startNode int64, st
 			Steps:        g.buildGraphRouteSteps(allSteps, 0),
 			Obstacles:    obs,
 			AvoidedCount: totalAvoided,
+			NewRoadsM:    math.Round(g.newRoadMeters(allSteps)),
 		}
 		return resp, distM, true
 	}
@@ -240,6 +279,45 @@ func (g *Graph) buildCircularLoopRoute(req RoutePlanRequest, startNode int64, st
 	candidates := buildAnchorsForR(baseR)
 	if len(candidates) == 0 {
 		return RoutePlanResponse{}, false
+	}
+
+	if req.PreferNewRoads {
+		var best RoutePlanResponse
+		bestDev, found := math.MaxFloat64, false
+		consider := func(cand loopCandidate) (ratio float64, onTarget bool) {
+			resp, distM, ok := routeAnchors(cand.anchorCoords)
+			if !ok {
+				return 1, true // tego kierunku nie da się poprawić zmianą promienia
+			}
+			dev, ratio := targetDeviation(req, targetKM, distM, resp.DurationS)
+			onTarget = dev <= newRoadsTolerance
+			better := !found || dev < bestDev
+			if found && onTarget && bestDev <= newRoadsTolerance {
+				better = resp.NewRoadsM > best.NewRoadsM
+			}
+			if better {
+				best, bestDev, found = resp, dev, true
+			}
+			return ratio, onTarget
+		}
+		deadline := time.Now().Add(newRoadsTimeBudget)
+		for _, cand := range candidates[:min(12, len(candidates))] {
+			if found && time.Now().After(deadline) {
+				break
+			}
+			ratio, onTarget := consider(cand)
+			if onTarget {
+				continue
+			}
+			for _, cc := range buildAnchorsForR(baseR * ratio) {
+				if cc.bearingDeg == cand.bearingDeg && cc.clockwise == cand.clockwise {
+					consider(cc)
+					break
+				}
+			}
+		}
+		g.ResetUsedEdges()
+		return best, found
 	}
 
 	var bestResp RoutePlanResponse

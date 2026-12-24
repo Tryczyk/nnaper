@@ -2,6 +2,7 @@ package epochs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -86,12 +87,17 @@ func (s *Service) snapPendingRides(ctx context.Context, osrm *parser.OSRMClient,
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, ride := range rides {
 		if err := s.snapRide(ctx, osrm, concurrency, ride); err != nil {
-			return fmt.Errorf("profil %s: %w", ride.profileID, err)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Błąd jednego profilu nie zatrzymuje pozostałych.
+			errs = append(errs, fmt.Errorf("profil %s: %w", ride.profileID, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 type snapPoint struct {
@@ -202,6 +208,11 @@ func (s *Service) saveSnapPage(ctx context.Context, page []snapPoint) (int64, er
 	`, ids, snapped, lines)
 	if err != nil {
 		return 0, err
+	}
+	if tag.RowsAffected() > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE profiles SET stats_updated_at = NULL WHERE profile_id = $1::uuid`, page[0].epoch.ProfileID); err != nil {
+			return 0, err
+		}
 	}
 	return tag.RowsAffected(), tx.Commit(ctx)
 }

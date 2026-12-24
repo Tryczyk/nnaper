@@ -258,12 +258,9 @@ func (g *Graph) FindNearestTransitNode(lon, lat float64) (int64, bool) {
 					cellKey := spatialNodeGridKey(centerGx+dx, centerGy+dy)
 					nodes := g.spatialGrid[cellKey]
 					for _, nid := range nodes {
-						if !g.isTransitNode(nid) {
-							continue
-						}
 						c := g.NodeCoords[nid]
 						d := haversineM(lat, lon, c[1], c[0])
-						if d < bestDist {
+						if d < bestDist && g.isTransitNode(nid) {
 							bestDist = d
 							bestID = nid
 							found = true

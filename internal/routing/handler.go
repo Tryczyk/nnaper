@@ -72,6 +72,7 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 
 	if req.AutoGenerate && len(req.Points) >= 1 {
 		req.Preferences.AutoExploratory = true
+		req.Preferences.preferNew = req.PreferNewRoads
 		targetKM := req.TargetKM
 		if targetKM <= 0 && req.TargetMinutes > 0 {
 			targetKM = req.TargetMinutes * 0.72
@@ -140,5 +141,8 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := s.planWithFallback(ctx, req)
+	if req.AutoGenerate && req.PreferNewRoads {
+		resp.Warnings = append(resp.Warnings, "Nie udało się ułożyć pętli przez nowe drogi, więc trasa ich nie uwzględnia.")
+	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }

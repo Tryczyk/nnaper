@@ -272,8 +272,16 @@ export function createGpsRecorder({
       distanceM = 0;
       prevFix = null;
     }
-    status = 'recording';
-    await startWatch();
+    const resumeTo = status === 'paused' ? 'paused' : 'idle';
+    status = 'recording'; // pierwszy odczyt może przyjść przed końcem startWatch
+    try {
+      await startWatch();
+    } catch (err) {
+      status = resumeTo;
+      errorMsg = err?.message || 'Nie udało się uruchomić GPS.';
+      notify();
+      throw err;
+    }
     if (!syncTimer) {
       syncTimer = setInterval(() => {
         syncNow().catch(() => {});

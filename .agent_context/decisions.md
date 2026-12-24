@@ -14,3 +14,6 @@
 - **2026-12-24:** Zakazy skrętu doczytywane osobno z PBF zamiast podbicia wersji parsera: pełny ponowny import Polski trwałby wielokrotnie dłużej.
 - **2026-12-24:** Długi okres w eksporcie jest równomiernie przerzedzany z komunikatem, zamiast ucinania końca.
 - **2026-12-24:** Przejazdy z telefonu dopasowywane do dróg w tle po zakończeniu jazdy, nie przy odbiorze paczki: krótkie paczki dają gorsze dopasowanie, a awaria OSRM nie może blokować zapisu.
+- **2026-12-24:** Bez utrudnień GDDKiA: jedyne aktualne źródło to API Krajowego Punktu Dostępowego (`kpd.gddkia.gov.pl`), które wymaga wniosku użytkownika i certyfikatu; zbiór na dane.gov.pl nie był aktualizowany od 2024.
+- **2026-12-24:** Wyładowania z EUMETSAT (CC BY 4.0), nie z Blitzortung: ten drugi nie pozwala na użycie w innych aplikacjach.
+- **2026-12-24:** Open-Meteo jest darmowe tylko niekomercyjnie; przy zarabianiu na projekcie potrzebny płatny plan.

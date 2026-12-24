@@ -102,7 +102,7 @@ services:
        fi;
        echo '[DOCKER] Brak kafelkow i pliku /data/'$${OSM_FILE_NAME}'. Proba pobrania PBF z Geofabrik...';
        REGION=$$(echo $${OSM_FILE_NAME} | sed 's/\.osm\.pbf//' | sed 's/\.pbf//');
-       wget -O /data/$${OSM_FILE_NAME} $${OSM_DOWNLOAD_BASE_URL}/$${REGION}-latest.osm.pbf || {
+       wget -O /data/$${OSM_FILE_NAME}.part $${OSM_DOWNLOAD_BASE_URL}/$${REGION}-latest.osm.pbf && mv /data/$${OSM_FILE_NAME}.part /data/$${OSM_FILE_NAME} || {
          echo '[DOCKER WARNING] Brak polaczenia z internetem - nie udalo sie pobrac pliku PBF (tryb offline).';
          exit 0;
        }"

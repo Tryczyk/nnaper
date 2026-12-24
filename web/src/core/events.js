@@ -19,6 +19,7 @@ export const EVENTS = Object.freeze({
   TRIPS_OPEN: 'trips:open',
   REFUELS_OPEN: 'refuels:open',
   SUMMARY_OPEN: 'summary:open',
+  BADGES_OPEN: 'badges:open',
   PARSER_OPEN: 'parser:open',
   SETTINGS_OPEN: 'settings:open',
   DISCOVERY_OPEN: 'discovery:open',

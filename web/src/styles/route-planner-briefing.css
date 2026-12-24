@@ -88,6 +88,32 @@
   color: #e0f2fe;
 }
 
+.route-unknown-btn {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.route-weather-box {
+  margin-top: 6px;
+}
+.route-weather-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 10.5px;
+}
+.route-weather-controls input {
+  padding: 3px 5px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #e2e8f0;
+  color-scheme: dark;
+  font: inherit;
+}
+
 /* Raport trasy (CANARD + IMGW) — muszejechac.pl style */
 .route-briefing-box {
   margin-top: 6px;

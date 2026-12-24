@@ -1,12 +1,16 @@
 package epochs
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"nnaper/internal/apptz"
 	"nnaper/internal/auth"
@@ -244,58 +248,85 @@ func (s *Service) HandleListTrips(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := fmt.Sprintf(`
-		SELECT e.profile_id::text, p.name, e.timestamp,
-		       ST_Y(COALESCE(e.geom_snapped, e.geom)),
-		       ST_X(COALESCE(e.geom_snapped, e.geom)),
-		       COALESCE(e.speed_kmh, 0)
-		FROM epochs e
-		JOIN profiles p ON p.profile_id = e.profile_id
-		WHERE %s
-		ORDER BY e.profile_id, e.timestamp ASC, e.epoch_id ASC
-	`, strings.Join(conds, " AND "))
-
-	rows, err := s.pool.Query(ctx, query, args...)
+	trips, total, err := s.newestTrips(ctx, strings.Join(conds, " AND "), args, time.Duration(gapMin)*time.Minute, limit)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd odczytu dziennika podróży.", err)
 		return
 	}
-	defer rows.Close()
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"trips": trips,
+		"total": total,
+	})
+}
 
+// newestTrips finds trip boundaries in the database and loads only the points of the newest trips.
+func (s *Service) newestTrips(ctx context.Context, where string, args []any, gap time.Duration, limit int) ([]TripSummary, int, error) {
+	n := len(args)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		WITH pts AS (
+			SELECT e.profile_id, e.timestamp AS ts, LAG(e.timestamp) OVER (PARTITION BY e.profile_id ORDER BY e.timestamp) AS prev
+			FROM epochs e
+			JOIN profiles p ON p.profile_id = e.profile_id
+			WHERE %s
+		), starts AS (
+			SELECT profile_id, ts, LEAD(ts) OVER (PARTITION BY profile_id ORDER BY ts) AS next_ts
+			FROM pts
+			WHERE prev IS NULL OR ts - prev >= $%d::interval
+		)
+		SELECT profile_id::text, ts, next_ts, count(*) OVER ()
+		FROM starts
+		ORDER BY ts DESC, profile_id
+		LIMIT $%d
+	`, where, n+1, n+2), append(append([]any{}, args...), gap, limit)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	var (
+		total    int
+		profiles []string
+		from     []time.Time
+		until    []*time.Time
+	)
+	var profileID string
+	var start time.Time
+	var next *time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&profileID, &start, &next, &total}, func() error {
+		profiles, from, until = append(profiles, profileID), append(from, start), append(until, next)
+		return nil
+	}); err != nil {
+		return nil, 0, err
+	}
+	if len(profiles) == 0 {
+		return []TripSummary{}, 0, nil
+	}
+
+	rows, err = s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT e.profile_id::text, p.name, e.timestamp,
+		       ST_Y(COALESCE(e.geom_snapped, e.geom)),
+		       ST_X(COALESCE(e.geom_snapped, e.geom)),
+		       COALESCE(e.speed_kmh, 0)
+		FROM unnest($%d::uuid[], $%d::timestamptz[], $%d::timestamptz[]) AS t(profile_id, since, until)
+		JOIN epochs e ON e.profile_id = t.profile_id AND e.timestamp >= t.since AND e.timestamp < COALESCE(t.until, 'infinity')
+		JOIN profiles p ON p.profile_id = e.profile_id
+		WHERE %s
+		ORDER BY e.profile_id, e.timestamp
+	`, n+1, n+2, n+3, where), append(append([]any{}, args...), profiles, from, until)...)
+	if err != nil {
+		return nil, 0, err
+	}
 	pts := make([]TripEpochPoint, 0, 1024)
-	for rows.Next() {
-		var pt TripEpochPoint
-		if err := rows.Scan(&pt.ProfileID, &pt.ProfileName, &pt.Timestamp, &pt.Lat, &pt.Lon, &pt.SpeedKMH); err != nil {
-			httpx.WriteError(w, http.StatusInternalServerError, "Błąd przetwarzania punktów podróży.", err)
-			return
-		}
+	var pt TripEpochPoint
+	if _, err := pgx.ForEachRow(rows, []any{&pt.ProfileID, &pt.ProfileName, &pt.Timestamp, &pt.Lat, &pt.Lon, &pt.SpeedKMH}, func() error {
 		if isFiniteCoord(pt.Lat, pt.Lon) {
 			pts = append(pts, pt)
 		}
+		return nil
+	}); err != nil {
+		return nil, 0, err
 	}
-	if err := rows.Err(); err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "Błąd strumienia punktów podróży.", err)
-		return
-	}
-
-	segmented := SegmentEpochsIntoTrips(pts, time.Duration(gapMin)*time.Minute)
-	// Sort newest trips first across all profiles.
-	for i := 0; i < len(segmented); i++ {
-		for j := i + 1; j < len(segmented); j++ {
-			if segmented[j].StartTime.After(segmented[i].StartTime) {
-				segmented[i], segmented[j] = segmented[j], segmented[i]
-			}
-		}
-	}
-	total := len(segmented)
-	if len(segmented) > limit {
-		segmented = segmented[:limit]
-	}
-
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"trips": segmented,
-		"total": total,
-	})
+	trips := SegmentEpochsIntoTrips(pts, gap)
+	slices.SortStableFunc(trips, func(a, b TripSummary) int { return b.StartTime.Compare(a.StartTime) })
+	return trips, total, nil
 }
 
 type DeleteTripPayload struct {

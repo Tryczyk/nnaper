@@ -12,6 +12,7 @@ vi.mock('../../web/src/features/auth/session.js', () => ({
 import { events, EVENTS } from '../../web/src/core/events.js';
 import { renderInto } from '../../web/src/core/react-root.jsx';
 import { FuelChart, sliceFuelHistory } from '../../web/src/features/live/live-fuel-chart.jsx';
+import { initBadges } from '../../web/src/features/stats/badges.jsx';
 import { changeText, initPeriodSummary, periodTitle, shiftPeriod } from '../../web/src/features/stats/period-summary.jsx';
 import { initRefuelLog, refuelPayload, refuelsCsv } from '../../web/src/features/stats/refuel-log.jsx';
 
@@ -79,6 +80,24 @@ describe('statistics panels', () => {
     expect(calls[1].query.get('date')).toMatch(/-01-01$/);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(modal.style.display).toBe('none');
+  });
+
+  it('shows badges, the next goal and unfinished regions', async () => {
+    mockApi({
+      '/api/stats/badges': () => ({
+        badges: [{ key: 'communes', value: 27, goal: 50, reached: [10, 25] }, { key: 'voivodeships', value: 16, goal: null, reached: [2, 4, 8, 12, 16] }],
+        drive_streak: { current: 1, longest: 9, longest_until: '2026-06-09' }, new_roads_streak: { current: 0, longest: 0 },
+        regions: [{ name: 'pomorskie', visited: 20, total: 20 }], map_indexing: false, has_admin_units: true
+      })
+    });
+    initBadges();
+    events.emit(EVENTS.BADGES_OPEN);
+    const modal = document.getElementById('badges-modal');
+    await vi.waitFor(() => expect(modal.textContent).toContain('Zdobyte: 25. Następna: 50'));
+    expect(modal.textContent).toContain('1 dzień');
+    expect(modal.textContent).toContain('rekord 9, do 9.06.2026');
+    expect(modal.textContent).toContain('Wszystkie progi zdobyte');
+    expect(modal.querySelector('.badge-regions .is-earned').textContent).toContain('20 z 20');
   });
 
   it('edits a refuel, keeping its exact time, and exports CSV', async () => {

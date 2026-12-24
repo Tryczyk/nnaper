@@ -14,6 +14,9 @@ export const LIVE_LAYERS = {
   weather:   { sourceId: 'live-weather-src',   layerId: 'live-weather-layer',   label: 'Pogoda IMGW',  refreshMs: 300000 },
   aqi:       { sourceId: 'live-aqi-src',       layerId: 'live-aqi-layer',       label: 'GIOŚ AQI',     refreshMs: 600000 },
   sor:       { sourceId: 'live-sor-src',       layerId: 'live-sor-layer',       label: 'Kolejki SOR',  refreshMs: 300000 },
+  hydro:     { sourceId: 'live-hydro-src',     layerId: 'live-hydro-layer',     label: 'Stany rzek',   refreshMs: 600000 },
+  lightning: { sourceId: 'live-lightning-src', layerId: 'live-lightning-layer', label: 'Burze',        refreshMs: 60000 },
+  satellites: { sourceId: 'live-satellites-src', layerId: 'live-satellites-layer', label: 'Satelity', refreshMs: 0 },
   radar:     { sourceId: 'live-radar-src',     layerId: 'live-radar-layer',     label: 'Radar opadów', refreshMs: 300000 }
 };
 
@@ -141,6 +144,8 @@ export function ensurePointLayer(map, key, { isMapStyleReady, absoluteApiUrl, sh
     incidents: { type: 'symbol', layout: { 'icon-image': 'icon-live-incident', 'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.65, 10, 0.85, 14, 1.0], 'icon-allow-overlap': true } },
     weather: { type: 'symbol', layout: { 'icon-image': ['case', ['>', ['coalesce', ['get', 'warning_level'], 0], 0], 'icon-live-weather-warn', 'icon-live-weather'], 'icon-size': ['interpolate', ['linear'], ['zoom'], 5, 0.72, 9, 0.92, 12, 1.05], 'icon-allow-overlap': true, 'text-field': ['get', 'temp_label'], 'text-font': ['Overpass Regular'], 'text-size': 11, 'text-offset': [0, 1.45], 'text-allow-overlap': false }, paint: { 'text-color': '#f8fafc', 'text-halo-color': '#090d16', 'text-halo-width': 2 } },
     aqi: { type: 'circle', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 5, 9, 7.5, 13, 10], 'circle-color': ['coalesce', ['get', 'index_color'], '#64748b'], 'circle-stroke-color': '#090d16', 'circle-stroke-width': 2, 'circle-opacity': 0.94 } },
+    hydro: { type: 'circle', layout: { 'circle-sort-key': ['match', ['get', 'status'], 'alarm', 3, 'warning', 2, 'normal', 1, 0] }, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, ['match', ['get', 'status'], ['alarm', 'warning'], 6.5, 3], 9, ['match', ['get', 'status'], ['alarm', 'warning'], 9.5, 6], 13, ['match', ['get', 'status'], ['alarm', 'warning'], 12, 9]], 'circle-color': ['match', ['get', 'status'], 'alarm', '#ef4444', 'warning', '#f59e0b', 'normal', '#38bdf8', 'unrated', '#a5b4fc', '#64748b'], 'circle-stroke-color': '#090d16', 'circle-stroke-width': 1.5, 'circle-opacity': 0.94 } },
+    satellites: { type: 'symbol', layout: { 'icon-image': 'icon-live-satellite', 'icon-size': ['interpolate', ['linear'], ['zoom'], 1, ['case', ['get', 'station'], 0.75, 0.42], 6, ['case', ['get', 'station'], 1, 0.65]], 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['case', ['get', 'station'], 1, 0], 'text-field': ['case', ['get', 'station'], ['get', 'name'], ''], 'text-font': ['Overpass Regular'], 'text-size': 12, 'text-offset': [0, 1.5], 'text-allow-overlap': true }, paint: { 'text-color': '#f3e8ff', 'text-halo-color': '#090d16', 'text-halo-width': 2 } },
     sor: { type: 'circle', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 5.5, 9, 8, 13, 11], 'circle-color': ['coalesce', ['get', 'wait_color'], '#64748b'], 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2, 'circle-opacity': 0.95 } }
   };
 

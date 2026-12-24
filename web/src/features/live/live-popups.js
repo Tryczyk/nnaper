@@ -674,6 +674,45 @@ export function buildWeatherPopup(props) {
   return box;
 }
 
+const HYDRO_STATUS = {
+  alarm: 'Przekroczony stan alarmowy',
+  warning: 'Przekroczony stan ostrzegawczy',
+  normal: 'Poniżej stanu ostrzegawczego',
+  unrated: 'Stacja bez progów alarmowych',
+  none: 'Brak aktualnego pomiaru'
+};
+
+export function buildHydroPopup(props) {
+  const box = document.createElement('div');
+  box.className = 'poi-click-card';
+  const cat = document.createElement('div');
+  cat.className = 'poi-click-cat';
+  cat.textContent = 'Stan rzeki (IMGW-PIB)';
+  const title = document.createElement('div');
+  title.className = 'poi-click-title';
+  title.textContent = [props.river, props.station].filter(Boolean).join(' · ');
+  box.append(cat, title);
+  if (props.status === 'alarm' || props.status === 'warning') {
+    const warn = document.createElement('div');
+    warn.className = `live-incident-desc hydro-alert is-${props.status}`;
+    warn.textContent = `⚠ ${HYDRO_STATUS[props.status]}`;
+    box.appendChild(warn);
+  }
+  const withUnit = (v, unit) => (Number.isFinite(Number(v)) && v !== null && v !== undefined ? `${Number(v).toLocaleString('pl-PL')} ${unit}` : '');
+  const measured = new Date(props.measured_at);
+  box.appendChild(buildLiveTable([
+    ['Ocena', HYDRO_STATUS[props.status]],
+    ['Stan wody', withUnit(props.level_cm, 'cm')],
+    ['Stan ostrzegawczy', withUnit(props.warning_cm, 'cm')],
+    ['Stan alarmowy', withUnit(props.alarm_cm, 'cm')],
+    ['Przepływ', withUnit(props.flow_m3s, 'm³/s')],
+    ['Temperatura wody', withUnit(props.water_temp_c, '°C')],
+    ['Lód na rzece', props.ice ? 'tak' : ''],
+    ['Pomiar', Number.isNaN(measured.getTime()) ? '' : measured.toLocaleString('pl-PL', { dateStyle: 'short', timeStyle: 'short' })]
+  ]));
+  return box;
+}
+
 export function buildAirQualityPopup(props) {
   const box = document.createElement('div');
   box.className = 'poi-click-card';

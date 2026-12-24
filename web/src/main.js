@@ -14,6 +14,7 @@ import { initNavigationManager } from './features/navigation/navigation-manager.
 import { initParserManager } from './features/parser/parser-manager.js';
 import { initPlaybackManager } from './features/playback/playback-manager.js';
 import { initTripsJournal } from './features/playback/trips-journal.jsx';
+import { initBadges } from './features/stats/badges.jsx';
 import { initPeriodSummary } from './features/stats/period-summary.jsx';
 import { initRefuelLog } from './features/stats/refuel-log.jsx';
 import { initRouteManager } from './features/routing/route-manager.js';
@@ -132,6 +133,7 @@ async function bootstrap() {
   initDiscoveryManager(map);
   initTripsJournal(map);
   initPeriodSummary();
+  initBadges();
   initRefuelLog();
   initShareViewer(map);
   measureManager = initMeasureManager(map);

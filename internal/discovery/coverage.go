@@ -93,6 +93,9 @@ func MarkUserCoverageDirty(ctx context.Context, pool *pgxpool.Pool, userID strin
 // maxIncrementalCells caps an incremental update (one cell is ~550 m x 330 m); above it a full rebuild is simpler.
 const maxIncrementalCells = 3000
 
+// GEOS 3.9 returns an empty intersection for a line running exactly north-south or east-west;
+// a 1 mm grid avoids it (-1 = no grid, the default).
+//
 // coverageInsertSQL computes covered metres per edge from the points and lines of %[1]s, limited to edges by %[2]s.
 const coverageInsertSQL = `
 			WITH pts AS (
@@ -157,7 +160,8 @@ const coverageInsertSQL = `
 							length_m * COALESCE(
 								ST_Length(
 									ST_CollectionExtract(
-										ST_Intersection(ST_Transform(edge_geom, 3857), buf_3857),
+										ST_Intersection(ST_Transform(edge_geom, 3857), buf_3857,
+											CASE WHEN ST_XMin(edge_geom) = ST_XMax(edge_geom) OR ST_YMin(edge_geom) = ST_YMax(edge_geom) THEN 0.001 ELSE -1 END),
 										2
 									)
 								) / NULLIF(ST_Length(ST_Transform(edge_geom, 3857)), 0),

@@ -64,6 +64,7 @@ func isLikelyCSVSample(sample string) bool {
 	return false
 }
 
+// ParseFile returns the statistics together with an error when it stops after saving some batches.
 func (e *Engine) ParseFile(ctx context.Context, opts ParseOptions) (*ParseStats, error) {
 	fileInfo, err := os.Stat(opts.FilePath)
 	if err != nil {
@@ -165,16 +166,15 @@ func (e *Engine) ParseFile(ctx context.Context, opts ParseOptions) (*ParseStats,
 		err = nmeaParser.ParseStream(file, batchHandler, progressCallback)
 	}
 
-	if err != nil {
-		return nil, err
-	}
-
 	elapsed := time.Since(startTime)
 	stats := &ParseStats{
 		Lines:      atomic.LoadInt64(&totalLines),
 		Epochs:     atomic.LoadInt64(&totalEpochs),
 		Satellites: atomic.LoadInt64(&totalSats),
 		Duration:   elapsed,
+	}
+	if err != nil {
+		return stats, err // zapisane wcześniej paczki zostają w bazie
 	}
 
 	if opts.OnProgress != nil {

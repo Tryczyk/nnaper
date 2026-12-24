@@ -208,6 +208,13 @@ type Service struct {
 
 	fuelPricesURL string
 	fuel          fuelPriceStore
+
+	hydroURL          string
+	hydro             feed[[]imgwHydroRow]
+	celestrakBase     string
+	satellites        feed[satelliteSet]
+	openMeteoURL      string
+	routeWeatherCache *cache.LRU[[]byte]
 }
 
 func NewService(pool *pgxpool.Pool, opts Options) *Service {
@@ -314,8 +321,14 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 			return int64(len(b))
 		}),
 		fuelPricesURL: defaultFuelPricesURL,
-		vesselsMeta:   make(map[int64]aisVesselMeta),
-		camsByID:      make(map[string]cameraEntry),
+		hydroURL:      defaultHydroURL,
+		celestrakBase: defaultCelestrakBase,
+		openMeteoURL:  defaultOpenMeteoURL,
+		routeWeatherCache: cache.NewLRU[[]byte](128, 8<<20, 20*time.Minute, func(b []byte) int64 {
+			return int64(len(b))
+		}),
+		vesselsMeta: make(map[int64]aisVesselMeta),
+		camsByID:    make(map[string]cameraEntry),
 	}
 }
 

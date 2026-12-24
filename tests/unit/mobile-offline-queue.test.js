@@ -230,6 +230,18 @@ describe('mobile/gps-recorder filterAndNormalizeFix', () => {
     expect(rec.getState().pendingCount).toBe(0);
   });
 
+  it('does not stay in recording when GPS cannot start', async () => {
+    const queue = { getPendingCount: async () => 0, getFailedCount: async () => 0, flush: async () => ({ sentPoints: 0, remainingPoints: 0, failedPoints: 0 }) };
+    const rec = createGpsRecorder({
+      queue,
+      backgroundPlugin: null,
+      geolocationPlugin: { requestPermissions: async () => { throw new Error('Lokalizacja jest wyłączona'); } },
+      nativeCheck: () => true
+    });
+    await expect(rec.start('p1')).rejects.toThrow('Lokalizacja jest wyłączona');
+    expect(rec.getState()).toMatchObject({ status: 'idle', error: 'Lokalizacja jest wyłączona' });
+  });
+
   it('normalizes background-geolocation fixes and removes native watcher on stop', async () => {
     const t0 = Date.UTC(2026, 11, 18, 14, 0, 0);
     const bgNorm = filterAndNormalizeFix({
