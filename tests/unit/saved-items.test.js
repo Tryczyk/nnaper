@@ -5,8 +5,8 @@ vi.mock('../../web/src/features/auth/session.js', () => ({
   isAuthenticated: () => mockAuthed
 }));
 
+import { mountSavedItemsPlannerUI } from '../../web/src/features/routing/saved-items-ui.jsx';
 import {
-  mountSavedItemsPlannerUI,
   normalizeSavedRoutePayload,
   resetSavedItemsCacheForTests
 } from '../../web/src/features/routing/saved-items.js';

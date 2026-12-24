@@ -64,7 +64,7 @@ Dedykowany, szeroki panel **Centrum Live** (`360 px`) z 5 sekcjami akordeonowymi
 * **Sesje i CSRF**: tokeny sesji przechowywane wyłącznie w ciasteczku **`HttpOnly; SameSite=Lax`** (`nnaper_session`, opcjonalnie `Secure` przez `COOKIE_SECURE=true`) oraz nagłówku `Authorization: Bearer` dla klientów API. Mutujące żądania przeglądarki chronione wzorcem double-submit CSRF (`nnaper_csrf` + `X-CSRF-Token`). Zero tokenów w `localStorage` i zero `?token=` w URL.
 * **RBAC i izolacja Gościa**: kolumna `users.role` (`user`/`admin`, bootstrap przez `ADMIN_BOOTSTRAP_USERNAME`), operacje administracyjne (`/api/osm/update/trigger`, `/api/canard/sync`, `/api/canard/import`) chronione przez `RequireAdmin()`. Tryb Gościa nigdy nie ujawnia danych prywatnych kont.
 * **Migracje bazy danych (Goose)**: cały schemat PostgreSQL/PostGIS zarządzany deterministycznie przez wbudowane migracje w [`migrations/`](migrations/).
-* **Frontend przygotowany pod Reacta**: modułowa struktura ES Modules (`web/src/core/`, `web/src/map/`, `web/src/features/`, `web/src/styles/`) budowana przez **Vite** bez globalnych `window.*` i bez zewnętrznych CDN (`maplibre-gl` oraz `pmtiles` w bundlu).
+* **Frontend: ES Modules + React w wybranych panelach**: modułowa struktura (`web/src/core/`, `web/src/map/`, `web/src/features/`, `web/src/styles/`) budowana przez **Vite** bez globalnych `window.*` i bez zewnętrznych CDN (`maplibre-gl` oraz `pmtiles` w bundlu).
 * **Twardy Caddyfile**: proxy same-origin `/api/*`, ścisłe nagłówki CSP (`script-src 'self'`), blokada dostępu do surowych plików `.pbf`/`.osrm`/`.env` (udostępniane wyłącznie `*.pmtiles`).
 
 ---

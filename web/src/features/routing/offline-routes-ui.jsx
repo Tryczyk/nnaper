@@ -1,5 +1,23 @@
-import { escapeHtml, showToast } from '../../core/dom.js';
+import { showToast } from '../../core/dom.js';
+import { renderInto } from '../../core/react-root.jsx';
 import { getOfflineRoutesStore } from '../../mobile/offline-routes-store.js';
+
+function OfflineRouteList({ routes, onLoad, onDelete }) {
+  return routes.map((rt) => {
+    const distKm = ((Number(rt.distance_m) || 0) / 1000).toFixed(1);
+    const min = Math.max(1, Math.round((Number(rt.duration_s) || 0) / 60));
+    const dt = rt.saved_at ? new Date(rt.saved_at).toLocaleDateString('pl-PL') : '';
+    return (
+      <div className="saved-route-row offline-route-row" key={rt.id}>
+        <button type="button" className="saved-route-load offline-route-load" onClick={() => onLoad(rt)}>
+          <span className="saved-route-name">{rt.label || 'Trasa offline'}</span>
+          <span className="saved-route-meta">{`${distKm} km · ${min} min${dt ? ` · ${dt}` : ''}`}</span>
+        </button>
+        <button type="button" className="saved-item-del offline-route-del" aria-label="Usuń trasę offline" title="Usuń trasę offline" onClick={() => onDelete(rt)}>&times;</button>
+      </div>
+    );
+  });
+}
 
 export function mountOfflineRoutesUI({
   btnSaveOffline,
@@ -13,36 +31,15 @@ export function mountOfflineRoutesUI({
     if (!sectionEl) return;
     const listEl = sectionEl.querySelector('.offline-routes-list') || sectionEl;
     const routes = await store.listRoutes().catch(() => []);
-    listEl.innerHTML = '';
-
-    if (!routes.length) {
-      sectionEl.hidden = true;
-      return;
-    }
-    sectionEl.hidden = false;
-
-    routes.forEach((rt) => {
-      const row = document.createElement('div');
-      row.className = 'saved-route-row offline-route-row';
-      const distKm = ((Number(rt.distance_m) || 0) / 1000).toFixed(1);
-      const min = Math.max(1, Math.round((Number(rt.duration_s) || 0) / 60));
-      const dt = rt.saved_at ? new Date(rt.saved_at).toLocaleDateString('pl-PL') : '';
-      row.innerHTML = `
-        <button type="button" class="saved-route-load offline-route-load">
-          <span class="saved-route-name">${escapeHtml(rt.label || 'Trasa offline')}</span>
-          <span class="saved-route-meta">${distKm} km · ${min} min${dt ? ` · ${escapeHtml(dt)}` : ''}</span>
-        </button>
-        <button type="button" class="saved-item-del offline-route-del" aria-label="Usuń trasę offline" title="Usuń trasę offline">&times;</button>
-      `;
-      row.querySelector('.offline-route-load')?.addEventListener('click', () => {
-        onLoadOfflineRoute?.(rt);
-      });
-      row.querySelector('.offline-route-del')?.addEventListener('click', async () => {
+    sectionEl.hidden = !routes.length;
+    renderInto(listEl, <OfflineRouteList
+      routes={routes}
+      onLoad={(rt) => onLoadOfflineRoute?.(rt)}
+      onDelete={async (rt) => {
         await store.deleteRoute(rt.id).catch(() => {});
         renderList();
-      });
-      listEl.appendChild(row);
-    });
+      }}
+    />);
   }
 
   btnSaveOffline?.addEventListener('click', async () => {

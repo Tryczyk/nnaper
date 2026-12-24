@@ -12,10 +12,10 @@ import { bindRouteContextAndExport } from './route-context-export.js';
 import { createRouteGeocoder } from './route-geocoder.js';
 import { assignPointColor, extractPlannedRouteExportData, normalizePointTypes } from './route-geometry.js';
 import { createRouteMapLayerRenderer } from './route-map-layers.js';
-import { clearRouteAlternativesCards, renderRouteAlternativesCards } from './route-alternatives-ui.js';
+import { clearRouteAlternativesCards, renderRouteAlternativesCards } from './route-alternatives-ui.jsx';
 import { createRouteStopsUi } from './route-stops-ui.js';
-import { mountOfflineRoutesUI } from './offline-routes-ui.js';
-import { mountSavedItemsPlannerUI } from './saved-items.js';
+import { mountOfflineRoutesUI } from './offline-routes-ui.jsx';
+import { mountSavedItemsPlannerUI } from './saved-items-ui.jsx';
 
 export function initRouteManager(map, { locateUserOnMap } = {}) {
   const routePlannerPanel = document.getElementById('route-planner-panel');

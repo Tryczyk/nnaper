@@ -22,7 +22,7 @@ import {
   buildTransitPopup,
   buildWeatherPopup
 } from './live-popups.js';
-import { createFuelPricesController } from './live-fuel-prices.js';
+import { createFuelPricesController } from './live-fuel-prices.jsx';
 import { createLiveSearchController } from './live-search.js';
 import { buildSorPopup } from './live-sor-popup.js';
 import { createTransitController } from './live-transit.js';

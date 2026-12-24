@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearRouteAlternativesCards,
   renderRouteAlternativesCards
-} from '../../web/src/features/routing/route-alternatives-ui.js';
+} from '../../web/src/features/routing/route-alternatives-ui.jsx';
 
 describe('routing/route-alternatives-ui', () => {
   beforeEach(() => {

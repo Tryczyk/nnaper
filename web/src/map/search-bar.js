@@ -5,7 +5,7 @@ import { events, EVENTS } from '../core/events.js';
 import { formatCoord } from '../core/geo.js';
 import { writeJSON } from '../core/storage.js';
 import { parseGoogleMapsRouteUrl } from '../features/routing/google-maps-url.js';
-import { promptAndSavePlace } from '../features/routing/saved-items.js';
+import { promptAndSavePlace } from '../features/routing/saved-items-ui.jsx';
 
 export function parsePhotonFeature(feature) {
   const properties = feature?.properties || {};

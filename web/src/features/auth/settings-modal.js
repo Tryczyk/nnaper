@@ -16,6 +16,7 @@ import {
   revokeSession,
   updateAccountSettings
 } from './session.js';
+import { renderSessions } from './settings-lists.jsx';
 
 const MIN_PASSWORD_LEN = 8;
 
@@ -117,65 +118,22 @@ export function initSettingsModal() {
     const listEl = modal.querySelector('#settings-sessions-list');
     if (!listEl) return;
     if (!isAuthenticated()) {
-      listEl.innerHTML = '<div class="settings-sessions-empty">Zaloguj się, aby zobaczyć sesje.</div>';
+      renderSessions(listEl, { message: 'Zaloguj się, aby zobaczyć sesje.' });
       return;
     }
-    listEl.innerHTML = '<div class="settings-sessions-empty">Ładowanie sesji...</div>';
+    renderSessions(listEl, { message: 'Ładowanie sesji...' });
     try {
       const sessions = await fetchActiveSessions();
-      listEl.innerHTML = '';
-      if (!sessions.length) {
-        listEl.innerHTML = '<div class="settings-sessions-empty">Brak aktywnych sesji.</div>';
-        return;
-      }
-      sessions.forEach((sess) => {
-        const row = document.createElement('div');
-        row.className = 'settings-session-row';
-        const info = document.createElement('div');
-        info.className = 'settings-session-info';
-
-        const title = document.createElement('div');
-        title.className = 'settings-session-title';
-        title.textContent = sess.device_name || `Urządzenie (${sess.platform || 'web'})`;
-        if (sess.current) {
-          const badge = document.createElement('span');
-          badge.className = 'settings-session-current';
-          badge.textContent = 'Bieżąca';
-          title.appendChild(badge);
+      renderSessions(listEl, {
+        sessions,
+        message: sessions.length ? '' : 'Brak aktywnych sesji.',
+        onRevoke: async (sess) => {
+          await revokeSession(sess.session_id);
+          await loadSessions();
         }
-
-        const meta = document.createElement('div');
-        meta.className = 'settings-session-meta';
-        const seen = sess.last_seen_at ? new Date(sess.last_seen_at).toLocaleString('pl-PL') : '--';
-        meta.textContent = `Platforma: ${sess.platform || 'web'} | Ostatnio: ${seen}`;
-
-        info.appendChild(title);
-        info.appendChild(meta);
-        row.appendChild(info);
-
-        if (!sess.current) {
-          const revokeBtn = document.createElement('button');
-          revokeBtn.type = 'button';
-          revokeBtn.className = 'settings-session-revoke-btn';
-          revokeBtn.textContent = 'Wyloguj';
-          revokeBtn.addEventListener('click', async () => {
-            revokeBtn.disabled = true;
-            revokeBtn.textContent = '...';
-            try {
-              await revokeSession(sess.session_id);
-              await loadSessions();
-            } catch (err) {
-              revokeBtn.disabled = false;
-              revokeBtn.textContent = 'Wyloguj';
-              window.alert(`Nie udało się unieważnić sesji: ${err.message}`);
-            }
-          });
-          row.appendChild(revokeBtn);
-        }
-        listEl.appendChild(row);
       });
     } catch (err) {
-      listEl.textContent = `Błąd ładowania sesji: ${err.message || 'nieznany błąd'}`;
+      renderSessions(listEl, { error: `Błąd ładowania sesji: ${err.message || 'nieznany błąd'}` });
     }
   };
 

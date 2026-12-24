@@ -3,7 +3,7 @@ import { apiJson } from '../../core/api.js';
 import { getOsrmUrl } from '../../core/config.js';
 import { getActiveProfileId } from '../auth/session.js';
 import { inlineRoutePlaceLabel } from './route-geometry.js';
-import { clearRouteAlternativesCards, renderRouteAlternativesCards } from './route-alternatives-ui.js';
+import { clearRouteAlternativesCards, renderRouteAlternativesCards } from './route-alternatives-ui.jsx';
 
 function createScopedSignal(parentSignal, timeoutMs) {
   const controller = new AbortController();

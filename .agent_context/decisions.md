@@ -10,3 +10,4 @@
 - **2026-12-24:** Dni w strefie aplikacji (`APP_TIMEZONE`), nie przeglądarki: jeden podział na dni dla statystyk, kafelków i eksportu.
 - **2026-12-24:** Dane operatora w dokumentach prawnych pochodzą z `LEGAL_*` (zastępuje placeholdery z 2026-12-18).
 - **2026-12-24:** Ceny paliw tylko ogólnokrajowe (maksymalne, CPN), nie przy stacjach: nie znaleziono otwartego źródła prawdziwych cen per stacja (BenzynaMAPA miała 9655/9655 rekordów `estimate`).
+- **2026-12-24:** React tylko w panelach niezależnych od mapy, logowania i GPS; reszta zostaje w czystym JS, bez przepisywania całości.

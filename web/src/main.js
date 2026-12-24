@@ -13,7 +13,7 @@ import { initMeasureManager } from './features/measure/measure-manager.js';
 import { initNavigationManager } from './features/navigation/navigation-manager.js';
 import { initParserManager } from './features/parser/parser-manager.js';
 import { initPlaybackManager } from './features/playback/playback-manager.js';
-import { initTripsJournal } from './features/playback/trips-journal.js';
+import { initTripsJournal } from './features/playback/trips-journal.jsx';
 import { initRouteManager } from './features/routing/route-manager.js';
 import { createGeolocationController } from './map/geolocation.js';
 import { createFogOfWarController } from './map/fog-of-war.js';

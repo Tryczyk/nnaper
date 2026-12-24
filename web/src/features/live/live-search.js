@@ -1,6 +1,9 @@
+import { createElement } from 'react';
 import { apiUrl } from '../../core/api.js';
 import { events, EVENTS } from '../../core/events.js';
+import { renderInto } from '../../core/react-root.jsx';
 import { buildAirportPopup, buildPortPopup, buildStopDeparturePopup } from './live-popups.js';
+import { LiveSearchResults } from './live-search-results.jsx';
 import { buildSorPopup } from './live-sor-popup.js';
 
 export function createLiveSearchController({ map, state, toggleLayer, popup, getPopupHooks }) {
@@ -16,6 +19,18 @@ export function createLiveSearchController({ map, state, toggleLayer, popup, get
       searchAborter = null;
     }
     searchResultsEl?.classList.remove('open');
+  }
+
+  function openResult(it) {
+    if (!state[it.layer]) toggleLayer(it.layer, true);
+    map.flyTo({ center: it.coords, zoom: it.zoom, duration: 750 });
+    searchResultsEl.classList.remove('open');
+    let dom = null;
+    if (it.layer === 'stops') dom = buildStopDeparturePopup(it.props, it.coords, getPopupHooks());
+    else if (it.layer === 'airports') dom = buildAirportPopup(it.props, it.coords);
+    else if (it.layer === 'ports') dom = buildPortPopup(it.props, it.coords);
+    else if (it.layer === 'sor') dom = buildSorPopup(it.props);
+    if (dom) { events.emit(EVENTS.MAP_POPUP_OPENED, 'live'); popup.setLngLat(it.coords).setDOMContent(dom).addTo(map); }
   }
 
   document.addEventListener('click', (e) => {
@@ -47,30 +62,7 @@ export function createLiveSearchController({ map, state, toggleLayer, popup, get
         (sorRes?.features || []).slice(0, 5).forEach((f) => items.push({ kind: 'SOR', title: `${f.properties.name} · ${f.properties.city || ''}`, coords: f.geometry.coordinates, props: f.properties, zoom: 13, layer: 'sor' }));
 
         if (!searchResultsEl) return;
-        searchResultsEl.innerHTML = '';
-        if (items.length === 0) {
-          searchResultsEl.innerHTML = '<div class="led-empty">Brak wyników (włącz warstwę Kolej/Komunikacja, aby załadować lokalne przystanki).</div>';
-        } else {
-          items.forEach((it) => {
-            const btn = document.createElement('button');
-            btn.type = 'button'; btn.className = 'live-search-item';
-            const lbl = document.createElement('span'); lbl.textContent = it.title;
-            const badge = document.createElement('span'); badge.className = 'live-search-kind'; badge.textContent = it.kind;
-            btn.append(lbl, badge);
-            btn.addEventListener('click', () => {
-              if (!state[it.layer]) toggleLayer(it.layer, true);
-              map.flyTo({ center: it.coords, zoom: it.zoom, duration: 750 });
-              searchResultsEl.classList.remove('open');
-              let dom = null;
-              if (it.layer === 'stops') dom = buildStopDeparturePopup(it.props, it.coords, getPopupHooks());
-              else if (it.layer === 'airports') dom = buildAirportPopup(it.props, it.coords);
-              else if (it.layer === 'ports') dom = buildPortPopup(it.props, it.coords);
-              else if (it.layer === 'sor') dom = buildSorPopup(it.props);
-              if (dom) { events.emit(EVENTS.MAP_POPUP_OPENED, 'live'); popup.setLngLat(it.coords).setDOMContent(dom).addTo(map); }
-            });
-            searchResultsEl.appendChild(btn);
-          });
-        }
+        renderInto(searchResultsEl, createElement(LiveSearchResults, { items, onPick: openResult }));
         searchResultsEl.classList.add('open');
       } catch {}
     }, 320);

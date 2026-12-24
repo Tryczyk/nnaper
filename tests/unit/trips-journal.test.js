@@ -9,7 +9,7 @@ import { events, EVENTS } from '../../web/src/core/events.js';
 import {
   formatTripDuration,
   initTripsJournal
-} from '../../web/src/features/playback/trips-journal.js';
+} from '../../web/src/features/playback/trips-journal.jsx';
 
 describe('playback/trips-journal', () => {
   beforeEach(() => {

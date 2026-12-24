@@ -19,3 +19,4 @@
 - 2026-12-24: `body { overflow: clip }` w `responsive.css`: zwinięty prawy panel poszerzał dokument i fokus przewijał stronę w bok.
 - 2026-12-24: strony `web/public/legal/` wypełnia `legal.js` z `LEGAL_*` (runtime-config).
 - 2026-12-24: karta „Ceny paliw — maksymalne (CPN)” na górze Centrum Live (`live-fuel-prices.js`), ładowana przy otwarciu panelu; to nie jest warstwa mapy.
+- 2026-12-24: React 19 w wybranych panelach (lista w `.agent_state.md`, Zadanie 15), osadzany przez `core/react-root.jsx`; chunk `vendor-react` (~68 kB gzip). ESLint ma własną regułę `jsx/uses-vars` w `eslint.config.mjs`.

@@ -1,9 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
   buildSecuritySettingsHtml,
-  formatSecurityEventType,
   initSecuritySettings
 } from '../../web/src/features/auth/security-settings-ui.js';
+import { formatSecurityEventType } from '../../web/src/features/auth/settings-lists.jsx';
 
 vi.mock('../../web/src/core/api.js', () => ({
   apiJson: vi.fn(async (url) => {

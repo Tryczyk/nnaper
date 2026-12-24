@@ -1,22 +1,6 @@
 import { apiJson } from '../../core/api.js';
+import { renderSecurityLog } from './settings-lists.jsx';
 import { getCurrentUser, isAuthenticated, updateCurrentUser } from './session.js';
-
-const SECURITY_EVENT_LABELS = {
-  login: 'Logowanie',
-  login_failed: 'Nieudane logowanie',
-  login_2fa_failed: 'Błędny kod 2FA',
-  password_changed: 'Zmiana hasła',
-  '2fa_enabled': 'Włączenie 2FA (TOTP)',
-  '2fa_disabled': 'Wyłączenie 2FA (TOTP)',
-  password_reset_by_admin: 'Reset hasła przez administratora',
-  identity_check_failed: 'Nieudane potwierdzenie tożsamości',
-  session_revoked: 'Unieważnienie sesji',
-  account_exported: 'Eksport danych RODO'
-};
-
-export function formatSecurityEventType(type) {
-  return SECURITY_EVENT_LABELS[type] || type || 'Zdarzenie';
-}
 
 export function buildSecuritySettingsHtml() {
   return `
@@ -120,35 +104,15 @@ export function initSecuritySettings(modal, { onSessionsChanged } = {}) {
   const loadSecurityLog = async () => {
     if (!logList) return;
     if (!isAuthenticated()) {
-      logList.innerHTML = '<div class="settings-sessions-empty">Zaloguj się, aby zobaczyć dziennik.</div>';
+      renderSecurityLog(logList, { message: 'Zaloguj się, aby zobaczyć dziennik.' });
       return;
     }
     try {
       const data = await apiJson('/api/auth/security-log?limit=25');
       const items = Array.isArray(data.events) ? data.events : [];
-      logList.innerHTML = '';
-      if (!items.length) {
-        logList.innerHTML = '<div class="settings-sessions-empty">Brak zarejestrowanych zdarzeń.</div>';
-        return;
-      }
-      items.forEach((ev) => {
-        const row = document.createElement('div');
-        row.className = 'settings-session-row';
-        const info = document.createElement('div');
-        info.className = 'settings-session-info';
-        const title = document.createElement('div');
-        title.className = 'settings-session-title';
-        title.textContent = formatSecurityEventType(ev.event_type);
-        const meta = document.createElement('div');
-        meta.className = 'settings-session-meta';
-        const ts = ev.created_at ? new Date(ev.created_at).toLocaleString('pl-PL') : '--';
-        meta.textContent = `${ts}${ev.ip_address ? ` · IP: ${ev.ip_address}` : ''}`;
-        info.append(title, meta);
-        row.appendChild(info);
-        logList.appendChild(row);
-      });
+      renderSecurityLog(logList, { events: items, message: items.length ? '' : 'Brak zarejestrowanych zdarzeń.' });
     } catch (err) {
-      logList.textContent = `Błąd dziennika: ${err.message || 'nieznany'}`;
+      renderSecurityLog(logList, { error: `Błąd dziennika: ${err.message || 'nieznany'}` });
     }
   };
 

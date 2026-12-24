@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { formatFuelPricesHtml } from '../../web/src/features/live/live-fuel-prices.js';
+import { createElement } from 'react';
+import { renderInto } from '../../web/src/core/react-root.jsx';
+import { FuelPrices } from '../../web/src/features/live/live-fuel-prices.jsx';
 
 const price = (valid_from, pb95, pb98, diesel, extra = {}) => ({ valid_from, pb95, pb98, diesel, ...extra });
 
 function render(data) {
   const el = document.createElement('div');
-  el.innerHTML = formatFuelPricesHtml(data);
+  renderInto(el, createElement(FuelPrices, { data }));
   return el;
 }
 

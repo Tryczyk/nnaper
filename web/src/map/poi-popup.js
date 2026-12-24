@@ -4,7 +4,7 @@ import { escapeHtml, sanitizeHttpUrl } from '../core/dom.js';
 import { events, EVENTS } from '../core/events.js';
 import { formatLatLon } from '../core/geo.js';
 import { writeJSON } from '../core/storage.js';
-import { promptAndSavePlace } from '../features/routing/saved-items.js';
+import { promptAndSavePlace } from '../features/routing/saved-items-ui.jsx';
 
 const POI_LAYERS_ONLY = [
   'Punkty POI/Miejsca kultu',
