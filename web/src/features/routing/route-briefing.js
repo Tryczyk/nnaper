@@ -1,7 +1,11 @@
 import { apiJson } from '../../core/api.js';
 import { escapeHtml } from '../../core/dom.js';
 import { readJSON, writeJSON } from '../../core/storage.js';
+import { fetchCurrentFuelPrice, FUELS } from '../live/fuel-prices-api.js';
 import { computeTripFuelEstimate } from '../live/live-helpers.js';
+
+const DEFAULT_FUEL = { burn: 7.0, price: 6.4 };
+const OWN_PRICE = 'own';
 
 export function createRouteBriefingRenderer({ map, routePlannerStats, getCalcId, onCamerasLoaded }) {
   async function fetchAndRenderRouteBriefing(routeCoords, calculationId) {
@@ -108,9 +112,11 @@ export function createRouteBriefingRenderer({ map, routePlannerStats, getCalcId,
     if (!routePlannerStats) return;
     const distKm = Math.max(0, Number(distanceMeters) || 0) / 1000;
     const durMin = Math.round((Number(durationSeconds) || 0) / 60);
-    const savedFuel = readJSON('nnaper_fuel_calc', null) || { burn: 7.0, price: 6.4 };
-    const burn = Number.isFinite(Number(savedFuel.burn)) ? Number(savedFuel.burn) : 7.0;
-    const price = Number.isFinite(Number(savedFuel.price)) ? Number(savedFuel.price) : 6.4;
+    const savedFuel = { ...DEFAULT_FUEL, ...readJSON('nnaper_fuel_calc', null) };
+    const burn = Number.isFinite(Number(savedFuel.burn)) ? Number(savedFuel.burn) : DEFAULT_FUEL.burn;
+    const price = Number.isFinite(Number(savedFuel.price)) ? Number(savedFuel.price) : DEFAULT_FUEL.price;
+    // Zapis sprzed wyboru paliwa: cena inna niż domyślna była wpisana ręcznie.
+    const fuel = savedFuel.fuel || (price === DEFAULT_FUEL.price ? 'pb95' : OWN_PRICE);
 
     const est = computeTripFuelEstimate(distKm, burn, price);
     routePlannerStats.innerHTML = `
@@ -119,6 +125,10 @@ export function createRouteBriefingRenderer({ map, routePlannerStats, getCalcId,
       <div class="route-fuel-calc">
         <div class="route-fuel-inputs">
           <label>Spalanie <input type="number" id="route-fuel-burn" min="0" max="40" step="0.1" value="${burn}" /> L/100</label>
+          <label>Paliwo <select id="route-fuel-type">
+            ${FUELS.map((f) => `<option value="${f.key}">${f.label}</option>`).join('')}
+            <option value="${OWN_PRICE}">własna cena</option>
+          </select></label>
           <label>Cena <input type="number" id="route-fuel-price" min="0" max="25" step="0.05" value="${price}" /> zł/L</label>
         </div>
         <div class="route-fuel-result" id="route-fuel-result">Szac. paliwo: <strong>${est.liters.toFixed(1)} L</strong> (~<strong>${est.cost.toFixed(0)} zł</strong>)</div>
@@ -129,17 +139,36 @@ export function createRouteBriefingRenderer({ map, routePlannerStats, getCalcId,
     const burnInput = routePlannerStats.querySelector('#route-fuel-burn');
     const priceInput = routePlannerStats.querySelector('#route-fuel-price');
     const resEl = routePlannerStats.querySelector('#route-fuel-result');
+    const fuelSelect = routePlannerStats.querySelector('#route-fuel-type');
+    fuelSelect.value = fuel;
+    if (!fuelSelect.value) fuelSelect.value = OWN_PRICE;
     const recalc = () => {
       const b = parseFloat(burnInput?.value) || 0;
       const p = parseFloat(priceInput?.value) || 0;
-      writeJSON('nnaper_fuel_calc', { burn: b, price: p });
+      writeJSON('nnaper_fuel_calc', { burn: b, price: p, fuel: fuelSelect.value });
       const next = computeTripFuelEstimate(distKm, b, p);
       if (resEl) {
         resEl.innerHTML = `Szac. paliwo: <strong>${next.liters.toFixed(1)} L</strong> (~<strong>${next.cost.toFixed(0)} zł</strong>)`;
       }
     };
     burnInput?.addEventListener('input', recalc);
-    priceInput?.addEventListener('input', recalc);
+    priceInput?.addEventListener('input', () => {
+      fuelSelect.value = OWN_PRICE;
+      recalc();
+    });
+    const applyCpnPrice = async () => {
+      const wanted = fuelSelect.value;
+      if (wanted === OWN_PRICE) return;
+      const cpn = await fetchCurrentFuelPrice(wanted).catch(() => null);
+      if (cpn === null || fuelSelect.value !== wanted) return; // zostaje ostatnia znana cena
+      priceInput.value = cpn;
+      recalc();
+    };
+    fuelSelect.addEventListener('change', () => {
+      recalc();
+      applyCpnPrice();
+    });
+    applyCpnPrice();
 
     if (Array.isArray(routeCoords) && routeCoords.length >= 2) {
       fetchAndRenderRouteBriefing(routeCoords, calculationId);

@@ -408,6 +408,10 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
   }
 
   function closeInlineRoutePlanner() {
+    // Trasa liczona w chwili zamknięcia nie może pojawić się na mapie po zamknięciu planera.
+    clearTimeout(inlineRouteCalculationTimer);
+    abortActiveRouteCalculation();
+    inlineRouteCalculationId++;
     routePlannerPanel?.classList.remove('active', 'collapsed');
     routePlannerPanel?.setAttribute('aria-hidden', 'true');
     document.getElementById('menu')?.classList.remove('route-planner-open');

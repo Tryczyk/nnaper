@@ -199,7 +199,7 @@ func TestPruneAntennaSteps(t *testing.T) {
 		{fromNode: 4, edgeIdx: 103, reverse: true},
 		{fromNode: 3, edgeIdx: 105, reverse: false},
 	}
-	pruned := pruneAntennaSteps(steps)
+	pruned := NewGraph().pruneAntennaSteps(steps)
 	if len(pruned) != 3 {
 		t.Fatalf("oczekiwano 3 kroków po usunięciu anteny 103, got %d", len(pruned))
 	}

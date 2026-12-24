@@ -228,8 +228,9 @@ func (g *Graph) findShortestPathDetailed(
 	avoidPoints []AvoidPoint,
 	avoidMode string,
 	prefs RoutePreferences,
+	arrivedBy ...prevStep,
 ) (coords [][2]float64, distM, durS float64, obs RouteObstacleSummary, avoidedHits int, rawSteps []prevStep, ok bool) {
-	steps, _, avoidedHits, ok := g.findShortestPathSteps(ctx, startLon, startLat, endLon, endLat, avoidPoints, avoidMode, prefs)
+	steps, _, avoidedHits, ok := g.findShortestPathSteps(ctx, startLon, startLat, endLon, endLat, avoidPoints, avoidMode, prefs, arrivedBy...)
 	if !ok {
 		return nil, 0, 0, obs, avoidedHits, nil, false
 	}
@@ -242,12 +243,19 @@ func (g *Graph) findShortestPathDetailed(
 	return coords, distM, durS, obs, avoidedHits, steps, len(coords) >= 2
 }
 
+// lastStep is the step by which the previous leg reached its waypoint, if any.
+func lastStep(steps []prevStep) []prevStep {
+	return steps[max(0, len(steps)-1):]
+}
+
+// arrivedBy (optional) is the last step of the previous leg, so that turn restrictions also hold at waypoints.
 func (g *Graph) findShortestPathSteps(
 	ctx context.Context,
 	startLon, startLat, endLon, endLat float64,
 	avoidPoints []AvoidPoint,
 	avoidMode string,
 	prefs RoutePreferences,
+	arrivedBy ...prevStep,
 ) (steps []prevStep, pathNodes []int64, avoidedHits int, ok bool) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -324,6 +332,14 @@ func (g *Graph) findShortestPathSteps(
 
 		for _, adj := range g.Adj[curr.node] {
 			if hasPrev && adj.edgeIdx == prevEdgeIdx {
+				continue
+			}
+
+			fromEdge := prevEdgeIdx
+			if !hasPrev && len(arrivedBy) > 0 {
+				fromEdge = arrivedBy[0].edgeIdx
+			}
+			if fromEdge >= 0 && !g.turnAllowed(fromEdge, curr.node, adj.edgeIdx) {
 				continue
 			}
 
@@ -497,12 +513,12 @@ func (g *Graph) routeAllLegsContext(ctx context.Context, points [][2]float64, av
 		p2 := points[i+1]
 		legCoords, legDist, legDur, legObs, avoidedHits, legRawSteps, ok := g.findShortestPathDetailed(
 			reqCtx, p1[0], p1[1], p2[0], p2[1],
-			avoidPoints, avoidMode, prefs,
+			avoidPoints, avoidMode, prefs, lastStep(allRawSteps)...,
 		)
 		if !ok && avoidMode == "exclude" && reqCtx.Err() == nil {
 			legCoords, legDist, legDur, legObs, avoidedHits, legRawSteps, ok = g.findShortestPathDetailed(
 				reqCtx, p1[0], p1[1], p2[0], p2[1],
-				avoidPoints, "high_cost", prefs,
+				avoidPoints, "high_cost", prefs, lastStep(allRawSteps)...,
 			)
 			if ok {
 				relaxedAvoid = true

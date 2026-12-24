@@ -40,6 +40,17 @@ type exportedJob struct {
 	CreatedAt   any     `json:"created_at"`
 }
 
+type exportedRefuel struct {
+	ProfileName string    `json:"profile_name"`
+	RefueledAt  time.Time `json:"refueled_at"`
+	FuelType    string    `json:"fuel_type"`
+	Liters      float64   `json:"liters"`
+	CostPLN     float64   `json:"cost_pln"`
+	OdometerKM  *float64  `json:"odometer_km"`
+	FullTank    bool      `json:"full_tank"`
+	Note        string    `json:"note"`
+}
+
 // HandleExportAccount exports personal account metadata (RODO Art. 20 portability)
 // without exposing password hashes, session token hashes, or CSRF tokens.
 func (s *Service) HandleExportAccount(w http.ResponseWriter, r *http.Request) {
@@ -145,6 +156,23 @@ func (s *Service) HandleExportAccount(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	refuels := make([]exportedRefuel, 0)
+	if fRows, err := s.pool.Query(ctx, `
+		SELECT p.name, f.refueled_at, f.fuel_type, f.liters, f.cost_pln, f.odometer_km, f.full_tank, f.note
+		FROM profile_refuels f
+		JOIN profiles p ON p.profile_id = f.profile_id
+		WHERE p.user_id = $1::uuid
+		ORDER BY f.refueled_at ASC
+	`, user.UserID); err == nil {
+		defer fRows.Close()
+		for fRows.Next() {
+			var ef exportedRefuel
+			if scanErr := fRows.Scan(&ef.ProfileName, &ef.RefueledAt, &ef.FuelType, &ef.Liters, &ef.CostPLN, &ef.OdometerKM, &ef.FullTank, &ef.Note); scanErr == nil {
+				refuels = append(refuels, ef)
+			}
+		}
+	}
+
 	RecordSecurityEvent(ctx, s.pool, r, user.UserID, "account_exported", nil)
 
 	w.Header().Set("Cache-Control", "no-store")
@@ -167,5 +195,6 @@ func (s *Service) HandleExportAccount(w http.ResponseWriter, r *http.Request) {
 		"presets":         presets,
 		"active_sessions": sessions,
 		"parser_jobs":     jobs,
+		"refuels":         refuels,
 	})
 }

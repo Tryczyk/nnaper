@@ -2,7 +2,8 @@ package osm
 
 import "fmt"
 
-func runIndexPass1(pbfPath string, nodeStore *compactNodeStore) ([]RelationData, map[int64]struct{}, error) {
+func runIndexPass1(pbfPath string, nodeStore *compactNodeStore) ([]RelationData, map[int64]struct{}, []turnRestriction, error) {
+	var turns []turnRestriction
 	var enforcementRelations []RelationData
 	enforcementWayIDs := make(map[int64]struct{}, 256)
 	var streamErr error
@@ -53,6 +54,7 @@ func runIndexPass1(pbfPath string, nodeStore *compactNodeStore) ([]RelationData,
 			if streamErr != nil || len(r.Tags) == 0 {
 				return
 			}
+			turns = append(turns, parseTurnRestriction(r)...)
 			enf := r.Tags["enforcement"]
 			if enf == "average_speed" || enf == "maxspeed" || enf == "traffic_signals" || r.Tags["highway"] == "speed_camera" {
 				enforcementRelations = append(enforcementRelations, r)
@@ -70,13 +72,13 @@ func runIndexPass1(pbfPath string, nodeStore *compactNodeStore) ([]RelationData,
 		},
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("błąd I przebiegu PBF: %w", err)
+		return nil, nil, nil, fmt.Errorf("błąd I przebiegu PBF: %w", err)
 	}
 	if streamErr != nil {
-		return nil, nil, fmt.Errorf("błąd indeksowania węzłów I przebiegu: %w", streamErr)
+		return nil, nil, nil, fmt.Errorf("błąd indeksowania węzłów I przebiegu: %w", streamErr)
 	}
 	if err := nodeStore.FinalizeIDs(); err != nil {
-		return nil, nil, fmt.Errorf("finalizacja indeksu węzłów: %w", err)
+		return nil, nil, nil, fmt.Errorf("finalizacja indeksu węzłów: %w", err)
 	}
-	return enforcementRelations, enforcementWayIDs, nil
+	return enforcementRelations, enforcementWayIDs, turns, nil
 }

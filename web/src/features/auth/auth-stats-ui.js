@@ -151,11 +151,15 @@ export function createAuthStatsController(map) {
         </div>
         <button type="button" id="btn-open-discovery-stats" class="discovery-account-open-btn" title="Otwórz statystyki odkrycia (Ziemia - Ulica)">Statystyki odkrycia</button>
         <button type="button" id="btn-open-trips-journal" class="discovery-account-open-btn trips-account-open-btn" title="Otwórz listę automatycznie wykrytych przejazdów GPS">Dziennik podróży</button>
+        <button type="button" id="btn-open-summary" class="discovery-account-open-btn trips-account-open-btn" title="Kilometry, nowe drogi i najdłuższy przejazd w miesiącu lub roku">Podsumowanie miesiąca i roku</button>
+        <button type="button" id="btn-open-refuels" class="discovery-account-open-btn trips-account-open-btn" title="Litry, koszty i rzeczywiste spalanie">Dziennik tankowań</button>
       </div>
     `;
     statsBoxEl.querySelector('#chk-show-extreme-points')?.addEventListener('change', () => renderExtremePointsOnMap(lastStatsData));
     statsBoxEl.querySelector('#btn-open-discovery-stats')?.addEventListener('click', () => events.emit(EVENTS.DISCOVERY_OPEN));
     statsBoxEl.querySelector('#btn-open-trips-journal')?.addEventListener('click', () => events.emit(EVENTS.TRIPS_OPEN));
+    statsBoxEl.querySelector('#btn-open-summary')?.addEventListener('click', () => events.emit(EVENTS.SUMMARY_OPEN));
+    statsBoxEl.querySelector('#btn-open-refuels')?.addEventListener('click', () => events.emit(EVENTS.REFUELS_OPEN));
     return statsBoxEl;
   }
 

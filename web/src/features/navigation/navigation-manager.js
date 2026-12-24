@@ -160,30 +160,7 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     const totalM = Number(rawRoute.distanceM) || cumDist[cumDist.length - 1] || 0;
     const totalS = Number(rawRoute.durationS) || totalM / 12.5;
     const steps = normalizeRouteSteps(rawRoute.steps, rawRoute.coordinates, cumDist, totalM, totalS);
-    getOfflineRoutesStore().loadActiveNavSession().then((sess) => {
-    if (!sess || active || typeof document === 'undefined') return;
-    const banner = document.getElementById('nav-resume-banner');
-    if (!banner) return;
-    const labelEl = banner.querySelector('#nav-resume-label');
-    if (labelEl) labelEl.textContent = `Wznów nawigację: ${sess.label || 'Zapisana trasa'}`;
-    banner.hidden = false;
-    const btnResume = banner.querySelector('#btn-nav-resume-yes');
-    const btnDismiss = banner.querySelector('#btn-nav-resume-no');
-    if (btnResume) {
-      btnResume.onclick = () => {
-        banner.hidden = true;
-        startNavigation({ simulate: sess.simulateMode, routeOverride: sess.route });
-      };
-    }
-    if (btnDismiss) {
-      btnDismiss.onclick = () => {
-        banner.hidden = true;
-        getOfflineRoutesStore().clearActiveNavSession().catch(() => {});
-      };
-    }
-  }).catch(() => {});
-
-  return {
+    return {
       coords: rawRoute.coordinates,
       cumDist,
       distanceM: totalM,
@@ -302,60 +279,14 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
       if (clamped <= cum[i + 1] || i === cum.length - 2) {
         const segLen = Math.max(0.01, cum[i + 1] - cum[i]);
         const t = Math.max(0, Math.min(1, (clamped - cum[i]) / segLen));
-        getOfflineRoutesStore().loadActiveNavSession().then((sess) => {
-    if (!sess || active || typeof document === 'undefined') return;
-    const banner = document.getElementById('nav-resume-banner');
-    if (!banner) return;
-    const labelEl = banner.querySelector('#nav-resume-label');
-    if (labelEl) labelEl.textContent = `Wznów nawigację: ${sess.label || 'Zapisana trasa'}`;
-    banner.hidden = false;
-    const btnResume = banner.querySelector('#btn-nav-resume-yes');
-    const btnDismiss = banner.querySelector('#btn-nav-resume-no');
-    if (btnResume) {
-      btnResume.onclick = () => {
-        banner.hidden = true;
-        startNavigation({ simulate: sess.simulateMode, routeOverride: sess.route });
-      };
-    }
-    if (btnDismiss) {
-      btnDismiss.onclick = () => {
-        banner.hidden = true;
-        getOfflineRoutesStore().clearActiveNavSession().catch(() => {});
-      };
-    }
-  }).catch(() => {});
-
-  return {
+        return {
           lon: coords[i][0] + t * (coords[i + 1][0] - coords[i][0]),
           lat: coords[i][1] + t * (coords[i + 1][1] - coords[i][1]),
           headingDeg: computeBearingDeg(coords[i][1], coords[i][0], coords[i + 1][1], coords[i + 1][0])
         };
       }
     }
-    getOfflineRoutesStore().loadActiveNavSession().then((sess) => {
-    if (!sess || active || typeof document === 'undefined') return;
-    const banner = document.getElementById('nav-resume-banner');
-    if (!banner) return;
-    const labelEl = banner.querySelector('#nav-resume-label');
-    if (labelEl) labelEl.textContent = `Wznów nawigację: ${sess.label || 'Zapisana trasa'}`;
-    banner.hidden = false;
-    const btnResume = banner.querySelector('#btn-nav-resume-yes');
-    const btnDismiss = banner.querySelector('#btn-nav-resume-no');
-    if (btnResume) {
-      btnResume.onclick = () => {
-        banner.hidden = true;
-        startNavigation({ simulate: sess.simulateMode, routeOverride: sess.route });
-      };
-    }
-    if (btnDismiss) {
-      btnDismiss.onclick = () => {
-        banner.hidden = true;
-        getOfflineRoutesStore().clearActiveNavSession().catch(() => {});
-      };
-    }
-  }).catch(() => {});
-
-  return { lat: coords[0][1], lon: coords[0][0], headingDeg: 0 };
+    return { lat: coords[0][1], lon: coords[0][0], headingDeg: 0 };
   }
 
   function startSimulationLoop() {

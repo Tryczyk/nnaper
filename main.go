@@ -36,6 +36,7 @@ import (
 	"nnaper/internal/jobs"
 	"nnaper/internal/live"
 	"nnaper/internal/osm"
+	"nnaper/internal/refuels"
 	"nnaper/internal/routing"
 	"nnaper/internal/saved"
 	"nnaper/internal/share"
@@ -107,6 +108,7 @@ func main() {
 	epochsService := epochs.NewService(database.Pool, tilesService, invalidateAllUserCaches)
 	exportService := export.NewService(database.Pool)
 	savedService := saved.NewService(database.Pool)
+	refuelsService := refuels.NewService(database.Pool)
 	shareService := share.NewService(database.Pool)
 	jobsManager := jobs.NewManager(database.Pool, cfg, tilesService, invalidateAllUserCaches)
 	osmUpdater := osm.NewUpdater(database.Pool, cfg, invalidateOSMCaches)
@@ -347,6 +349,7 @@ func main() {
 			protected.Post("/epochs/translate-batch", epochsService.HandleTranslateEpochsBatch)
 			protected.Get("/playback-day", epochsService.HandlePlaybackDay)
 			protected.Get("/trips", epochsService.HandleListTrips)
+			protected.Get("/trips/summary", epochsService.HandleSummary)
 			protected.Delete("/trips", epochsService.HandleDeleteTrip)
 			protected.With(telemetryLimiter.Middleware).Post("/v1/telemetry/ingest", epochsService.HandleMobileTelemetryIngest)
 
@@ -367,6 +370,10 @@ func main() {
 			protected.With(refreshLimiter.Middleware).Post("/discovery/refresh", discoveryService.HandleRefresh)
 
 			// Ulubione miejsca i zapisane trasy użytkownika
+			protected.Get("/refuels", refuelsService.HandleList)
+			protected.Post("/refuels", refuelsService.HandleCreate)
+			protected.Delete("/refuels/{refuel_id}", refuelsService.HandleDelete)
+
 			protected.Get("/saved/places", savedService.HandleListPlaces)
 			protected.Post("/saved/places", savedService.HandleCreatePlace)
 			protected.Delete("/saved/places/{place_id}", savedService.HandleDeletePlace)

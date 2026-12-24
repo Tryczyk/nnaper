@@ -24,6 +24,7 @@ type Service struct {
 	subgraphCache    *cache.LRU[[]GraphEdge]
 	traversedCache   *cache.LRU[map[int64]bool]
 	coveredCache     *cache.LRU[map[int64]bool]
+	turnCache        *cache.LRU[map[int64][]turnRule]
 	sfGroup          singleflight.Group
 }
 
@@ -40,6 +41,9 @@ func NewService(pool *pgxpool.Pool, osrmURL string) *Service {
 		traversedCache: cache.NewLRU[map[int64]bool](128, 32*1024*1024, 2*time.Minute, func(m map[int64]bool) int64 {
 			return int64(len(m))*24 + 64
 		}),
+		turnCache: cache.NewLRU[map[int64][]turnRule](1, 256*1024*1024, 10*time.Minute, func(m map[int64][]turnRule) int64 {
+			return int64(len(m))*96 + 64
+		}),
 		coveredCache: cache.NewLRU[map[int64]bool](128, 32*1024*1024, 2*time.Minute, func(m map[int64]bool) int64 {
 			return int64(len(m))*24 + 64
 		}),
@@ -50,6 +54,9 @@ func NewService(pool *pgxpool.Pool, osrmURL string) *Service {
 func (s *Service) InvalidateGraphCache() {
 	if s.subgraphCache != nil {
 		s.subgraphCache.Clear()
+	}
+	if s.turnCache != nil {
+		s.turnCache.Clear()
 	}
 }
 
@@ -217,6 +224,7 @@ type RouteLegSummary struct {
 
 type GraphEdge struct {
 	EdgeID             int64
+	WayID              int64
 	SourceNode         int64
 	TargetNode         int64
 	Oneway             int16
@@ -254,4 +262,6 @@ type Graph struct {
 	Adj         map[int64][]adjEdge
 	InDegree    map[int64]int
 	spatialGrid map[int64][]int64
+	nodeEdges   map[int64][]int // edges starting or ending at a node, regardless of direction
+	turns       map[turnFrom]turnLimits
 }

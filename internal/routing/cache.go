@@ -179,6 +179,7 @@ func (s *Service) loadEdgesInBBox(ctx context.Context, minLon, minLat, maxLon, m
 		rows, err := s.pool.Query(loadCtx, `
 			SELECT
 				r.edge_id,
+				r.osm_way_id,
 				r.source_node,
 				r.target_node,
 				r.oneway,
@@ -210,7 +211,7 @@ func (s *Service) loadEdgesInBBox(ctx context.Context, minLon, minLat, maxLon, m
 			var e GraphEdge
 			var geoStr string
 			if err := rows.Scan(
-				&e.EdgeID, &e.SourceNode, &e.TargetNode, &e.Oneway, &e.Highway, &e.Name,
+				&e.EdgeID, &e.WayID, &e.SourceNode, &e.TargetNode, &e.Oneway, &e.Highway, &e.Name,
 				&e.LengthM, &e.SpeedKMH, &e.DurationS, &e.IsRoundabout,
 				&e.SpeedBumps, &e.Crossings, &e.TrafficSignals, &e.IsIntersection,
 				&geoStr,
@@ -339,5 +340,6 @@ func (s *Service) loadSubgraphFromDBWithScale(
 		e.InitiallyTraversed = e.Traversed
 		g.AddEdge(e)
 	}
+	g.applyTurnRules(s.getTurnRules(ctx))
 	return g, nil
 }

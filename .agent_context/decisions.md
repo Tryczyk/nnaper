@@ -11,3 +11,4 @@
 - **2026-12-24:** Dane operatora w dokumentach prawnych pochodzą z `LEGAL_*` (zastępuje placeholdery z 2026-12-18).
 - **2026-12-24:** Ceny paliw tylko ogólnokrajowe (maksymalne, CPN), nie przy stacjach: nie znaleziono otwartego źródła prawdziwych cen per stacja (BenzynaMAPA miała 9655/9655 rekordów `estimate`).
 - **2026-12-24:** React tylko w panelach niezależnych od mapy, logowania i GPS; reszta zostaje w czystym JS, bez przepisywania całości.
+- **2026-12-24:** Zakazy skrętu doczytywane osobno z PBF zamiast podbicia wersji parsera: pełny ponowny import Polski trwałby wielokrotnie dłużej.

@@ -58,6 +58,19 @@
   gap: 4px;
 }
 
+.route-fuel-inputs {
+  flex-wrap: wrap;
+}
+
+.route-fuel-inputs select {
+  padding: 2px;
+  background: #090d16;
+  color: #38bdf8;
+  border: 1px solid #334155;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
 .route-fuel-inputs input {
   width: 44px;
   padding: 2px 4px;

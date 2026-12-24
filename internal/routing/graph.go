@@ -18,6 +18,7 @@ func NewGraph() *Graph {
 		Adj:         make(map[int64][]adjEdge),
 		InDegree:    make(map[int64]int),
 		spatialGrid: make(map[int64][]int64),
+		nodeEdges:   make(map[int64][]int),
 	}
 }
 
@@ -39,6 +40,8 @@ func (g *Graph) AddEdge(e GraphEdge) {
 	}
 	idx := len(g.Edges)
 	g.Edges = append(g.Edges, e)
+	g.nodeEdges[e.SourceNode] = append(g.nodeEdges[e.SourceNode], idx)
+	g.nodeEdges[e.TargetNode] = append(g.nodeEdges[e.TargetNode], idx)
 
 	if _, exists := g.NodeCoords[e.SourceNode]; !exists {
 		g.NodeCoords[e.SourceNode] = e.Coords[0]
@@ -359,7 +362,7 @@ func highwayRank(hw string) int {
 	}
 }
 
-func pruneAntennaSteps(steps []prevStep) []prevStep {
+func (g *Graph) pruneAntennaSteps(steps []prevStep) []prevStep {
 	if len(steps) < 2 {
 		return steps
 	}
@@ -367,7 +370,8 @@ func pruneAntennaSteps(steps []prevStep) []prevStep {
 		pruned := false
 		var out []prevStep
 		for i := 0; i < len(steps); i++ {
-			if i+1 < len(steps) && steps[i].edgeIdx == steps[i+1].edgeIdx && steps[i].reverse != steps[i+1].reverse {
+			if i+1 < len(steps) && steps[i].edgeIdx == steps[i+1].edgeIdx && steps[i].reverse != steps[i+1].reverse &&
+				(len(out) == 0 || i+2 >= len(steps) || g.turnAllowed(out[len(out)-1].edgeIdx, steps[i].fromNode, steps[i+2].edgeIdx)) {
 				i++
 				pruned = true
 			} else {

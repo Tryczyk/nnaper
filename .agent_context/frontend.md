@@ -20,3 +20,6 @@
 - 2026-12-24: strony `web/public/legal/` wypełnia `legal.js` z `LEGAL_*` (runtime-config).
 - 2026-12-24: karta „Ceny paliw — maksymalne (CPN)” na górze Centrum Live (`live-fuel-prices.js`), ładowana przy otwarciu panelu; to nie jest warstwa mapy.
 - 2026-12-24: React 19 w wybranych panelach (lista w `.agent_state.md`, Zadanie 15), osadzany przez `core/react-root.jsx`; chunk `vendor-react` (~68 kB gzip). ESLint ma własną regułę `jsx/uses-vars` w `eslint.config.mjs`.
+- 2026-12-24: `features/stats/` (React): dziennik tankowań i podsumowanie okresu, wspólne okno `stats-modal.jsx`, otwierane z panelu konta (`REFUELS_OPEN`, `SUMMARY_OPEN`). Wykres cen paliw: `features/live/live-fuel-chart.jsx` (SVG bez biblioteki), wspólne dane paliw w `fuel-prices-api.js`.
+- 2026-12-24: kalkulator paliwa (`route-briefing.js`): klucz `nnaper_fuel_calc` ma pole `fuel` (`pb95`/`pb98`/`diesel`/`own`); ręczna zmiana ceny przełącza na `own`.
+- 2026-12-24: testy managerów (`parser`, `export`, `navigation`, `route`) na prawdziwym `web/index.html` przez `tests/unit/helpers/app-dom.js`. Poprawione przy okazji: blok wznawiania sesji wklejony 3 razy w `navigation-manager.js` (odczyt IndexedDB przy każdym przeliczeniu), trasa pojawiająca się na mapie po zamknięciu planera.

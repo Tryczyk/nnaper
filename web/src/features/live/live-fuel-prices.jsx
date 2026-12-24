@@ -1,21 +1,9 @@
-import { apiJson } from '../../core/api.js';
 import { sanitizeHttpUrl } from '../../core/dom.js';
 import { renderInto } from '../../core/react-root.jsx';
-
-const FUELS = [
-  { key: 'pb95', label: 'Pb95' },
-  { key: 'pb98', label: 'Pb98' },
-  { key: 'diesel', label: 'Diesel (ON)' }
-];
+import { FUELS, fetchFuelPrices, formatDay, formatPrice } from './fuel-prices-api.js';
+import { FuelChart } from './live-fuel-chart.jsx';
 
 const REFRESH_MS = 30 * 60 * 1000;
-
-const formatPrice = (v) => Number(v).toFixed(2).replace('.', ',');
-
-function formatDay(iso) {
-  const [y, m, d] = String(iso || '').split('-');
-  return d ? `${d}.${m}.${y}` : '';
-}
 
 function PriceChange({ current, previous }) {
   if (!Number.isFinite(previous)) return null;
@@ -75,6 +63,7 @@ export function FuelPrices({ data }) {
         {current.monitor_polski && <> (<ExternalLink url={current.url}>{current.monitor_polski}</ExternalLink>)</>}
         . Stacja może sprzedawać taniej. LPG nie jest objęte limitem.
       </div>
+      <FuelChart history={data.history} />
       {source}
     </>
   );
@@ -88,7 +77,7 @@ export function createFuelPricesController(el) {
     if (!el || loading || Date.now() - loadedAt < REFRESH_MS) return;
     loading = true;
     try {
-      renderInto(el, <FuelPrices data={await apiJson('/api/live/fuel-prices', { skipAuthEvent: true })} />);
+      renderInto(el, <FuelPrices data={await fetchFuelPrices()} />);
       loadedAt = Date.now();
     } catch {
       if (!loadedAt) renderInto(el, <div className="fuel-note">Nie udało się pobrać cen paliw. Otwórz panel ponownie za chwilę.</div>);

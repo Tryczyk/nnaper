@@ -136,6 +136,9 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 			if err := EnsureRoadAccessBackfilled(ctx, pool, pbfPath); err != nil {
 				log.Printf("[OSM INDEXER WARNING] Backfill access_restricted: %v", err)
 			}
+			if err := EnsureTurnRestrictionsBackfilled(ctx, pool, pbfPath); err != nil {
+				log.Printf("[OSM INDEXER WARNING] Zakazy skrętu: %v", err)
+			}
 			return EnsureBoundariesIndexed(ctx, pool, pbfPath)
 		}
 	}
@@ -148,7 +151,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 	defer nodeStore.Close()
 
 	nodeObstacleFlags := make(map[int64]uint8, 64_000)
-	enforcementRelations, enforcementWayIDs, err := runIndexPass1(pbfPath, nodeStore)
+	enforcementRelations, enforcementWayIDs, turns, err := runIndexPass1(pbfPath, nodeStore)
 	if err != nil {
 		return err
 	}
@@ -202,6 +205,9 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 		if err := stager.flushAll(); err != nil {
 			return err
 		}
+		if err := replaceTurnRestrictions(ctx, tx, turns); err != nil {
+			return err
+		}
 		infraCnt, poiCnt, addrCnt, edgeCnt = stager.infraCnt, stager.poiCnt, stager.addrCnt, stager.edgeCnt
 
 		// Zwolnienie pamięci po indeksowaniu przed ciężką deduplikacją/granicami
@@ -217,12 +223,13 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 		}
 
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO osm_import_meta (file_name, file_size, parser_version, access_backfilled, imported_at)
-			VALUES ($1, $2, $3, TRUE, CURRENT_TIMESTAMP)
+			INSERT INTO osm_import_meta (file_name, file_size, parser_version, access_backfilled, turns_backfilled, imported_at)
+			VALUES ($1, $2, $3, TRUE, TRUE, CURRENT_TIMESTAMP)
 			ON CONFLICT (file_name) DO UPDATE SET
 				file_size = EXCLUDED.file_size,
 				parser_version = EXCLUDED.parser_version,
 				access_backfilled = TRUE,
+				turns_backfilled = TRUE,
 				imported_at = CURRENT_TIMESTAMP
 		`, fileName, fileSize, currentParserVersion); err != nil {
 			return fmt.Errorf("błąd zapisu osm_import_meta: %w", err)

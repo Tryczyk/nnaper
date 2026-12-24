@@ -35,10 +35,19 @@ type fuelMaxPrice struct {
 	URL           string  `json:"url"`
 }
 
+// fuelPoint is a price change on the chart; the price holds until the next point.
+type fuelPoint struct {
+	ValidFrom string  `json:"valid_from"`
+	PB95      float64 `json:"pb95"`
+	PB98      float64 `json:"pb98"`
+	Diesel    float64 `json:"diesel"`
+}
+
 type fuelPricesResponse struct {
 	Current   *fuelMaxPrice `json:"current"`
 	Previous  *fuelMaxPrice `json:"previous"`
 	Upcoming  *fuelMaxPrice `json:"upcoming"`
+	History   []fuelPoint   `json:"history,omitempty"`
 	Source    string        `json:"source"`
 	SourceURL string        `json:"source_url"`
 }
@@ -168,7 +177,13 @@ func (s *Service) HandleFuelPrices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=300")
-	httpx.WriteJSON(w, http.StatusOK, selectFuelPrices(list, time.Now().In(warsawLocation)))
+	resp := selectFuelPrices(list, time.Now().In(warsawLocation))
+	if r.URL.Query().Get("history") == "1" {
+		for _, p := range list {
+			resp.History = append(resp.History, fuelPoint{ValidFrom: p.ValidFrom, PB95: p.PB95, PB98: p.PB98, Diesel: p.Diesel})
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
 // Ceny obowiązują od północy czasu polskiego, niezależnie od APP_TIMEZONE.

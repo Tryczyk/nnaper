@@ -77,6 +77,14 @@ func TestHandleFuelPricesCachesAndSurvivesSourceFailure(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK || out.SourceURL == "" {
 		t.Fatalf("status=%d err=%v body=%s", rec.Code, err, rec.Body.String())
 	}
+	if len(out.History) != 0 {
+		t.Fatal("history must be sent only on request")
+	}
+	hist := httptest.NewRecorder()
+	s.HandleFuelPrices(hist, httptest.NewRequest(http.MethodGet, "/api/live/fuel-prices?history=1", nil))
+	if err := json.Unmarshal(hist.Body.Bytes(), &out); err != nil || len(out.History) != len(s.fuel.list) || out.History[0].PB95 <= 0 {
+		t.Fatalf("history: err=%v %+v", err, out.History)
+	}
 	if calls != 2 {
 		t.Fatalf("source called %d times, want 2 (second read cached)", calls)
 	}
