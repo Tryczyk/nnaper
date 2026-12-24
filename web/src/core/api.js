@@ -171,9 +171,17 @@ export async function apiFetch(path, options = {}) {
   return res;
 }
 
-export async function apiJson(path, options = {}) {
+/** `onResponse(res)` pozwala odczytać nagłówki odpowiedzi. */
+export async function apiJson(path, { onResponse, ...options } = {}) {
   const res = await apiFetch(path, options);
-  const text = await res.text();
+  onResponse?.(res);
+  let text;
+  try {
+    text = await res.text();
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    throw new ApiError('Serwer przerwał przesyłanie danych. Spróbuj ponownie.', { status: 0, code: 'INTERRUPTED' });
+  }
   let data = {};
   if (text) {
     try {

@@ -26,7 +26,7 @@ Dedykowany, szeroki panel **Centrum Live** (`360 px`) z 5 sekcjami akordeonowymi
   * **Ogólnopolski silnik GTFS i interpolacja pojazdów bez GPS**: **Kolej PKP Intercity, Polregio, SKM, KM, WKD, Koleje Śląskie i regionalne (`polish_trains.zip`)** oraz miasta (**Warszawa, Śląsk GZM, Bydgoszcz, Toruń, Lublin, Rzeszów, Białystok, Kielce, Radom, Elbląg, Wejherowo, Gorzów Wlkp.**) z rozróżnieniem `GPS na żywo` vs `Wg rozkładu GTFS`, filtrami linii/miasta i rysowaniem trasy kursu na mapie.
   * **Przystanki & Dworce PKP + Tablice odjazdów LED na żywo**: kliknięcie dowolnego przystanku lub dworca PKP otwiera tablicę odjazdów (real-time dla Gdańska, Szczecina i Krakowa + rozkłady GTFS z agregacją peronów `parent_station` dla całej Polski).
 * **Ceny paliw (CPN)** (`/api/live/fuel-prices`): maksymalne ceny Pb95, Pb98 i ON w Polsce z obwieszczeń Ministra Energii (`finwire.pl`, CC BY 4.0), ze zmianą względem poprzednich i wykresem od marca 2026. Kalkulator paliwa w planerze trasy sam wstawia cenę wybranego paliwa.
-* **Dziennik tankowań** (`/api/refuels`): litry, koszty, rzeczywiste spalanie i koszt kilometra liczone od pełna do pełna (dystans z licznika albo z nagranych przejazdów).
+* **Dziennik tankowań** (`/api/refuels`): litry, koszty, rzeczywiste spalanie i koszt kilometra liczone od pełna do pełna (dystans z licznika albo z nagranych przejazdów), edycja i eksport CSV. Dziennik podróży pokazuje na tej podstawie szacunkowy koszt paliwa każdego przejazdu.
 * **Podsumowanie miesiąca i roku** (`/api/trips/summary`): kilometry, nowe drogi, najdłuższy przejazd i porównanie z poprzednim okresem.
 * **Pogoda & Środowisko**:
   * **Animowany radar opadów (`RainViewer`, 2h / 13 klatek)** z odtwarzaczem osi czasu.

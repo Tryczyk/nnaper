@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"nnaper/internal/auth"
+	"nnaper/internal/httpx"
 	"nnaper/internal/osm"
 )
 
@@ -192,7 +193,7 @@ func (s *Service) HandleExportVisitedSegments(w http.ResponseWriter, r *http.Req
 			var item VisitedSegmentExportItem
 			var geomDummy string
 			if scanErr := scanExportRow(rows, &item, &geomDummy); scanErr != nil {
-				return
+				httpx.AbortStream("eksport segmentów", scanErr)
 			}
 			_ = cw.Write([]string{
 				strconv.FormatInt(item.EdgeID, 10),
@@ -215,6 +216,9 @@ func (s *Service) HandleExportVisitedSegments(w http.ResponseWriter, r *http.Req
 				strconv.FormatFloat(item.CentroidLat, 'f', 6, 64),
 			})
 		}
+		if err := rows.Err(); err != nil {
+			httpx.AbortStream("eksport segmentów", err)
+		}
 		cw.Flush()
 
 	case "json":
@@ -226,17 +230,20 @@ func (s *Service) HandleExportVisitedSegments(w http.ResponseWriter, r *http.Req
 			var item VisitedSegmentExportItem
 			var geomDummy string
 			if scanErr := scanExportRow(rows, &item, &geomDummy); scanErr != nil {
-				return
+				httpx.AbortStream("eksport segmentów", scanErr)
 			}
 			raw, mErr := json.Marshal(item)
 			if mErr != nil {
-				return
+				httpx.AbortStream("eksport segmentów", mErr)
 			}
 			if !first {
 				_, _ = bw.WriteString(",")
 			}
 			first = false
 			_, _ = bw.Write(raw)
+		}
+		if err := rows.Err(); err != nil {
+			httpx.AbortStream("eksport segmentów", err)
 		}
 		_, _ = bw.WriteString("]}")
 
@@ -248,11 +255,11 @@ func (s *Service) HandleExportVisitedSegments(w http.ResponseWriter, r *http.Req
 			var item VisitedSegmentExportItem
 			var geomRaw string
 			if scanErr := scanExportRow(rows, &item, &geomRaw); scanErr != nil {
-				return
+				httpx.AbortStream("eksport segmentów", scanErr)
 			}
 			propsRaw, mErr := json.Marshal(item)
 			if mErr != nil {
-				return
+				httpx.AbortStream("eksport segmentów", mErr)
 			}
 			if strings.TrimSpace(geomRaw) == "" {
 				geomRaw = "null"
@@ -262,6 +269,9 @@ func (s *Service) HandleExportVisitedSegments(w http.ResponseWriter, r *http.Req
 			}
 			first = false
 			_, _ = fmt.Fprintf(bw, `{"type":"Feature","geometry":%s,"properties":%s}`, geomRaw, propsRaw)
+		}
+		if err := rows.Err(); err != nil {
+			httpx.AbortStream("eksport segmentów", err)
 		}
 		_, _ = bw.WriteString("]}")
 	}

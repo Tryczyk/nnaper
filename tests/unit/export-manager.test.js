@@ -108,6 +108,28 @@ describe('export/export-manager', () => {
     expect(downloads).toHaveLength(0);
   });
 
+  it('says when a long period had to be thinned', async () => {
+    await openWith({ scope: 'all', format: 'gpx' });
+    const mocked = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (...args) => {
+      const res = await mocked(...args);
+      res.headers.set('X-Export-Total', '1200000');
+      res.headers.set('X-Export-Step', '3');
+      return res;
+    }));
+    await run();
+    expect(downloads).toHaveLength(1);
+    expect($('export-status-text').textContent).toContain('co 3. punkt');
+  });
+
+  it('reports an interrupted download', async () => {
+    await openWith({ day: '2026-06-15', format: 'gpx' });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, headers: new Headers(), text: async () => { throw new TypeError('network error'); } })));
+    await run();
+    expect($('export-status-text').textContent).toContain('Serwer przerwał');
+    expect(downloads).toHaveLength(0);
+  });
+
   it('reloads the list of days after new tracks arrive', async () => {
     await openWith({});
     await openWith({});

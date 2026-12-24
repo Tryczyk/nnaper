@@ -13,6 +13,8 @@ const config: CapacitorConfig = {
   android: {
     allowMixedContent: false,
     captureInput: true,
+    // Bez tego Android po ok. 5 minutach w tle wstrzymuje odczyty GPS (wymóg wtyczki background-geolocation).
+    useLegacyBridge: true,
     webContentsDebuggingEnabled: false
   },
   ios: {

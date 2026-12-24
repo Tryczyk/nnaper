@@ -137,3 +137,15 @@ func TestHandleExportDataEmptyAndIsolation_DB(t *testing.T) {
 		t.Fatalf("expected 1 point with speed 42.5, got %+v", pts)
 	}
 }
+
+func TestExportStepCoversWholePeriod(t *testing.T) {
+	for _, c := range []struct {
+		total            int64
+		requested, limit int
+		want             int
+	}{{0, 1, 10, 1}, {10, 1, 10, 1}, {11, 1, 10, 2}, {95, 1, 10, 10}, {95, 20, 10, 20}} {
+		if got := exportStep(c.total, c.requested, c.limit); got != c.want {
+			t.Errorf("exportStep(%d, %d, %d) = %d, want %d", c.total, c.requested, c.limit, got, c.want)
+		}
+	}
+}

@@ -2,10 +2,12 @@ package discovery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
 )
@@ -88,67 +90,15 @@ func MarkUserCoverageDirty(ctx context.Context, pool *pgxpool.Pool, userID strin
 	return nil
 }
 
-// RebuildProfileCoverage recomputes profile_road_coverage for profileID with singleflight + advisory lock
-// and TOCTOU-safe epoch count verification.
-func RebuildProfileCoverage(ctx context.Context, pool *pgxpool.Pool, profileID string) error {
-	if pool == nil {
-		return fmt.Errorf("rebuild profile coverage: pool is nil")
-	}
-	pID := strings.TrimSpace(profileID)
-	if !isValidUUID(pID) {
-		return fmt.Errorf("rebuild profile coverage: invalid profile_id %q", profileID)
-	}
+// maxIncrementalCells caps an incremental update (one cell is ~550 m x 330 m); above it a full rebuild is simpler.
+const maxIncrementalCells = 3000
 
-	ch := rebuildSF.DoChan(pID, func() (any, error) {
-		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
-		defer cancel()
-		return nil, rebuildProfileCoverageTx(runCtx, pool, pID)
-	})
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case res := <-ch:
-		return res.Err
-	}
-}
-
-func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID string) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin coverage rebuild tx: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1));`, profileID); err != nil {
-		return fmt.Errorf("advisory lock for profile %s: %w", profileID, err)
-	}
-
-	var profileExists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM profiles WHERE profile_id = $1::uuid);`, profileID).Scan(&profileExists); err != nil {
-		return fmt.Errorf("check profile existence %s: %w", profileID, err)
-	}
-	if !profileExists {
-		return tx.Commit(ctx)
-	}
-
-	var versionBefore int64
-	_ = tx.QueryRow(ctx, `SELECT COALESCE(sync_version, 0) FROM profile_discovery_sync WHERE profile_id = $1::uuid;`, profileID).Scan(&versionBefore)
-
-	var epochsCountBefore int64
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM epochs WHERE profile_id = $1::uuid;`, profileID).Scan(&epochsCountBefore); err != nil {
-		return fmt.Errorf("count epochs before (%s): %w", profileID, err)
-	}
-
-	if _, err := tx.Exec(ctx, `DELETE FROM profile_road_coverage WHERE profile_id = $1::uuid;`, profileID); err != nil {
-		return fmt.Errorf("delete old coverage (%s): %w", profileID, err)
-	}
-
-	if epochsCountBefore > 0 {
-		const coverageInsertSQL = `
+// coverageInsertSQL computes covered metres per edge from the points and lines of %[1]s, limited to edges by %[2]s.
+const coverageInsertSQL = `
 			WITH pts AS (
 				SELECT DISTINCT ON (ST_SnapToGrid(COALESCE(e.geom_snapped, e.geom), 0.0001))
 					COALESCE(e.geom_snapped, e.geom) AS pt
-				FROM epochs e
+				FROM %[1]s e
 				WHERE e.profile_id = $1::uuid
 				ORDER BY ST_SnapToGrid(COALESCE(e.geom_snapped, e.geom), 0.0001), e.epoch_id
 			),
@@ -158,7 +108,7 @@ func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID
 					ST_SnapToGrid(ST_EndPoint(e.geom_line), 0.0001)
 				)
 					e.geom_line AS ln
-				FROM epochs e
+				FROM %[1]s e
 				WHERE e.profile_id = $1::uuid
 				  AND e.geom_line IS NOT NULL
 				  AND NOT ST_IsEmpty(e.geom_line)
@@ -186,9 +136,14 @@ func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID
 						)
 					) AS buf_3857
 				FROM track_geoms tg
-				JOIN osm_road_edges r
-				  ON r.geom && ST_Expand(tg.g, 0.00025 / GREATEST(0.15, COS(RADIANS(ST_Y(ST_Centroid(tg.g))))))
-				 AND ST_DWithin(r.geom::geography, tg.g::geography, 22.0)
+				CROSS JOIN LATERAL (
+					SELECT re.edge_id, re.length_m, re.geom
+					FROM osm_road_edges re
+					WHERE re.geom && ST_Expand(tg.g, 0.00025 / GREATEST(0.15, COS(RADIANS(ST_Y(ST_Centroid(tg.g))))))
+					  AND ST_DWithin(re.geom::geography, tg.g::geography, 22.0)
+					OFFSET 0 -- zawsze przez indeks przestrzenny dróg
+				) r
+				%[2]s
 				GROUP BY r.edge_id, r.length_m, r.geom
 			),
 			computed AS (
@@ -218,30 +173,108 @@ func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID
 			WHERE raw_covered_m > 0
 			  AND NOT (raw_covered_m < 5.0 AND raw_covered_m < length_m * 0.25);
 		`
-		if _, err := tx.Exec(ctx, coverageInsertSQL, profileID); err != nil {
+
+// RebuildProfileCoverage recomputes profile_road_coverage of the whole profile from scratch.
+func RebuildProfileCoverage(ctx context.Context, pool *pgxpool.Pool, profileID string) error {
+	return syncProfileCoverage(ctx, pool, profileID, true)
+}
+
+// UpdateProfileCoverage recomputes only the roads around points changed since the last run,
+// or everything when there is no valid previous result.
+func UpdateProfileCoverage(ctx context.Context, pool *pgxpool.Pool, profileID string) error {
+	return syncProfileCoverage(ctx, pool, profileID, false)
+}
+
+func syncProfileCoverage(ctx context.Context, pool *pgxpool.Pool, profileID string, full bool) error {
+	if pool == nil {
+		return fmt.Errorf("rebuild profile coverage: pool is nil")
+	}
+	pID := strings.TrimSpace(profileID)
+	if !isValidUUID(pID) {
+		return fmt.Errorf("rebuild profile coverage: invalid profile_id %q", profileID)
+	}
+
+	ch := rebuildSF.DoChan(fmt.Sprintf("%s:%t", pID, full), func() (any, error) {
+		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		defer cancel()
+		return nil, syncProfileCoverageTx(runCtx, pool, pID, full)
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
+}
+
+func syncProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID string, full bool) error {
+	// Committed before the calculation starts, so that every later change of points leaves a delta.
+	tag, err := pool.Exec(ctx, `
+		INSERT INTO profile_discovery_sync (profile_id, is_dirty, sync_version, track_deltas)
+		SELECT profile_id, TRUE, 1, TRUE FROM profiles WHERE profile_id = $1::uuid
+		ON CONFLICT (profile_id) DO UPDATE SET track_deltas = TRUE;
+	`, profileID)
+	if err != nil {
+		return fmt.Errorf("enable coverage deltas (%s): %w", profileID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil // profil usunięty
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin coverage rebuild tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1));`, profileID); err != nil {
+		return fmt.Errorf("advisory lock for profile %s: %w", profileID, err)
+	}
+
+	var versionBefore int64
+	var needsFull bool
+	err = tx.QueryRow(ctx, `SELECT sync_version, needs_full FROM profile_discovery_sync WHERE profile_id = $1::uuid;`, profileID).Scan(&versionBefore, &needsFull)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read profile sync state (%s): %w", profileID, err)
+	}
+
+	// Deltas are read before the points: anything committed later keeps its row for the next run.
+	var deltaIDs []int64
+	var cells int
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(array_agg(delta_id), '{}'), COUNT(DISTINCT (cell_x, cell_y))
+		FROM profile_coverage_deltas WHERE profile_id = $1::uuid;
+	`, profileID).Scan(&deltaIDs, &cells); err != nil {
+		return fmt.Errorf("read coverage deltas (%s): %w", profileID, err)
+	}
+
+	switch {
+	case full || needsFull || cells > maxIncrementalCells:
+		if _, err := tx.Exec(ctx, `DELETE FROM profile_road_coverage WHERE profile_id = $1::uuid;`, profileID); err != nil {
+			return fmt.Errorf("delete old coverage (%s): %w", profileID, err)
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf(coverageInsertSQL, "epochs", ""), profileID); err != nil {
 			return fmt.Errorf("compute road coverage (%s): %w", profileID, err)
+		}
+	case cells > 0:
+		if err := updateChangedCells(ctx, tx, profileID, deltaIDs); err != nil {
+			return fmt.Errorf("update road coverage (%s): %w", profileID, err)
 		}
 	}
 
-	var epochsCountAfter int64
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM epochs WHERE profile_id = $1::uuid;`, profileID).Scan(&epochsCountAfter); err != nil {
-		return fmt.Errorf("count epochs after (%s): %w", profileID, err)
+	if _, err := tx.Exec(ctx, `DELETE FROM profile_coverage_deltas WHERE delta_id = ANY($1::bigint[]);`, deltaIDs); err != nil {
+		return fmt.Errorf("delete coverage deltas (%s): %w", profileID, err)
 	}
-	var versionAfter int64
-	_ = tx.QueryRow(ctx, `SELECT COALESCE(sync_version, 0) FROM profile_discovery_sync WHERE profile_id = $1::uuid;`, profileID).Scan(&versionAfter)
-
-	stillDirty := epochsCountAfter != epochsCountBefore || versionAfter != versionBefore
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO profile_discovery_sync (profile_id, synced_epochs_cnt, is_dirty, sync_version, last_synced_at)
-		VALUES ($1::uuid, $2, $3, $4, CURRENT_TIMESTAMP)
-		ON CONFLICT (profile_id) DO UPDATE SET
-			synced_epochs_cnt = EXCLUDED.synced_epochs_cnt,
-			is_dirty = CASE
-				WHEN profile_discovery_sync.sync_version != $4 THEN TRUE
-				ELSE EXCLUDED.is_dirty
-			END,
-			last_synced_at = EXCLUDED.last_synced_at;
-	`, profileID, epochsCountBefore, stillDirty, versionBefore); err != nil {
+		UPDATE profile_discovery_sync SET
+			needs_full = FALSE,
+			is_dirty = (sync_version <> $2),
+			last_synced_at = CURRENT_TIMESTAMP
+		WHERE profile_id = $1::uuid;
+	`, profileID, versionBefore); err != nil {
 		return fmt.Errorf("update profile_discovery_sync (%s): %w", profileID, err)
 	}
 
@@ -259,6 +292,53 @@ func rebuildProfileCoverageTx(ctx context.Context, pool *pgxpool.Pool, profileID
 	}
 
 	return tx.Commit(ctx)
+}
+
+// updateChangedCells recomputes every edge that a changed point or its line (at most 150 m long) could touch.
+// 0.0017 degrees is ~190 m: 150 m of line + 22 m of buffer + the 13 m deduplication cell.
+// The result is the same as after a full rebuild, because all points around those edges are read again.
+func updateChangedCells(ctx context.Context, tx pgx.Tx, profileID string, deltaIDs []int64) error {
+	steps := []struct {
+		sql  string
+		args []any
+	}{
+		{`CREATE TEMP TABLE cov_edges ON COMMIT DROP AS
+			SELECT DISTINCT r.edge_id, r.geom
+			FROM (
+				SELECT DISTINCT cell_x * 0.005 AS x, cell_y * 0.005 AS y
+				FROM profile_coverage_deltas WHERE delta_id = ANY($1::bigint[])
+			) c
+			CROSS JOIN LATERAL (SELECT 0.0017 / GREATEST(0.15, COS(RADIANS(c.y))) AS dx) m
+			CROSS JOIN LATERAL (
+				SELECT re.edge_id, re.geom FROM osm_road_edges re
+				WHERE re.geom && ST_MakeEnvelope(c.x - m.dx, c.y - 0.0017, c.x + 0.005 + m.dx, c.y + 0.005 + 0.0017, 4326)
+				OFFSET 0
+			) r;`, []any{deltaIDs}},
+		{`CREATE TEMP TABLE cov_epochs ON COMMIT DROP AS
+			SELECT DISTINCT ON (e.epoch_id) e.*
+			FROM (
+				SELECT DISTINCT gx, gy
+				FROM cov_edges r
+				CROSS JOIN LATERAL (SELECT 0.0017 / GREATEST(0.15, COS(RADIANS(ST_YMin(r.geom)))) AS dx) m
+				CROSS JOIN LATERAL generate_series(FLOOR((ST_XMin(r.geom) - m.dx) / 0.005)::int, FLOOR((ST_XMax(r.geom) + m.dx) / 0.005)::int) gx
+				CROSS JOIN LATERAL generate_series(FLOOR((ST_YMin(r.geom) - 0.0017) / 0.005)::int, FLOOR((ST_YMax(r.geom) + 0.0017) / 0.005)::int) gy
+			) c
+			CROSS JOIN LATERAL (
+				SELECT ep.epoch_id, ep.profile_id, ep.geom, ep.geom_snapped, ep.geom_line
+				FROM epochs ep
+				WHERE COALESCE(ep.geom_snapped, ep.geom) && ST_MakeEnvelope(c.gx * 0.005, c.gy * 0.005, (c.gx + 1) * 0.005, (c.gy + 1) * 0.005, 4326)
+				  AND ep.profile_id = $1::uuid
+				OFFSET 0
+			) e;`, []any{profileID}},
+		{`DELETE FROM profile_road_coverage WHERE profile_id = $1::uuid AND edge_id IN (SELECT edge_id FROM cov_edges);`, []any{profileID}},
+		{fmt.Sprintf(coverageInsertSQL, "cov_epochs", "WHERE r.edge_id IN (SELECT edge_id FROM cov_edges)"), []any{profileID}},
+	}
+	for _, step := range steps {
+		if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RebuildUserCoverage materializes user_road_coverage as the union MAX(covered_m) across user profiles.
@@ -392,7 +472,7 @@ func EnsureUserCoverageFresh(ctx context.Context, pool *pgxpool.Pool, userID, pr
 	}
 
 	for _, pID := range staleProfiles {
-		if err := RebuildProfileCoverage(ctx, pool, pID); err != nil {
+		if err := UpdateProfileCoverage(ctx, pool, pID); err != nil {
 			return err
 		}
 	}

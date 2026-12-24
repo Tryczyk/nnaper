@@ -4,6 +4,7 @@ import { events, EVENTS } from '../../core/events.js';
 import { localDateString } from '../../core/local-date.js';
 import { renderInto } from '../../core/react-root.jsx';
 import { getActiveProfileId, isAuthenticated } from '../auth/session.js';
+import { tripFuelCost } from '../stats/trip-cost.js';
 
 export function formatTripDuration(seconds) {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
@@ -16,7 +17,9 @@ export function formatTripDuration(seconds) {
 const isValidDate = (d) => !Number.isNaN(d.getTime());
 const formatClock = (d) => (isValidDate(d) ? d.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' }) : '');
 
-function TripCard({ trip, onZoom, onReplay, onDelete }) {
+const formatCost = (pln) => `${pln.toLocaleString('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} zł`;
+
+function TripCard({ trip, cost, onZoom, onReplay, onDelete }) {
   const start = new Date(trip.start_time);
   const date = isValidDate(start) ? start.toLocaleDateString('pl-PL') : trip.start_time;
   return (
@@ -32,6 +35,7 @@ function TripCard({ trip, onZoom, onReplay, onDelete }) {
         <span>Czas: <strong>{formatTripDuration(trip.duration_s)}</strong></span>
         <span>Śr.: <strong>{`${Number(trip.avg_speed_kmh || 0).toFixed(1)} km/h`}</strong></span>
         <span>Maks.: <strong>{`${Number(trip.max_speed_kmh || 0).toFixed(1)} km/h`}</strong></span>
+        {cost !== null && <span title="Szacunek z dziennika tankowań">Paliwo: <strong>{`ok. ${formatCost(cost)}`}</strong></span>}
       </div>
       <div className="trip-card-actions">
         <button type="button" className="discovery-btn btn-trip-zoom" onClick={() => onZoom(trip)}>Pokaż na mapie</button>
@@ -51,7 +55,9 @@ function DateFilter({ id, label, value, onChange }) {
   );
 }
 
-function TripsJournal({ from, to, summary, trips, onFilter, onRefresh, onClose, ...cardActions }) {
+function TripsJournal({ from, to, summary, trips, fuelLogs, onFilter, onRefresh, onClose, ...cardActions }) {
+  const costs = (trips || []).map((trip) => tripFuelCost(trip, fuelLogs[trip.profile_id]));
+  const totalCost = costs.reduce((sum, c) => sum + (c || 0), 0);
   return (
     <div className="export-modal trips-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="trips-modal-title">
       <div className="settings-modal-header">
@@ -66,10 +72,10 @@ function TripsJournal({ from, to, summary, trips, onFilter, onRefresh, onClose, 
         <DateFilter id="trips-filter-to" label="Do:" value={to} onChange={(v) => onFilter({ to: v })} />
         <button type="button" id="btn-trips-refresh" className="discovery-btn" onClick={onRefresh}>Odśwież</button>
       </div>
-      <div id="trips-journal-summary" className="trips-journal-summary">{summary}</div>
+      <div id="trips-journal-summary" className="trips-journal-summary">{totalCost > 0 ? `${summary} · paliwo ok. ${formatCost(totalCost)}` : summary}</div>
       <div id="trips-journal-list" className="trips-journal-list">
         {trips?.length === 0 && <div className="saved-empty-hint">Brak przejazdów w wybranym zakresie.</div>}
-        {trips?.map((trip, idx) => <TripCard key={trip.trip_id || idx} trip={trip} {...cardActions} />)}
+        {trips?.map((trip, idx) => <TripCard key={trip.trip_id || idx} trip={trip} cost={costs[idx]} {...cardActions} />)}
       </div>
     </div>
   );
@@ -84,7 +90,7 @@ export function initTripsJournal(map) {
   document.body.appendChild(modal);
 
   // trips: null = jeszcze nie wczytano, [] = brak wyników
-  let state = { from: '', to: '', summary: '', trips: null };
+  let state = { from: '', to: '', summary: '', trips: null, fuelLogs: {} };
   let loadSeq = 0;
 
   function update(patch) {
@@ -126,9 +132,17 @@ export function initTripsJournal(map) {
       const trips = Array.isArray(data?.trips) ? data.trips : [];
       const totalKm = trips.reduce((acc, tr) => acc + (Number(tr.distance_km) || 0), 0);
       update({ trips, summary: `Wykryto: ${data?.total ?? trips.length} przejazdów (${totalKm.toFixed(1)} km na liście)` });
+      loadFuelLogs(trips, seq);
     } catch (err) {
       if (seq === loadSeq) update({ summary: err?.message || 'Błąd ładowania dziennika podróży.' });
     }
+  }
+
+  // Koszty dochodzą po liście: brak dziennika tankowań lub błąd nie blokuje przejazdów.
+  async function loadFuelLogs(trips, seq) {
+    const ids = [...new Set(trips.map((t) => t.profile_id).filter(Boolean))];
+    const logs = await Promise.all(ids.map((id) => apiJson(`/api/refuels?profile_id=${encodeURIComponent(id)}`).catch(() => null)));
+    if (seq === loadSeq) update({ fuelLogs: Object.fromEntries(ids.map((id, i) => [id, logs[i]])) });
   }
 
   function zoomToTrip({ bbox }) {

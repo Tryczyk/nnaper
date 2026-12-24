@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"log"
 	"net/http"
 	"nnaper/internal/httpx"
 	"strings"
@@ -151,12 +152,14 @@ func GetUserFromToken(ctx context.Context, pool *pgxpool.Pool, rawToken string) 
 	tokenHash := HashToken(rawToken)
 	var u User
 	var email, avatar *string
+	var stale bool
 	err := pool.QueryRow(ctx, `
-		SELECT u.user_id::text, u.username, u.email, u.avatar_url, COALESCE(u.role, 'user'), COALESCE(u.totp_enabled, FALSE), u.created_at, s.csrf_token
+		SELECT u.user_id::text, u.username, u.email, u.avatar_url, COALESCE(u.role, 'user'), COALESCE(u.totp_enabled, FALSE), u.created_at, s.csrf_token,
+		       s.last_seen_at < CURRENT_TIMESTAMP - INTERVAL '10 minutes'
 		FROM user_sessions s
 		JOIN users u ON s.user_id = u.user_id
 		WHERE s.token_hash = $1 AND s.expires_at > CURRENT_TIMESTAMP
-	`, tokenHash).Scan(&u.UserID, &u.Username, &email, &avatar, &u.Role, &u.TOTPEnabled, &u.CreatedAt, &u.CSRFToken)
+	`, tokenHash).Scan(&u.UserID, &u.Username, &email, &avatar, &u.Role, &u.TOTPEnabled, &u.CreatedAt, &u.CSRFToken, &stale)
 
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -164,10 +167,27 @@ func GetUserFromToken(ctx context.Context, pool *pgxpool.Pool, rawToken string) 
 		}
 		return nil, err
 	}
+	if stale {
+		touchSession(ctx, pool, tokenHash)
+	}
 	u.Email = email
 	u.AvatarURL = avatar
 	u.TokenHash = tokenHash
 	return &u, nil
+}
+
+// touchSession records activity and extends the session by its original lifetime, at most one year from login.
+// Both dates always move together, so expires_at - last_seen_at stays equal to the configured lifetime.
+// The WHERE clause lets only one of many parallel requests do the write.
+func touchSession(ctx context.Context, pool *pgxpool.Pool, tokenHash string) {
+	if _, err := pool.Exec(ctx, `
+		UPDATE user_sessions
+		SET expires_at = LEAST(CURRENT_TIMESTAMP + (expires_at - last_seen_at), GREATEST(expires_at, created_at + INTERVAL '1 year')),
+		    last_seen_at = CURRENT_TIMESTAMP
+		WHERE token_hash = $1 AND last_seen_at < CURRENT_TIMESTAMP - INTERVAL '10 minutes'
+	`, tokenHash); err != nil && ctx.Err() == nil {
+		log.Printf("[AUTH WARNING] Failed to extend session: %v", err)
+	}
 }
 
 // GetAuthUserID resolves the authenticated user ID from context or Authorization: Bearer header.

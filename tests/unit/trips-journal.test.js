@@ -10,6 +10,7 @@ import {
   formatTripDuration,
   initTripsJournal
 } from '../../web/src/features/playback/trips-journal.jsx';
+import { tripFuelCost } from '../../web/src/features/stats/trip-cost.js';
 
 describe('playback/trips-journal', () => {
   beforeEach(() => {
@@ -24,6 +25,17 @@ describe('playback/trips-journal', () => {
   it('formats durations', () => {
     expect(formatTripDuration(45)).toBe('1 min');
     expect(formatTripDuration(3900)).toBe('1 h 5 min');
+  });
+
+  it('estimates fuel cost from the interval of the trip, otherwise from the average', () => {
+    const refuel = (day, liters, cost, measured = null) => ({ refueled_at: `2026-06-${day}T10:00:00Z`, full_tank: true, liters, cost_pln: cost, measured });
+    const log = { measured: { liters_per_100km: 8 }, refuels: [refuel('20', 40, 280, { cost_per_km: 0.5 }), refuel('10', 40, 240)] };
+    const cost = (day) => tripFuelCost({ distance_km: 100, start_time: `2026-06-${day}T12:00:00Z` }, log);
+    expect(cost('15')).toBeCloseTo(50); // zmierzone między tankowaniami
+    expect(cost('25')).toBeCloseTo(56); // 8 l × 7 zł z ostatniego tankowania
+    expect(cost('05')).toBeCloseTo(48); // przed pierwszym tankowaniem: jego cena
+    expect(tripFuelCost({ distance_km: 100, start_time: '2026-06-15T12:00:00Z' }, { ...log, measured: null })).toBeNull();
+    expect(tripFuelCost({ distance_km: 100 }, null)).toBeNull();
   });
 
   it('renders fetched trips and wires zoom, replay and delete actions', async () => {
@@ -44,6 +56,12 @@ describe('playback/trips-journal', () => {
       if (init?.method === 'DELETE') {
         return Promise.resolve(new Response(JSON.stringify({ success: true, deleted_count: 120 }), { status: 200 }));
       }
+      if (String(_url).startsWith('/api/refuels')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          measured: { liters_per_100km: 5 },
+          refuels: [{ refueled_at: '2026-06-01T10:00:00Z', full_tank: true, liters: 10, cost_pln: 60, measured: null }]
+        }), { status: 200 }));
+      }
       return Promise.resolve(new Response(JSON.stringify({ trips: [sampleTrip], total: 1 }), { status: 200 }));
     });
 
@@ -58,6 +76,8 @@ describe('playback/trips-journal', () => {
     const listEl = document.getElementById('trips-journal-list');
     expect(listEl.textContent).toContain('18.40 km');
     expect(listEl.textContent).toContain('Samochodowy');
+    expect(listEl.textContent).toContain('ok. 5,52 zł'); // 18,4 km × 5 l/100 km × 6 zł/l
+    expect(document.getElementById('trips-journal-summary').textContent).toContain('paliwo ok. 5,52 zł');
 
     listEl.querySelector('.btn-trip-zoom').click();
     expect(map.fitBounds).toHaveBeenCalledWith([[18.6, 54.3], [18.7, 54.4]], expect.any(Object));

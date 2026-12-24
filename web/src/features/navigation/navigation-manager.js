@@ -148,7 +148,10 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
       showToast('Wybierz konkretny profil (nie "Wszystkie profile"), aby nagrywać ślad.');
       return;
     }
-    await rec.startExternal(profileId);
+    if (!(await rec.startExternal(profileId))) {
+      showToast('Ślad GPS jest już nagrywany. Zatrzymasz go w panelu konta.');
+      return;
+    }
     recordingDuringNav = true;
     hud.syncRecord(true, !simulateMode);
     showToast('Nagrywanie śladu GPS uruchomione.');

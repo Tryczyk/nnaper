@@ -179,6 +179,57 @@ describe('mobile/gps-recorder filterAndNormalizeFix', () => {
     expect(rec.getState().pendingCount).toBe(0);
   });
 
+  it('leaves a manual recording alone when navigation wants to record', async () => {
+    const queue = createOfflineTelemetryQueue({ sendBatch: async () => ({}) });
+    let fix;
+    let removed = 0;
+    const rec = createGpsRecorder({
+      queue,
+      nativeCheck: () => true,
+      backgroundPlugin: { addWatcher: async (_o, cb) => { fix = cb; return '1'; }, removeWatcher: async () => { removed++; } }
+    });
+    await rec.start('manual');
+    expect(await rec.startExternal('nav')).toBe(false);
+    await rec.stopExternal();
+    expect(removed).toBe(0);
+    expect(rec.getState()).toMatchObject({ status: 'recording', profileId: 'manual' });
+    fix({ latitude: 54.35, longitude: 18.64, accuracy: 5, time: Date.UTC(2026, 5, 1) });
+    expect(rec.getState().recordedCount).toBe(1);
+
+    await rec.pause();
+    expect(await rec.startExternal('nav')).toBe(true);
+    await rec.stopExternal();
+    expect(rec.getState()).toMatchObject({ status: 'paused', profileId: 'manual' });
+    await rec.stop();
+    expect(rec.getState().status).toBe('idle');
+  });
+
+  it('keeps points when the phone storage refuses a write and saves them later under the same profile', async () => {
+    let broken = true;
+    const saved = [];
+    const queue = {
+      enqueuePoints: async (profileId, points) => { if (broken) throw new Error('QuotaExceededError'); saved.push([profileId, points.length]); },
+      getPendingCount: async () => 0,
+      getFailedCount: async () => 0,
+      flush: async () => ({ sentPoints: 0, remainingPoints: 0, failedPoints: 0 })
+    };
+    const rec = createGpsRecorder({ queue, nativeCheck: () => false });
+    await rec.startExternal('p1');
+    for (let i = 0; i < 12; i++) {
+      await rec.ingestExternalFix({ coords: { latitude: 54.35 + i * 0.0005, longitude: 18.64, accuracy: 5 }, timestamp: Date.UTC(2026, 5, 1) + i * 5000 });
+    }
+    await rec.stopExternal();
+    expect(rec.getState()).toMatchObject({ status: 'idle', pendingCount: 12 });
+    expect(rec.getState().error).toContain('Nie udało się zapisać');
+
+    broken = false;
+    await rec.startExternal('p2');
+    await rec.stopExternal();
+    expect(saved.every(([id]) => id === 'p1')).toBe(true);
+    expect(saved.reduce((n, [, count]) => n + count, 0)).toBe(12);
+    expect(rec.getState().pendingCount).toBe(0);
+  });
+
   it('normalizes background-geolocation fixes and removes native watcher on stop', async () => {
     const t0 = Date.UTC(2026, 11, 18, 14, 0, 0);
     const bgNorm = filterAndNormalizeFix({

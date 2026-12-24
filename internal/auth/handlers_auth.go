@@ -272,6 +272,13 @@ func (s *Service) HandleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Sesja przedłuża się przy używaniu, więc ciasteczka w przeglądarce muszą żyć tak samo długo.
+	if user.AuthMethod == AuthMethodCookie {
+		if rawToken := ExtractToken(r); rawToken != "" {
+			s.setSessionCookies(w, rawToken, user.CSRFToken)
+		}
+	}
+
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"authenticated": true,
 		"csrf_token":    user.CSRFToken,

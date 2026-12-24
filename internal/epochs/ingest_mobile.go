@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"nnaper/internal/auth"
-	"nnaper/internal/discovery"
 	"nnaper/internal/httpx"
 
 	"github.com/jackc/pgx/v5"
@@ -257,12 +256,18 @@ func (s *Service) HandleMobileTelemetryIngest(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if inserted > 0 {
+		if err := enqueueMobileSnap(ctx, tx, profileID, cleanPoints); err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "Błąd zlecenia dopasowania do dróg.", err)
+			return
+		}
+	}
+
 	if _, err := tx.Exec(ctx, `
 		UPDATE profiles
-		SET epochs_count = (SELECT count(*) FROM epochs WHERE profile_id = $1::uuid),
-		    stats_updated_at = NULL
+		SET epochs_count = COALESCE(epochs_count, 0) + $2, stats_updated_at = NULL
 		WHERE profile_id = $1::uuid
-	`, profileID); err != nil {
+	`, profileID, inserted); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd aktualizacji licznika profilu.", err)
 		return
 	}
@@ -272,10 +277,6 @@ func (s *Service) HandleMobileTelemetryIngest(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if err := discovery.MarkProfileCoverageDirty(ctx, s.pool, profileID); err != nil {
-		// Non-fatal: coverage recalculates lazily when missing/dirty, log not strictly required
-		_ = err
-	}
 	s.invalidateCaches(user.UserID)
 
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{

@@ -154,6 +154,13 @@ func buildScopeFilter(
 	}, nil
 }
 
+// exportStep returns the thinning step ("every n-th point") that fits the whole period within limit points,
+// so that a long period is thinned evenly instead of losing its end.
+func exportStep(total int64, requested, limit int) int {
+	needed := int((total + int64(limit) - 1) / int64(limit))
+	return max(1, requested, needed)
+}
+
 type exportDataPoint struct {
 	EpochID   string   `json:"epoch_id"`
 	Timestamp *string  `json:"timestamp"`
@@ -199,6 +206,13 @@ func (s *Service) HandleExportData(w http.ResponseWriter, r *http.Request) {
 	}
 
 	whereSQL := "WHERE " + strings.Join(sf.whereClauses, " AND ")
+
+	var total int64
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM epochs e "+whereSQL, sf.params...).Scan(&total); err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd pobierania danych trasy.", err)
+		return
+	}
+	downsample = exportStep(total, downsample, maxExportPoints)
 	activeGeom := "e.geom"
 	if snapped {
 		activeGeom = "COALESCE(e.geom_snapped, e.geom)"
@@ -254,6 +268,9 @@ func (s *Service) HandleExportData(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
+	w.Header().Set("X-Export-Total", strconv.FormatInt(total, 10))
+	w.Header().Set("X-Export-Step", strconv.Itoa(downsample))
+
 	// Stream JSON array row-by-row to prevent Postgres json_agg & Go RAM amplification OOM.
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -265,7 +282,7 @@ func (s *Service) HandleExportData(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var p exportDataPoint
 		if err := rows.Scan(&p.EpochID, &p.Timestamp, &p.Lat, &p.Lon, &p.Altitude, &p.SpeedKmh, &p.GX, &p.GY, &p.GZ); err != nil {
-			continue
+			httpx.AbortStream("eksport punktów", err)
 		}
 		if !first {
 			_ = bw.WriteByte(',')
@@ -273,9 +290,12 @@ func (s *Service) HandleExportData(w http.ResponseWriter, r *http.Request) {
 		first = false
 		b, err := json.Marshal(p)
 		if err != nil {
-			continue
+			httpx.AbortStream("eksport punktów", err)
 		}
 		_, _ = bw.Write(b)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.AbortStream("eksport punktów", err)
 	}
 	_, _ = bw.WriteString("]")
 	_ = bw.Flush()

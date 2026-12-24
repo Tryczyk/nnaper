@@ -52,7 +52,7 @@ type Measurement struct {
 	CostPerKM      float64 `json:"cost_per_km"`
 }
 
-type createRequest struct {
+type saveRequest struct {
 	ProfileID  string    `json:"profile_id"`
 	RefueledAt time.Time `json:"refueled_at"`
 	FuelType   string    `json:"fuel_type"`
@@ -114,7 +114,7 @@ func measure(list []Refuel, gpsKM []float64) *Measurement {
 	return measurement(total.DistanceKM, total.DistanceSource, total.Liters, total.CostPLN)
 }
 
-func validate(req *createRequest, now time.Time) string {
+func validate(req *saveRequest, now time.Time) string {
 	req.FuelType = strings.ToLower(strings.TrimSpace(req.FuelType))
 	req.Note = strings.TrimSpace(req.Note)
 	inRange := func(v, lo, hi float64) bool { return v >= lo && v <= hi } // false także dla NaN
@@ -267,21 +267,40 @@ func (s *Service) gpsDistances(ctx context.Context, profileID string, list []Ref
 	return out, rows.Err()
 }
 
+// decode reads and validates the body shared by create and update.
+func (s *Service) decode(w http.ResponseWriter, r *http.Request) (Refuel, bool) {
+	var req saveRequest
+	if err := httpx.DecodeJSON(w, r, &req, 16<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy format JSON żądania.")
+		return Refuel{}, false
+	}
+	if msg := validate(&req, time.Now()); msg != "" {
+		httpx.WriteError(w, http.StatusBadRequest, msg)
+		return Refuel{}, false
+	}
+	return Refuel{
+		ProfileID: req.ProfileID, RefueledAt: req.RefueledAt.UTC().Truncate(time.Second), FuelType: req.FuelType,
+		Liters: req.Liters, CostPLN: req.CostPLN, OdometerKM: req.OdometerKM,
+		FullTank: req.FullTank == nil || *req.FullTank, Note: req.Note,
+	}, s.requirePool(w)
+}
+
+func writeSaveError(w http.ResponseWriter, err error) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		httpx.WriteError(w, http.StatusConflict, "Tankowanie o tej godzinie jest już zapisane.")
+		return
+	}
+	httpx.WriteError(w, http.StatusInternalServerError, "Nie udało się zapisać tankowania.", err)
+}
+
 func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	userID, ok := s.begin(w, r)
 	if !ok {
 		return
 	}
-	var req createRequest
-	if err := httpx.DecodeJSON(w, r, &req, 16<<10); err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy format JSON żądania.")
-		return
-	}
-	if msg := validate(&req, time.Now()); msg != "" {
-		httpx.WriteError(w, http.StatusBadRequest, msg)
-		return
-	}
-	if !s.requirePool(w) {
+	f, ok := s.decode(w, r)
+	if !ok {
 		return
 	}
 	ctx := r.Context()
@@ -289,7 +308,7 @@ func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	err := s.pool.QueryRow(ctx, `
 		SELECT (SELECT COUNT(*) FROM profile_refuels f WHERE f.profile_id = p.profile_id)
 		FROM profiles p WHERE p.profile_id = $1::uuid AND p.user_id = $2::uuid
-	`, req.ProfileID, userID).Scan(&count)
+	`, f.ProfileID, userID).Scan(&count)
 	if errors.Is(err, pgx.ErrNoRows) {
 		httpx.WriteError(w, http.StatusNotFound, "Nie znaleziono profilu.")
 		return
@@ -303,26 +322,49 @@ func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f := Refuel{
-		ProfileID: req.ProfileID, RefueledAt: req.RefueledAt.UTC().Truncate(time.Second), FuelType: req.FuelType,
-		Liters: req.Liters, CostPLN: req.CostPLN, OdometerKM: req.OdometerKM,
-		FullTank: req.FullTank == nil || *req.FullTank, Note: req.Note,
-	}
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO profile_refuels (profile_id, refueled_at, fuel_type, liters, cost_pln, odometer_km, full_tank, note)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING refuel_id::text
 	`, f.ProfileID, f.RefueledAt, f.FuelType, f.Liters, f.CostPLN, f.OdometerKM, f.FullTank, f.Note).Scan(&f.RefuelID)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		httpx.WriteError(w, http.StatusConflict, "Tankowanie o tej godzinie jest już zapisane.")
-		return
-	}
 	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "Nie udało się zapisać tankowania.", err)
+		writeSaveError(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"refuel": f})
+}
+
+// HandleUpdate replaces all fields of a refuel; it stays in the same profile.
+func (s *Service) HandleUpdate(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.begin(w, r)
+	if !ok {
+		return
+	}
+	refuelID := chi.URLParam(r, "refuel_id")
+	if !httpx.IsValidUUID(refuelID) {
+		httpx.WriteError(w, http.StatusBadRequest, "Nieprawidłowy identyfikator tankowania.")
+		return
+	}
+	f, ok := s.decode(w, r)
+	if !ok {
+		return
+	}
+	f.RefuelID = refuelID
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE profile_refuels f
+		SET refueled_at = $4, fuel_type = $5, liters = $6, cost_pln = $7, odometer_km = $8, full_tank = $9, note = $10
+		FROM profiles p
+		WHERE f.refuel_id = $1::uuid AND f.profile_id = $2::uuid AND p.profile_id = f.profile_id AND p.user_id = $3::uuid
+	`, f.RefuelID, f.ProfileID, userID, f.RefueledAt, f.FuelType, f.Liters, f.CostPLN, f.OdometerKM, f.FullTank, f.Note)
+	if err != nil {
+		writeSaveError(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		httpx.WriteError(w, http.StatusNotFound, "Nie znaleziono tankowania.")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"refuel": f})
 }
 
 func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {

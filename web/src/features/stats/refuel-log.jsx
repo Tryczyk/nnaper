@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiJson } from '../../core/api.js';
-import { showToast } from '../../core/dom.js';
+import { downloadBlob, showToast } from '../../core/dom.js';
 import { EVENTS } from '../../core/events.js';
 import { localDateString } from '../../core/local-date.js';
 import { readJSON, writeJSON } from '../../core/storage.js';
@@ -13,8 +13,7 @@ const SOURCE_LABELS = { odometer: 'z licznika', gps: 'z nagranych przejazdów', 
 
 const num = (v, digits) => Number(v || 0).toLocaleString('pl-PL', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
-function nowForInput() {
-  const d = new Date();
+function dateForInput(d = new Date()) {
   return `${localDateString(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
@@ -32,9 +31,35 @@ export function refuelPayload(form, profileId) {
   };
 }
 
-function RefuelForm({ profileId, lastFuel, onSaved }) {
-  const empty = () => ({ at: nowForInput(), fuel: lastFuel, liters: '', cost: '', odometer: '', full: true, note: '' });
-  const [form, setForm] = useState(empty);
+const CSV_HEADER = ['Data', 'Godzina', 'Paliwo', 'Litry', 'Koszt (zł)', 'Cena (zł/l)', 'Licznik (km)', 'Do pełna', 'Spalanie (l/100 km)', 'Dystans (km)', 'Notatka'];
+
+/** Średnik i przecinek dziesiętny: tak polski Excel otwiera plik bez kreatora importu. */
+export function refuelsCsv(refuels) {
+  const dec = (v, digits) => (v === null || v === undefined ? '' : Number(v).toFixed(digits).replace('.', ','));
+  const text = (v) => {
+    const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v; // notatka nie może stać się formułą
+    return /[";\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  const rows = [...refuels].reverse().map((r) => {
+    const [date, time] = dateForInput(new Date(r.refueled_at)).split('T');
+    return [
+      date, time, FUEL_LABELS[r.fuel_type] || r.fuel_type, dec(r.liters, 2), dec(r.cost_pln, 2), dec(r.cost_pln / r.liters, 2),
+      dec(r.odometer_km, 1), r.full_tank ? 'tak' : 'nie', dec(r.measured?.liters_per_100km, 2), dec(r.measured?.distance_km, 1), text(r.note || '')
+    ].join(';');
+  });
+  return `\uFEFF${[CSV_HEADER.join(';'), ...rows].join('\r\n')}\r\n`;
+}
+
+const formFrom = (r) => ({
+  at: dateForInput(new Date(r.refueled_at)), fuel: r.fuel_type, liters: String(r.liters), cost: String(r.cost_pln),
+  odometer: r.odometer_km === null ? '' : String(r.odometer_km), full: r.full_tank, note: r.note || ''
+});
+
+function RefuelForm({ profileId, lastFuel, editing, onSaved, onCancel }) {
+  const empty = () => ({ at: dateForInput(), fuel: lastFuel, liters: '', cost: '', odometer: '', full: true, note: '' });
+  const [form, setForm] = useState(() => (editing ? formFrom(editing) : empty()));
+  const formRef = useRef(null);
+  useEffect(() => { if (editing) formRef.current?.scrollIntoView?.({ block: 'nearest' }); }, [editing]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const field = (name) => ({ value: form[name], onChange: (e) => setForm({ ...form, [name]: e.target.value }) });
@@ -46,9 +71,16 @@ function RefuelForm({ profileId, lastFuel, onSaved }) {
     setBusy(true);
     setError('');
     try {
-      await apiJson('/api/refuels', { method: 'POST', json: refuelPayload(form, profileId) });
-      setForm({ ...empty(), fuel: form.fuel });
-      showToast('Zapisano tankowanie.');
+      const json = refuelPayload(form, profileId);
+      if (editing) {
+        // Pole ma dokładność do minuty: bez zmiany godziny zostaje zapisany czas co do sekundy.
+        if (form.at === formFrom(editing).at) json.refueled_at = editing.refueled_at;
+        await apiJson(`/api/refuels/${encodeURIComponent(editing.refuel_id)}`, { method: 'PUT', json });
+      } else {
+        await apiJson('/api/refuels', { method: 'POST', json });
+        setForm({ ...empty(), fuel: form.fuel });
+      }
+      showToast(editing ? 'Zmieniono tankowanie.' : 'Zapisano tankowanie.');
       await onSaved();
     } catch (err) {
       setError(err?.message || 'Nie udało się zapisać tankowania.');
@@ -58,7 +90,7 @@ function RefuelForm({ profileId, lastFuel, onSaved }) {
   }
 
   return (
-    <form className="refuel-form" onSubmit={submit}>
+    <form ref={formRef} className="refuel-form" onSubmit={submit}>
       <label>Data i godzina<input type="datetime-local" className="settings-dark-input" required {...field('at')} /></label>
       <label>Paliwo
         <select className="settings-dark-input" {...field('fuel')}>
@@ -75,14 +107,15 @@ function RefuelForm({ profileId, lastFuel, onSaved }) {
       </label>
       <div className="refuel-submit">
         {perLiter && <span>{`${num(perLiter, 2)} zł/l`}</span>}
-        <button type="submit" className="discovery-btn discovery-btn-primary" disabled={busy}>Dodaj tankowanie</button>
+        <button type="submit" className="discovery-btn discovery-btn-primary" disabled={busy}>{editing ? 'Zapisz zmiany' : 'Dodaj tankowanie'}</button>
+        {editing && <button type="button" className="discovery-btn" onClick={onCancel}>Anuluj</button>}
       </div>
       {error && <div className="refuel-error" role="alert">{error}</div>}
     </form>
   );
 }
 
-function RefuelCard({ refuel, onDelete }) {
+function RefuelCard({ refuel, onEdit, onDelete }) {
   const { measured } = refuel;
   return (
     <div className="trip-card">
@@ -102,6 +135,7 @@ function RefuelCard({ refuel, onDelete }) {
         {measured && <span>{`${num(measured.distance_km, 0)} km ${SOURCE_LABELS[measured.distance_source]}`}</span>}
       </div>
       <div className="trip-card-actions">
+        <button type="button" className="discovery-btn" onClick={() => onEdit(refuel)}>Edytuj</button>
         <button type="button" className="discovery-btn btn-trip-delete" onClick={() => onDelete(refuel)}>Usuń</button>
       </div>
     </div>
@@ -138,6 +172,7 @@ export function RefuelLog({ id, onClose }) {
   const profileId = chosenId || profiles?.[0]?.profile_id || '';
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
+  const [editing, setEditing] = useState(null);
   const seq = useRef(0);
 
   const load = useCallback(async () => {
@@ -162,10 +197,16 @@ export function RefuelLog({ id, onClose }) {
     if (!window.confirm('Usunąć to tankowanie?')) return;
     try {
       await apiJson(`/api/refuels/${encodeURIComponent(refuel.refuel_id)}`, { method: 'DELETE' });
+      if (editing?.refuel_id === refuel.refuel_id) setEditing(null);
       await load();
     } catch (err) {
       showToast(err?.message || 'Nie udało się usunąć tankowania.');
     }
+  }
+
+  function exportCsv() {
+    const name = (profiles?.find((p) => p.profile_id === profileId)?.name || 'profil').replace(/[^\p{L}\p{N}]+/gu, '_');
+    downloadBlob(new Blob([refuelsCsv(data.refuels)], { type: 'text/csv;charset=utf-8' }), `tankowania_${name}_${localDateString(new Date())}.csv`);
   }
 
   return (
@@ -173,7 +214,7 @@ export function RefuelLog({ id, onClose }) {
       {!profileId && profiles && <div className="stats-note">Najpierw utwórz profil w panelu konta.</div>}
       {profiles?.length > 1 && (
         <label className="trips-filter-field">Profil
-          <select className="settings-dark-input" value={profileId} onChange={(e) => { setData(null); setProfileId(e.target.value); }}>
+          <select className="settings-dark-input" value={profileId} onChange={(e) => { setData(null); setEditing(null); setProfileId(e.target.value); }}>
             {profiles.map((p) => <option key={p.profile_id} value={p.profile_id}>{p.name}</option>)}
           </select>
         </label>
@@ -183,9 +224,21 @@ export function RefuelLog({ id, onClose }) {
       {data && (
         <>
           {data.refuels.length > 0 && <RefuelTotals data={data} />}
-          <RefuelForm key={profileId} profileId={profileId} lastFuel={data.refuels[0]?.fuel_type || 'pb95'} onSaved={load} />
+          <RefuelForm
+            key={editing?.refuel_id || profileId}
+            profileId={profileId}
+            lastFuel={data.refuels[0]?.fuel_type || 'pb95'}
+            editing={editing}
+            onSaved={() => { setEditing(null); return load(); }}
+            onCancel={() => setEditing(null)}
+          />
+          {data.refuels.length > 0 && (
+            <div className="refuel-list-head">
+              <button type="button" className="discovery-btn" onClick={exportCsv}>Pobierz CSV</button>
+            </div>
+          )}
           {data.refuels.length === 0 && <div className="saved-empty-hint">Brak zapisanych tankowań.</div>}
-          {data.refuels.map((r) => <RefuelCard key={r.refuel_id} refuel={r} onDelete={remove} />)}
+          {data.refuels.map((r) => <RefuelCard key={r.refuel_id} refuel={r} onEdit={setEditing} onDelete={remove} />)}
         </>
       )}
     </StatsModalFrame>

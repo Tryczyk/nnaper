@@ -139,6 +139,9 @@ func main() {
 	// Okresowa synchronizacja kolejek SOR z systemu TOPSOR (pacjent.gov.pl, co 5 minut)
 	liveService.StartSORAutoSync(ctx, &bgWG)
 
+	// Dopasowanie przejazdów z telefonu do dróg (OSRM), po zakończeniu przejazdu
+	epochsService.StartMobileSnap(ctx, &bgWG, cfg.OSRMURL, cfg.OSRMConcurrency)
+
 	// Okresowe czyszczenie wygasłych sesji użytkowników (co 1h)
 	bgWG.Add(1)
 	go func() {
@@ -183,7 +186,7 @@ func main() {
 		AllowedOrigins:   cfg.CORSOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Filename", "X-CSRF-Token"},
-		ExposedHeaders:   []string{"Link", "Content-Disposition"},
+		ExposedHeaders:   []string{"Link", "Content-Disposition", "X-Export-Total", "X-Export-Step"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -372,6 +375,7 @@ func main() {
 			// Ulubione miejsca i zapisane trasy użytkownika
 			protected.Get("/refuels", refuelsService.HandleList)
 			protected.Post("/refuels", refuelsService.HandleCreate)
+			protected.Put("/refuels/{refuel_id}", refuelsService.HandleUpdate)
 			protected.Delete("/refuels/{refuel_id}", refuelsService.HandleDelete)
 
 			protected.Get("/saved/places", savedService.HandleListPlaces)

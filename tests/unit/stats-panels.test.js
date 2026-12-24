@@ -13,7 +13,7 @@ import { events, EVENTS } from '../../web/src/core/events.js';
 import { renderInto } from '../../web/src/core/react-root.jsx';
 import { FuelChart, sliceFuelHistory } from '../../web/src/features/live/live-fuel-chart.jsx';
 import { changeText, initPeriodSummary, periodTitle, shiftPeriod } from '../../web/src/features/stats/period-summary.jsx';
-import { initRefuelLog, refuelPayload } from '../../web/src/features/stats/refuel-log.jsx';
+import { initRefuelLog, refuelPayload, refuelsCsv } from '../../web/src/features/stats/refuel-log.jsx';
 
 const HISTORY = [
   { valid_from: '2026-03-31', pb95: 6.16, pb98: 6.76, diesel: 7.6 },
@@ -79,6 +79,34 @@ describe('statistics panels', () => {
     expect(calls[1].query.get('date')).toMatch(/-01-01$/);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(modal.style.display).toBe('none');
+  });
+
+  it('edits a refuel, keeping its exact time, and exports CSV', async () => {
+    const refuel = { refuel_id: 'r1', profile_id: 'p1', refueled_at: '2026-06-15T10:00:37Z', fuel_type: 'diesel', liters: 40, cost_pln: 280, odometer_km: 1000.5, full_tank: false, note: '=1+1;"x"', measured: null };
+    const csv = refuelsCsv([refuel, { ...refuel, refueled_at: '2026-06-01T10:00:00Z', note: '', odometer_km: null }]);
+    const lines = csv.split('\r\n');
+    expect(csv.startsWith('\uFEFFData;')).toBe(true);
+    expect(lines[1]).toContain('2026-06-01');
+    expect(lines[2]).toContain('Diesel (ON);40,00;280,00;7,00;1000,5;nie;;;"\'=1+1;""x"""');
+
+    let list = [refuel];
+    const calls = mockApi({
+      '/api/refuels': () => ({ refuels: list, total_liters: 40, total_cost: 280, measured: null }),
+      '/api/refuels/r1': (c) => { list = [{ ...refuel, ...c.body }]; return { refuel: list[0] }; }
+    });
+    initRefuelLog();
+    events.emit(EVENTS.REFUELS_OPEN);
+    const modal = document.getElementById('refuel-log-modal');
+    const button = (label) => [...modal.querySelectorAll('button')].find((b) => b.textContent === label);
+    await vi.waitFor(() => expect(button('Edytuj')).toBeTruthy());
+    button('Edytuj').click();
+    await vi.waitFor(() => expect(button('Zapisz zmiany')).toBeTruthy());
+    expect(modal.querySelector('[name=liters]').value).toBe('40');
+    setInput(modal.querySelector('[name=liters]'), '42');
+    modal.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(button('Dodaj tankowanie')).toBeTruthy());
+    expect(calls.find((c) => c.method === 'PUT').body).toMatchObject({ liters: 42, refueled_at: '2026-06-15T10:00:37Z', odometer_km: 1000.5, full_tank: false });
+    expect(modal.querySelector('[name=liters]').value).toBe('');
   });
 
   it('adds a refuel and shows measured consumption', async () => {

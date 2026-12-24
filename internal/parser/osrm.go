@@ -17,6 +17,7 @@ import (
 const (
 	maxOSRMBodyBytes       = 8 << 20 // 8 MiB response safety cap
 	maxNearestFallbackReqs = 64
+	maxNearestSnapM        = 50.0 // dalej to nie jest „ta” droga (parking, las, punkt poza mapą serwera OSRM)
 )
 
 // OSRMClient manages concurrent, cancellable HTTP requests to OSRM with a bounded LRU snap cache.
@@ -146,7 +147,7 @@ func (c *OSRMClient) Nearest(ctx context.Context, lon, lat float64) (string, err
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&res); err != nil {
 		return "", err
 	}
-	if res.Code == "Ok" && len(res.Waypoints) > 0 && len(res.Waypoints[0].Location) == 2 {
+	if res.Code == "Ok" && len(res.Waypoints) > 0 && len(res.Waypoints[0].Location) == 2 && res.Waypoints[0].Distance <= maxNearestSnapM {
 		loc := res.Waypoints[0].Location
 		return fmt.Sprintf("SRID=4326;POINT(%.6f %.6f)", loc[0], loc[1]), nil
 	}

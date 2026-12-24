@@ -87,6 +87,8 @@ export function createGpsRecorder({
   let syncTimer = null;
   let unsubscribeNetwork = null;
   let chunk = [];
+  // Porcje czekające na zapis w telefonie, razem z profilem i kontem, dla których je nagrano.
+  const unsaved = [];
   let prevFix = null;
   let recordedCount = 0;
   let pendingCount = 0;
@@ -96,6 +98,7 @@ export function createGpsRecorder({
   let lastSyncAt = null;
   let errorMsg = '';
   let externalMode = false;
+  let pausedBeforeExternal = null; // profil i konto ręcznego nagrania wstrzymanego przed nawigacją
 
   function notify() {
     if (typeof onStateChange === 'function') {
@@ -108,7 +111,7 @@ export function createGpsRecorder({
       status,
       profileId: activeProfileId,
       recordedCount,
-      pendingCount: pendingCount + chunk.length,
+      pendingCount: pendingCount + chunk.length + unsaved.reduce((n, item) => n + item.points.length, 0),
       failedCount,
       distanceM: Math.round(distanceM),
       lastFix,
@@ -124,10 +127,22 @@ export function createGpsRecorder({
   }
 
   async function commitChunk() {
-    if (chunk.length === 0 || !activeProfileId) return;
-    const toQueue = chunk;
-    chunk = [];
-    await queue.enqueuePoints(activeProfileId, toQueue, activeOwnerId);
+    if (chunk.length > 0 && activeProfileId) {
+      unsaved.push({ profileId: activeProfileId, ownerId: activeOwnerId, points: chunk });
+      chunk = [];
+    }
+    if (unsaved.length === 0) return;
+    while (unsaved.length > 0) {
+      const item = unsaved.shift();
+      try {
+        await queue.enqueuePoints(item.profileId, item.points, item.ownerId);
+      } catch (err) {
+        unsaved.unshift(item); // ponowi kolejna porcja, synchronizacja albo następne nagranie
+        errorMsg = 'Nie udało się zapisać punktów w telefonie. Zwolnij miejsce i nie zamykaj aplikacji.';
+        notify();
+        throw err;
+      }
+    }
     await refreshPendingCount();
   }
 
@@ -178,7 +193,7 @@ export function createGpsRecorder({
     chunk.push(checked.point);
 
     if (chunk.length >= CHUNK_FLUSH_SIZE) {
-      await commitChunk();
+      await commitChunk().catch(() => {});
     } else {
       notify();
     }
@@ -247,6 +262,8 @@ export function createGpsRecorder({
       throw new Error('Wybierz konkretny profil przed rozpoczęciem nagrywania.');
     }
     externalMode = false;
+    pausedBeforeExternal = null;
+    if (chunk.length > 0) await commitChunk().catch(() => {});
     activeProfileId = profileId;
     activeOwnerId = getOwnerId() || '';
     errorMsg = '';
@@ -270,10 +287,16 @@ export function createGpsRecorder({
     await refreshPendingCount();
   }
 
+  /** Nagrywanie punktami z nawigacji. Zwraca false, gdy trwa już ręczne nagranie: wtedy go nie przejmuje. */
   async function startExternal(profileId) {
     if (!profileId) {
       throw new Error('Wybierz konkretny profil przed rozpoczęciem nagrywania.');
     }
+    if (status === 'recording' && !externalMode) return false;
+    if (status === 'paused') {
+      pausedBeforeExternal = { profileId: activeProfileId, ownerId: activeOwnerId };
+    }
+    await commitChunk().catch(() => {});
     await stopWatch();
     externalMode = true;
     activeProfileId = profileId;
@@ -296,6 +319,7 @@ export function createGpsRecorder({
       });
     }
     await refreshPendingCount();
+    return true;
   }
 
   async function ingestExternalFix(rawFix) {
@@ -306,16 +330,25 @@ export function createGpsRecorder({
   async function stopExternal() {
     if (!externalMode) return;
     externalMode = false;
-    status = 'idle';
-    if (syncTimer) {
-      clearInterval(syncTimer);
-      syncTimer = null;
-    }
-    if (unsubscribeNetwork) {
-      unsubscribeNetwork();
-      unsubscribeNetwork = null;
+    const resumed = pausedBeforeExternal;
+    pausedBeforeExternal = null;
+    status = resumed ? 'paused' : 'idle';
+    if (!resumed) {
+      if (syncTimer) {
+        clearInterval(syncTimer);
+        syncTimer = null;
+      }
+      if (unsubscribeNetwork) {
+        unsubscribeNetwork();
+        unsubscribeNetwork = null;
+      }
     }
     await syncNow().catch(() => {});
+    if (resumed && status === 'paused') {
+      activeProfileId = resumed.profileId;
+      activeOwnerId = resumed.ownerId;
+      prevFix = null;
+    }
     notify();
   }
 
@@ -323,13 +356,14 @@ export function createGpsRecorder({
     if (status !== 'recording') return;
     status = 'paused';
     await stopWatch();
-    await commitChunk();
+    await commitChunk().catch(() => {});
     notify();
   }
 
   async function stop() {
     status = 'idle';
     externalMode = false;
+    pausedBeforeExternal = null;
     await stopWatch();
     if (syncTimer) {
       clearInterval(syncTimer);

@@ -173,7 +173,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE profile_discovery_sync
-			SET is_dirty = TRUE, synced_epochs_cnt = 0, sync_version = sync_version + 1;
+			SET is_dirty = TRUE, needs_full = TRUE, synced_epochs_cnt = 0, sync_version = sync_version + 1;
 		`); err != nil {
 			return fmt.Errorf("błąd resetowania profile_discovery_sync: %w", err)
 		}

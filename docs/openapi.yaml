@@ -1297,6 +1297,21 @@ paths:
           description: Tankowanie o tej godzinie już istnieje
 
   /api/refuels/{refuel_id}:
+    put:
+      tags: [Telemetry]
+      summary: Zmiana tankowania (treść jak przy zapisie, profil bez zmian)
+      parameters:
+        - name: refuel_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Zmieniono tankowanie
+        '409':
+          description: Tankowanie o tej godzinie już istnieje
     delete:
       tags: [Telemetry]
       summary: Usunięcie tankowania
@@ -1317,7 +1332,7 @@ paths:
       summary: Eksport punktów GPS dla zadanego zakresu dat i profilu
       responses:
         '200':
-          description: Wyeksportowane punkty GPS
+          description: "Wyeksportowane punkty GPS, najwyżej 500 000. Dłuższy okres jest równomiernie przerzedzany: `X-Export-Total` to liczba punktów w okresie, a `X-Export-Step` = n oznacza co n-ty punkt"
 
   /api/parser/job/{job_id}/abort:
     post:

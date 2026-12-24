@@ -74,6 +74,7 @@ func TestRefuelsCRUD_DB(t *testing.T) {
 	router := chi.NewRouter()
 	router.Get("/r", svc.HandleList)
 	router.Post("/r", svc.HandleCreate)
+	router.Put("/r/{refuel_id}", svc.HandleUpdate)
 	router.Delete("/r/{refuel_id}", svc.HandleDelete)
 	call := func(user int, method, target, body string) (int, map[string]json.RawMessage) {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
@@ -123,6 +124,24 @@ func TestRefuelsCRUD_DB(t *testing.T) {
 	}
 
 	target := "/r/" + list[0].RefuelID
+	for _, c := range []struct {
+		name       string
+		user, want int
+		body       string
+	}{
+		{"other user", 1, 404, second},
+		{"time taken by another refuel", 0, 409, first},
+		{"no litres", 0, 400, body(start.Add(2*time.Hour), 0)},
+		{"corrected litres", 0, 200, body(start.Add(2*time.Hour), 8)},
+	} {
+		if code, out := call(c.user, http.MethodPut, target, c.body); code != c.want {
+			t.Fatalf("update, %s: got %d %s, want %d", c.name, code, out, c.want)
+		}
+	}
+	_, out = call(0, http.MethodGet, "/r?profile_id="+profiles[0], "")
+	if err := json.Unmarshal(out["refuels"], &list); err != nil || len(list) != 2 || list[0].Liters != 8 || list[0].Measured.LitersPer100KM < 11.8 {
+		t.Fatalf("after update: %v %s", err, out["refuels"])
+	}
 	if code, _ := call(1, http.MethodDelete, target, ""); code != 404 {
 		t.Fatalf("other user deleted a refuel: %d", code)
 	}

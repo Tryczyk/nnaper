@@ -1,5 +1,5 @@
 import { apiJson } from '../../core/api.js';
-import { setModalOpen } from '../../core/dom.js';
+import { downloadBlob, setModalOpen } from '../../core/dom.js';
 import { events, EVENTS } from '../../core/events.js';
 import { MONTH_NAMES, sanitizeDatesTree } from '../../core/geo.js';
 import { getActiveProfileId, isAuthenticated } from '../auth/session.js';
@@ -18,19 +18,6 @@ import {
   optimizePointsForExport,
   splitIntoContiguousSegments
 } from './formatters.js';
-
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => {
-    a.remove();
-    URL.revokeObjectURL(url);
-  }, 2000);
-}
 
 async function generateGifBlob(points, segments, stats, titleText, scopeName, options = {}, onProgress = null) {
   if (!segments?.length) throw new Error('Brak segmentów trasy do wygenerowania animacji GIF.');
@@ -374,7 +361,16 @@ export function initExportManager({ getSelectedPlaybackDay, getActiveSelectedDay
       }
 
       if (progressFill) progressFill.style.width = '35%';
-      const rawPoints = await apiJson(`/api/export-data?${queryParams.toString()}`, { method: 'GET' });
+      let thinned = '';
+      const rawPoints = await apiJson(`/api/export-data?${queryParams.toString()}`, {
+        method: 'GET',
+        timeoutMs: 120000,
+        onResponse: (res) => {
+          const step = Number(res.headers.get('X-Export-Step')) || 1;
+          const total = Number(res.headers.get('X-Export-Total')) || 0;
+          if (step > 1) thinned = `Okres ma ${total.toLocaleString('pl-PL')} punktów, więc plik zawiera co ${step}. punkt z całego okresu. Pełny zapis uzyskasz, eksportując krótsze okresy.`;
+        }
+      });
       if (!Array.isArray(rawPoints) || !rawPoints.length) throw new Error('Brak punktów telemetrycznych w wybranym okresie.');
 
       let points = rawPoints
@@ -411,7 +407,11 @@ export function initExportManager({ getSelectedPlaybackDay, getActiveSelectedDay
       if (progressFill) progressFill.style.width = '100%';
       if (statusText) statusText.textContent = 'Pobieranie pliku...';
       downloadBlob(blob, `trasa_${scopeFilename}.${activeFormat}`);
-      setTimeout(closeExportModal, 1000);
+      if (thinned) {
+        if (statusText) statusText.textContent = thinned;
+      } else {
+        setTimeout(closeExportModal, 1000);
+      }
     } catch (err) {
       if (statusText) statusText.textContent = `Błąd: ${err.message}`;
       if (progressFill) progressFill.style.width = '0%';
