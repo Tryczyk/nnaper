@@ -24,6 +24,7 @@ import {
   buildWeatherPopup
 } from './live-popups.js';
 import { createFuelPricesController } from './live-fuel-prices.jsx';
+import { mountLivePanelTab } from './LivePanelTab.jsx';
 import { createLightningController } from './live-lightning.js';
 import { createSatellitesController } from './live-satellites.jsx';
 import { createLiveSearchController } from './live-search.js';
@@ -59,6 +60,9 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   document.body.appendChild(statusPill);
 
   const panelEl = document.getElementById('live-center-panel');
+  if (panelEl && !panelEl.querySelector('#live-center-search')) {
+    mountLivePanelTab(panelEl);
+  }
   const menuEl = document.getElementById('menu');
   const btnOpenFromMenu = document.getElementById('btn-open-live-center');
   const btnOpenFromSearch = document.getElementById('btn-search-open-live');
