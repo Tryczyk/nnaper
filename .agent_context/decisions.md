@@ -19,3 +19,6 @@
 - **2026-12-24:** Open-Meteo jest darmowe tylko niekomercyjnie; przy zarabianiu na projekcie potrzebny płatny plan.
 - **2026-12-25:** Bez przepisywania na Rust: ciężkie części są już w C/C++ (OSRM, PostGIS), a resztę przyspieszają zmiany algorytmów w Go.
 - **2026-12-25:** Domyślny tryb deweloperski to globalny API-only (bez lokalnego PBF, PMTiles i OSRM) pod 16 GB RAM i obsługę całej Ziemi (np. Polska + Brazylia). Pełny self-hosting PBF/OSRM/Planetiler wraca na serwerze produkcyjnym przez profil Docker Compose `local-osm`.
+- **2026-12-25:** Migracja UI do React 19 rozszerzona na **Wariant 1 etapowo** (paczki `P10`–`P14` w `implementation_plan.md`): wszystkie główne panele UI (`Warstwy | Live | Styl`, `Planer trasy`) w React 19; silnik `MapLibre GL JS` i tracker GPS zostają w czystym JS poza Reactem.
+- **2026-12-25:** W warstwie komunikacji miejskiej (`P3`) przy równoczesnym włączeniu `Autobusy GPS` i `Wirtualne autobusy` rezygnujemy z ukrywania duplikatów (`seenGPSTrips` / `< 0.9 km`) — oba typy pojazdów mają wyświetlać się równolegle z wizualnym rozróżnieniem, przy podniesionym limicie odpowiedzi i progu `span`.
+- **2026-12-25:** Zatwierdzona kolejność wykonania `implementation_plan.md`: `P1, P2, P5, P3` (`Neon Low`) → `P4, P6` (`Carbon Medium`) → `P7, P8, P9` (`Neon Low`) → `P10, P11, P12` (`Neon Low`) → `P13, P14` (`Carbon Medium`).
