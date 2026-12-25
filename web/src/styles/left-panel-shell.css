@@ -1,0 +1,35 @@
+/* Zunifikowany pasek zakładek lewego panelu (Warstwy | Live | Styl) */
+.left-panel-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 6px 10px 8px;
+  background: rgba(9, 13, 22, 0.92);
+  border-bottom: 1px solid #1e293b;
+}
+
+.left-panel-tab {
+  appearance: none;
+  border: 1px solid #334155;
+  background: #0f172a;
+  color: #94a3b8;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.left-panel-tab:hover {
+  color: #e2e8f0;
+  border-color: #475569;
+  background: #1e293b;
+}
+
+.left-panel-tab.is-active {
+  background: #0284c7;
+  color: #ffffff;
+  border-color: #38bdf8;
+  box-shadow: 0 2px 10px rgba(2, 132, 199, 0.35);
+}

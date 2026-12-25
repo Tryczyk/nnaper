@@ -9,6 +9,7 @@ import { initShareViewer } from './features/auth/share-viewer.js';
 import { initDiscoveryManager } from './features/discovery/discovery-manager.js';
 import { initExportManager } from './features/export/export-manager.js';
 import { initLiveManager } from './features/live/live-manager.js';
+import { initLeftPanelShell } from './features/panel/LeftPanelShell.jsx';
 import { initMeasureManager } from './features/measure/measure-manager.js';
 import { initNavigationManager } from './features/navigation/navigation-manager.js';
 import { initParserManager } from './features/parser/parser-manager.js';
@@ -107,6 +108,7 @@ async function bootstrap() {
 
   setup3DControls(map, { resetPitchOnMap3D: true });
   initLiveManager(map, { isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()) });
+  initLeftPanelShell({ styleStudio, drawers });
   initPoiInspector(map, { isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()) });
   searchBar = initSearchBar(map, {
     expandMenu: drawers.expandMenu,
