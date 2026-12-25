@@ -23,7 +23,10 @@ describe('live/fuel-prices', () => {
     expect([...el.querySelectorAll('.fuel-price')].map((n) => n.textContent)).toEqual(['5,92 zł', '6,55 zł', '6,91 zł']);
     expect([...el.querySelectorAll('.fuel-change')].map((n) => n.textContent)).toEqual(['−1 gr', 'bez zmian', '+11 gr']);
     expect(el.querySelector('.fuel-upcoming').textContent).toContain('24.12.2026');
-    expect(el.querySelectorAll('a')).toHaveLength(2);
+    expect(el.textContent).toContain('Obowiązuje od 23.12.2026');
+    expect(el.textContent).not.toContain('Źródło:');
+    expect(el.textContent).not.toContain('Najwyższe dozwolone ceny');
+    expect(el.querySelector('.fuel-chart-table')).toBeNull();
   });
 
   it('says so when no maximum price is in force and never renders unsafe markup', () => {

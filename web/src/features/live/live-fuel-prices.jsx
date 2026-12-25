@@ -1,4 +1,3 @@
-import { sanitizeHttpUrl } from '../../core/dom.js';
 import { renderInto } from '../../core/react-root.jsx';
 import { FUELS, fetchFuelPrices, formatDay, formatPrice } from './fuel-prices-api.js';
 import { FuelChart } from './live-fuel-chart.jsx';
@@ -16,25 +15,10 @@ function PriceChange({ current, previous }) {
   );
 }
 
-function ExternalLink({ url, children }) {
-  const safe = sanitizeHttpUrl(url);
-  return safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{children}</a> : children;
-}
-
 export function FuelPrices({ data }) {
   const { current, previous, upcoming } = data || {};
-  const source = (
-    <div className="fuel-note">
-      Źródło: <ExternalLink url={data?.source_url}>{data?.source}</ExternalLink>
-    </div>
-  );
   if (!current) {
-    return (
-      <>
-        <div className="fuel-note">Brak obowiązującej ceny maksymalnej paliw.</div>
-        {source}
-      </>
-    );
+    return <div className="fuel-note">Brak obowiązującej ceny maksymalnej paliw.</div>;
   }
   return (
     <>
@@ -47,6 +31,7 @@ export function FuelPrices({ data }) {
           </div>
         ))}
       </div>
+      <div className="fuel-note">{`Obowiązuje od ${formatDay(current.valid_from)}`}</div>
       {upcoming && (
         <div className="fuel-note fuel-upcoming">
           {`Od ${formatDay(upcoming.valid_from)}: `}
@@ -58,13 +43,7 @@ export function FuelPrices({ data }) {
           ))}
         </div>
       )}
-      <div className="fuel-note">
-        {`Najwyższe dozwolone ceny za litr w całej Polsce od ${formatDay(current.valid_from)}`}
-        {current.monitor_polski && <> (<ExternalLink url={current.url}>{current.monitor_polski}</ExternalLink>)</>}
-        . Stacja może sprzedawać taniej. LPG nie jest objęte limitem.
-      </div>
       <FuelChart history={data.history} />
-      {source}
     </>
   );
 }

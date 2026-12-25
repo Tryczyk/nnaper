@@ -93,19 +93,6 @@ export function FuelChart({ history, today = localDateString() }) {
         {FUELS.map((f) => <path key={f.key} d={path(f.key)} fill="none" stroke={f.color} strokeWidth="2" strokeLinejoin="round" />)}
         {shown && FUELS.map((f) => <circle key={f.key} className="fuel-chart-dot" cx={x(active)} cy={y(shown[f.key])} r="4" fill={f.color} />)}
       </svg>
-      <details className="fuel-chart-table">
-        <summary>Tabela zmian</summary>
-        <div>
-          <table>
-            <thead><tr><th>Od dnia</th>{FUELS.map((f) => <th key={f.key}>{f.label}</th>)}</tr></thead>
-            <tbody>
-              {[...points].reverse().map((p) => (
-                <tr key={p.day}><td>{formatDay(p.valid_from)}</td>{FUELS.map((f) => <td key={f.key}>{formatPrice(p[f.key])}</td>)}</tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
     </div>
   );
 }

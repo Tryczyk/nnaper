@@ -37,7 +37,7 @@ describe('statistics panels', () => {
     expect(sliceFuelHistory([], 30, '2026-06-25').points).toEqual([]);
   });
 
-  it('draws the chart, reads values by keyboard and lists changes in a table', () => {
+  it('draws the chart and reads values by keyboard without collapsible table', () => {
     const el = document.createElement('div');
     renderInto(el, createElement(FuelChart, { history: HISTORY, today: '2026-06-25' }));
     expect(el.querySelectorAll('path')).toHaveLength(3);
@@ -46,7 +46,7 @@ describe('statistics panels', () => {
     renderInto(el, createElement(FuelChart, { history: HISTORY, today: '2026-06-25' }));
     expect(el.querySelector('.fuel-chart-readout').textContent).toContain('24.06.2026');
     expect(el.querySelector('.fuel-chart-readout').textContent).toContain('5,90');
-    expect(el.querySelectorAll('tbody tr')).toHaveLength(3);
+    expect(el.querySelector('.fuel-chart-table')).toBeNull();
   });
 
   it('moves between periods and describes changes', () => {
