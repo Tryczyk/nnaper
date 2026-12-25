@@ -11,9 +11,14 @@ import {
 
 function buildGlobalVectorLayers() {
   const specs = [
-    ['global-roads-motorway', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['in', 'class', 'motorway', 'trunk', 'primary']], { 'line-color': '#ef4444', 'line-width': 3.0, 'line-opacity': 0.9 }, { 'line-join': 'round', 'line-cap': 'round' }],
-    ['global-roads-main', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['in', 'class', 'secondary', 'tertiary']], { 'line-color': '#f97316', 'line-width': 2.0, 'line-opacity': 0.9 }, { 'line-join': 'round', 'line-cap': 'round' }],
-    ['global-roads-local', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['!in', 'class', 'track', 'path', 'pedestrian', 'footway', 'steps', 'cycleway', 'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'rail', 'transit', 'ferry']], { 'line-color': '#94a3b8', 'line-width': 1.2, 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-motorway', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['==', 'class', 'motorway'], ['!=', 'ramp', 1]], { 'line-color': '#ef4444', 'line-width': 3.2, 'line-opacity': 0.9 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-expressway', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['!=', 'ramp', 1], ['any', ['==', 'class', 'trunk'], ['==', 'expressway', 1]]], { 'line-color': '#dc2626', 'line-width': 2.8, 'line-opacity': 0.9 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-ramps', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['==', 'ramp', 1]], { 'line-color': '#f87171', 'line-width': 1.8, 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-primary', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['!=', 'ramp', 1], ['==', 'class', 'primary']], { 'line-color': '#f97316', 'line-width': 2.4, 'line-opacity': 0.9 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-secondary', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['==', 'class', 'secondary']], { 'line-color': '#fb923c', 'line-width': 2.0, 'line-opacity': 0.9 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-tertiary', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['==', 'class', 'tertiary']], { 'line-color': '#facc15', 'line-width': 1.8, 'line-opacity': 0.88 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-minor', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['!in', 'class', 'track', 'path', 'pedestrian', 'footway', 'steps', 'cycleway', 'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'service', 'rail', 'transit', 'ferry']], { 'line-color': '#94a3b8', 'line-width': 1.2, 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
+    ['global-roads-service', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['==', 'class', 'service']], { 'line-color': '#64748b', 'line-width': 1.0, 'line-opacity': 0.8 }, { 'line-join': 'round', 'line-cap': 'round' }],
     ['global-roads-track', 'transportation', 'line', ['all', ['!in', 'class', 'rail', 'transit', 'ferry'], ['any', ['==', 'class', 'track'], ['==', 'surface', 'unpaved']]], { 'line-color': '#f59e0b', 'line-width': 1.6, 'line-dasharray': [2, 1.5], 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
     ['global-alt-cycle', 'transportation', 'line', ['any', ['==', 'subclass', 'cycleway'], ['==', 'class', 'cycleway'], ['==', 'bicycle', 'designated']], { 'line-color': '#10b981', 'line-width': 2.2, 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
     ['global-alt-foot', 'transportation', 'line', ['in', 'class', 'path', 'pedestrian', 'footway', 'steps'], { 'line-color': '#a855f7', 'line-width': 1.4, 'line-dasharray': [1.5, 1.5], 'line-opacity': 0.8 }, { 'line-join': 'round', 'line-cap': 'round' }],
@@ -93,25 +98,109 @@ export function buildMapStyle() {
       },
       ...globalLayers,
       {
-        id: 'Drogi/Autostrady i ekspresówki',
+        id: 'Teren i Woda/Wody powierzchniowe',
         source: BASEMAP_SOURCE_ID,
-        'source-layer': 'transportation',
-        filter: ['all', ['!=', 'surface', 'unpaved'], ['in', 'class', 'motorway', 'trunk', 'primary']],
-        type: 'line',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#ef4444', 'line-width': 3.2 }
+        'source-layer': 'water',
+        type: 'fill',
+        layout: { visibility: 'none' },
+        paint: { 'fill-color': '#0284c7', 'fill-opacity': 0.45 }
       },
       {
-        id: 'Drogi/Drogi główne',
+        id: 'Teren i Woda/Rzeki i cieki',
         source: BASEMAP_SOURCE_ID,
-        'source-layer': 'transportation',
-        filter: ['all', ['!=', 'surface', 'unpaved'], ['in', 'class', 'secondary', 'tertiary']],
+        'source-layer': 'waterway',
         type: 'line',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#f97316', 'line-width': 2.2 }
+        layout: { visibility: 'none', 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#38bdf8', 'line-width': 1.4, 'line-opacity': 0.8 }
       },
       {
-        id: 'Drogi/Ulice osiedlowe',
+        id: 'Teren i Woda/Lasy i pokrycie terenu',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'landcover',
+        type: 'fill',
+        layout: { visibility: 'none' },
+        paint: { 'fill-color': '#16a34a', 'fill-opacity': 0.3 }
+      },
+      {
+        id: 'Teren i Woda/Zabudowa i tereny',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'landuse',
+        type: 'fill',
+        layout: { visibility: 'none' },
+        paint: { 'fill-color': '#475569', 'fill-opacity': 0.25 }
+      },
+      {
+        id: 'Teren i Woda/Parki i rezerwaty',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'park',
+        type: 'fill',
+        layout: { visibility: 'none' },
+        paint: { 'fill-color': '#22c55e', 'fill-opacity': 0.32 }
+      },
+      {
+        id: 'Lotnictwo i Góry/Pasy startowe',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'aeroway',
+        type: 'line',
+        layout: { visibility: 'none', 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#cbd5e1', 'line-width': 2.2, 'line-opacity': 0.85 }
+      },
+      {
+        id: 'Drogi/Szybkiego ruchu/Autostrady',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'transportation',
+        filter: ['all', ['!=', 'surface', 'unpaved'], ['==', 'class', 'motorway'], ['!=', 'ramp', 1]],
+        type: 'line',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#ef4444', 'line-width': 3.4 }
+      },
+      {
+        id: 'Drogi/Szybkiego ruchu/Ekspresówki',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'transportation',
+        filter: ['all', ['!=', 'surface', 'unpaved'], ['!=', 'ramp', 1], ['any', ['==', 'class', 'trunk'], ['==', 'expressway', 1]]],
+        type: 'line',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#dc2626', 'line-width': 3.0 }
+      },
+      {
+        id: 'Drogi/Szybkiego ruchu/Węzły i łącznice',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'transportation',
+        filter: ['all', ['!=', 'surface', 'unpaved'], ['==', 'ramp', 1]],
+        type: 'line',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#f87171', 'line-width': 1.9 }
+      },
+      {
+        id: 'Drogi/Sieć podstawowa/Drogi krajowe',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'transportation',
+        filter: ['all', ['!=', 'surface', 'unpaved'], ['!=', 'ramp', 1], ['==', 'class', 'primary']],
+        type: 'line',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#f97316', 'line-width': 2.6 }
+      },
+      {
+        id: 'Drogi/Sieć podstawowa/Wojewódzkie',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'transportation',
+        filter: ['all', ['!=', 'surface', 'unpaved'], ['==', 'class', 'secondary']],
+        type: 'line',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#fb923c', 'line-width': 2.2 }
+      },
+      {
+        id: 'Drogi/Sieć podstawowa/Powiatowe',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'transportation',
+        filter: ['all', ['!=', 'surface', 'unpaved'], ['==', 'class', 'tertiary']],
+        type: 'line',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#facc15', 'line-width': 1.9 }
+      },
+      {
+        id: 'Drogi/Sieć lokalna/Osiedlowe i gminne',
         source: BASEMAP_SOURCE_ID,
         'source-layer': 'transportation',
         filter: [
@@ -121,7 +210,7 @@ export function buildMapStyle() {
             '!in',
             'class',
             'track', 'path', 'pedestrian', 'footway', 'steps', 'cycleway',
-            'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'rail', 'transit', 'ferry'
+            'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'service', 'rail', 'transit', 'ferry'
           ]
         ],
         type: 'line',
@@ -129,7 +218,16 @@ export function buildMapStyle() {
         paint: { 'line-color': '#94a3b8', 'line-width': 1.4 }
       },
       {
-        id: 'Drogi/Drogi gruntowe',
+        id: 'Drogi/Sieć lokalna/Dojazdowe i parkingi',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'transportation',
+        filter: ['all', ['!=', 'surface', 'unpaved'], ['==', 'class', 'service']],
+        type: 'line',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#64748b', 'line-width': 1.1 }
+      },
+      {
+        id: 'Drogi/Sieć lokalna/Gruntowe',
         source: BASEMAP_SOURCE_ID,
         'source-layer': 'transportation',
         filter: [
@@ -139,7 +237,7 @@ export function buildMapStyle() {
         ],
         type: 'line',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#f59e0b', 'line-width': 1.8, 'line-dasharray': [2, 1.5] }
+        paint: { 'line-color': '#f59e0b', 'line-width': 1.7, 'line-dasharray': [2, 1.5] }
       },
       {
         id: 'Ruch alternatywny/Drogi rowerowe',
@@ -438,6 +536,59 @@ export function buildMapStyle() {
           'circle-stroke-color': '#ffffff',
           'circle-opacity': 1.0
         }
+      },
+      {
+        id: 'Teren i Woda/Nazwy akwenów',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'water_name',
+        type: 'symbol',
+        layout: {
+          visibility: 'none',
+          'text-field': ['get', 'name'],
+          'text-size': 11,
+          'text-font': ['Overpass Regular']
+        },
+        paint: { 'text-color': '#7dd3fc', 'text-halo-color': '#090d16', 'text-halo-width': 2.2 }
+      },
+      {
+        id: 'Lotnictwo i Góry/Lotniska (etykiety)',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'aerodrome_label',
+        type: 'symbol',
+        layout: {
+          visibility: 'none',
+          'text-field': ['get', 'name'],
+          'text-size': 11,
+          'text-font': ['Overpass SemiBold']
+        },
+        paint: { 'text-color': '#e0f2fe', 'text-halo-color': '#090d16', 'text-halo-width': 2.2 }
+      },
+      {
+        id: 'Lotnictwo i Góry/Szczyty górskie',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'mountain_peak',
+        type: 'symbol',
+        layout: {
+          visibility: 'none',
+          'text-field': ['get', 'name'],
+          'text-size': 10.5,
+          'text-font': ['Overpass Regular']
+        },
+        paint: { 'text-color': '#fde68a', 'text-halo-color': '#090d16', 'text-halo-width': 2.2 }
+      },
+      {
+        id: 'Granice i Etykiety/Numery budynków',
+        source: BASEMAP_SOURCE_ID,
+        'source-layer': 'housenumber',
+        type: 'symbol',
+        minzoom: 15,
+        layout: {
+          visibility: 'none',
+          'text-field': ['get', 'housenumber'],
+          'text-size': 10,
+          'text-font': ['Overpass Regular']
+        },
+        paint: { 'text-color': '#cbd5e1', 'text-halo-color': '#090d16', 'text-halo-width': 2.2 }
       },
       {
         id: 'Granice i Etykiety/Granice administracyjne',

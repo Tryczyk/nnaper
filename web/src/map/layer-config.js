@@ -8,10 +8,15 @@ export const PRESETS_STORAGE_KEY = 'nnaper_custom_layer_presets';
 export const BUILDINGS_3D_LAYER_ID = 'Budynki/Bryły 3D';
 
 export const GLOBAL_LAYER_MIRROR = Object.freeze({
-  'Drogi/Autostrady i ekspresówki': 'global-roads-motorway',
-  'Drogi/Drogi główne': 'global-roads-main',
-  'Drogi/Ulice osiedlowe': 'global-roads-local',
-  'Drogi/Drogi gruntowe': 'global-roads-track',
+  'Drogi/Szybkiego ruchu/Autostrady': 'global-roads-motorway',
+  'Drogi/Szybkiego ruchu/Ekspresówki': 'global-roads-expressway',
+  'Drogi/Szybkiego ruchu/Węzły i łącznice': 'global-roads-ramps',
+  'Drogi/Sieć podstawowa/Drogi krajowe': 'global-roads-primary',
+  'Drogi/Sieć podstawowa/Wojewódzkie': 'global-roads-secondary',
+  'Drogi/Sieć podstawowa/Powiatowe': 'global-roads-tertiary',
+  'Drogi/Sieć lokalna/Osiedlowe i gminne': 'global-roads-minor',
+  'Drogi/Sieć lokalna/Dojazdowe i parkingi': 'global-roads-service',
+  'Drogi/Sieć lokalna/Gruntowe': 'global-roads-track',
   'Ruch alternatywny/Drogi rowerowe': 'global-alt-cycle',
   'Ruch alternatywny/Chodniki i deptaki': 'global-alt-foot',
   'Ruch alternatywny/Kolej i tramwaje': 'global-alt-rail',
