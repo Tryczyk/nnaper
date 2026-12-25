@@ -17,3 +17,8 @@
 4. **Weryfikacja środowiska i zależności (na nowym komputerze):**
    - Po `git clone` / `git pull` zasady, stan i kontekst projektu są dostępne bezpośrednio z repozytorium.
    - Sprawdź dostępność narzędzi: `docker`, `go`, `node`, `graphify` (z `tree_sitter_sql` / `graphifyy[sql]`). Jeśli któregoś brakuje, zainstaluj je przed rozpoczęciem pracy (np. `uv tool install "graphifyy[sql]"` / `pip install "graphifyy[sql]"` lub `winget`).
+
+5. **Uruchamianie projektu („odpal projekt”):**
+   - Sprawdź, czy Docker działa (`docker info`). Jeśli nie działa — uruchom Docker Desktop (Windows: `Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"`) i odczekaj na gotowość daemona.
+   - Uruchom kontenery (`docker compose up -d`) i sprawdź gotowość serwisu.
+   - Otwórz `http://localhost:8080` w domyślnej przeglądarce systemu (Windows: `Start-Process "http://localhost:8080"`, macOS: `open "http://localhost:8080"`, Linux: `xdg-open "http://localhost:8080"`).

@@ -18,3 +18,4 @@
 - 2026-12-24: `Caddyfile.prod` ma nagłówki cache jak `Caddyfile`; Compose przekazuje `GLOBAL_*`, `APP_TIMEZONE`, `LEGAL_*`. Usunięto `AISSTREAM_API_KEY`.
 - 2026-12-24: pobieranie map w `docker-compose.yml` idzie do pliku `.part` i dopiero gotowy plik dostaje właściwą nazwę. `Caddyfile` kompresuje odpowiedzi (`zstd gzip`).
 - 2026-12-25: PostgreSQL w `docker-compose.yml` ma własne ustawienia pamięci (`POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_WORK_MEM`, `POSTGRES_RANDOM_PAGE_COST` w `.env`), dobrane dla Dockera z 8 GB. Zysk na pełnej bazie Polski niezmierzony.
+- 2026-12-25: Procedura „odpal projekt” zapisana w `AGENTS.md` i `.antigravity/rules.md`: `docker info` → w razie potrzeby start Docker Desktop i oczekiwanie na daemon → `docker compose up -d` + weryfikacja gotowości → otwarcie `http://localhost:8080` w domyślnej przeglądarce systemu.
