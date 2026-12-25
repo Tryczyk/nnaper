@@ -18,3 +18,4 @@
 - **2026-12-24:** Wyładowania z EUMETSAT (CC BY 4.0), nie z Blitzortung: ten drugi nie pozwala na użycie w innych aplikacjach.
 - **2026-12-24:** Open-Meteo jest darmowe tylko niekomercyjnie; przy zarabianiu na projekcie potrzebny płatny plan.
 - **2026-12-25:** Bez przepisywania na Rust: ciężkie części są już w C/C++ (OSRM, PostGIS), a resztę przyspieszają zmiany algorytmów w Go.
+- **2026-12-25:** Domyślny tryb deweloperski to globalny API-only (bez lokalnego PBF, PMTiles i OSRM) pod 16 GB RAM i obsługę całej Ziemi (np. Polska + Brazylia). Pełny self-hosting PBF/OSRM/Planetiler wraca na serwerze produkcyjnym przez profil Docker Compose `local-osm`.
