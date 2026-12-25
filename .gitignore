@@ -54,3 +54,6 @@ ios/App/CapApp-SPM/symlinks/
 .DS_Store
 Thumbs.db
 tests/e2e-browser/fixtures/generated/
+
+# Graf kodu (graphify)
+graphify-out/
