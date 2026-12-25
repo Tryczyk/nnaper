@@ -16,6 +16,7 @@ const SPEED_SIGNS_ID = 'Infrastruktura drogowa/Odcinkowe pomiary prędkości - z
 function shouldSkipLayer(id) {
   return (
     id === 'bg' ||
+    id.startsWith('base-') ||
     id.endsWith('-outline-line') ||
     id === SPEED_SIGNS_ID ||
     id.startsWith('sat-') ||

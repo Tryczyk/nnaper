@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { resetLayerStyle, savedLayerStyle } from '../../map/basemap-state.js';
 import {
   applySavedStyleToLayer,
   getStoredConfig,
@@ -21,7 +22,7 @@ export function StyleStudioTab({ map, initialLayerId }) {
 
   const current = catalog.find((c) => c.id === selectedId) || catalog[0] || null;
   const cfg = getStoredConfig();
-  const saved = (current && cfg.layers?.[current.id]) || {};
+  const saved = (current && savedLayerStyle(cfg.layers?.[current.id], current.id)) || {};
 
   const applyPatch = (patch) => {
     if (!current) return;
@@ -34,7 +35,9 @@ export function StyleStudioTab({ map, initialLayerId }) {
     if (!current) return;
     const next = getStoredConfig();
     if (next.layers && next.layers[current.id]) {
-      delete next.layers[current.id];
+      const rest = resetLayerStyle(next.layers[current.id], current.id);
+      if (rest) next.layers[current.id] = rest;
+      else delete next.layers[current.id];
       saveStoredConfig(next);
     }
     setTick((t) => t + 1);
@@ -57,7 +60,7 @@ export function StyleStudioTab({ map, initialLayerId }) {
       >
         {filtered.map((item) => {
           const active = item.id === current?.id;
-          const swatch = cfg.layers?.[item.id]?.color || item.defaultColor;
+          const swatch = savedLayerStyle(cfg.layers?.[item.id], item.id)?.color || item.defaultColor;
           return (
             <button
               key={item.id}

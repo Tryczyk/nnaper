@@ -19,6 +19,8 @@ import { initBadges } from './features/stats/badges.jsx';
 import { initPeriodSummary } from './features/stats/period-summary.jsx';
 import { initRefuelLog } from './features/stats/refuel-log.jsx';
 import { initRouteManager } from './features/routing/route-manager.js';
+import { BasemapControl } from './map/basemap-control.js';
+import { createBasemapController } from './map/basemap-mode.js';
 import { createGeolocationController } from './map/geolocation.js';
 import { createFogOfWarController } from './map/fog-of-war.js';
 import { createHeatmapController } from './map/heatmap.js';
@@ -78,6 +80,7 @@ async function bootstrap() {
     onToggleMeasure: () => measureManager?.toggle()
   });
   setBaseStyleRef(baseStyle);
+  map.addControl(new BasemapControl(createBasemapController(map)), 'bottom-right');
 
   const drawers = initDrawers({
     isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()),

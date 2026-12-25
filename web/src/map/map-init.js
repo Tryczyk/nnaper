@@ -5,6 +5,7 @@ import { getFetchCredentials } from '../core/api.js';
 import { GLOBAL_BASEMAP_SOURCE_ID, getApiBaseUrl } from '../core/config.js';
 import { events, EVENTS } from '../core/events.js';
 import { formatMapHash, parseMapHash } from '../core/geo.js';
+import { getBasemapMode, isCity3DWanted } from './basemap-state.js';
 import { buildMapStyle, registerInfrastructureMapIcons } from './layers.js';
 
 let protocolRegistered = false;
@@ -111,7 +112,7 @@ class MapPaletteControl {
 export function createMap({ onToggleStyleStudio, onToggleMeasure } = {}) {
   registerPmTilesProtocol();
 
-  const style = buildMapStyle();
+  const style = buildMapStyle(getBasemapMode(), { flat: !isCity3DWanted() });
   const apiBase = getApiBaseUrl();
   const credentialsMode = getFetchCredentials();
   const initialHash = typeof window !== 'undefined' ? parseMapHash(window.location.hash) : null;
@@ -126,6 +127,8 @@ export function createMap({ onToggleStyleStudio, onToggleMeasure } = {}) {
     bearing: initialHash ? initialHash.bearing : 0,
     maxPitch: 60,
     fadeDuration: 0,
+    // Gładkie krawędzie budynków; na gęstych ekranach telefonów schodków i tak nie widać.
+    canvasContextAttributes: { antialias: (window.devicePixelRatio || 1) < 1.75 },
     attributionControl: false,
     style,
     transformRequest: (url) => {

@@ -2,6 +2,8 @@ import { apiJson } from '../core/api.js';
 import { events, EVENTS } from '../core/events.js';
 import { readJSON, readString, removeKey, writeJSON, writeString } from '../core/storage.js';
 import { getActiveProfileId, getCurrentUser, isAuthenticated } from '../features/auth/session.js';
+import { getBasemapMode, hasCityBuildings, mergeLayerStyle, savedLayerStyle } from './basemap-state.js';
+import { isVectorMode, SATELLITE_LAYER_ID } from './basemap-theme.js';
 
 export const LAYER_STORAGE_KEY = 'nnaper_layer_customizations';
 export const PRESETS_STORAGE_KEY = 'nnaper_custom_layer_presets';
@@ -271,8 +273,7 @@ export function saveCustomGroupOrder(order) {
 
 export function updateLayerProperty(layerId, patch) {
   const cfg = getStoredConfig();
-  if (!cfg.layers[layerId]) cfg.layers[layerId] = {};
-  Object.assign(cfg.layers[layerId], patch);
+  cfg.layers[layerId] = mergeLayerStyle(cfg.layers[layerId], layerId, patch);
   saveStoredConfig(cfg);
   notifyConfigChanged();
 }
@@ -373,7 +374,7 @@ export function updateLineDashArray(map, layerId, isDashed, dashLen = 3, gapLen 
 export function applySavedStyleToLayer(map, layerId) {
   if (!map || !layerId || !map.getLayer?.(layerId)) return;
   const cfg = getStoredConfig();
-  const saved = cfg.layers?.[layerId];
+  const saved = savedLayerStyle(cfg.layers?.[layerId], layerId);
   if (!saved) return;
   const raw = getRawLayer(map, layerId);
   if (!raw) return;
@@ -418,8 +419,8 @@ export function applyCustomizationsToMap(map) {
   const cfg = getStoredConfig();
   let configModified = false;
 
-  if (map.getLayer('Podkłady/Satelita (Świat - ESRI)')) {
-    try { map.setLayoutProperty('Podkłady/Satelita (Świat - ESRI)', 'visibility', 'visible'); } catch {}
+  if (map.getLayer(SATELLITE_LAYER_ID)) {
+    try { map.setLayoutProperty(SATELLITE_LAYER_ID, 'visibility', isVectorMode(getBasemapMode()) ? 'none' : 'visible'); } catch {}
   }
 
   Object.keys(cfg.layers || {}).forEach((layerId) => {
@@ -428,7 +429,7 @@ export function applyCustomizationsToMap(map) {
       configModified = true;
       return;
     }
-    const saved = cfg.layers[layerId];
+    const saved = savedLayerStyle(cfg.layers[layerId], layerId);
     if (!saved) return;
 
     const layerExists = Boolean(map.getLayer(layerId));
@@ -567,7 +568,7 @@ export function applyCustomizationsToMap(map) {
   const is3DBld = Boolean(cfg.settings3D?.buildings3D);
   if (map.getLayer(BUILDINGS_3D_LAYER_ID)) {
     try {
-      const targetVis = is3DBld ? 'visible' : 'none';
+      const targetVis = is3DBld && !hasCityBuildings() ? 'visible' : 'none';
       if (map.getLayoutProperty(BUILDINGS_3D_LAYER_ID, 'visibility') !== targetVis) {
         map.setLayoutProperty(BUILDINGS_3D_LAYER_ID, 'visibility', targetVis);
       }
@@ -648,7 +649,7 @@ export function set3DBuildings(map, enabled) {
   const isEnabled = Boolean(enabled);
   update3DSettings({ buildings3D: isEnabled });
   if (map.getLayer(BUILDINGS_3D_LAYER_ID)) {
-    try { map.setLayoutProperty(BUILDINGS_3D_LAYER_ID, 'visibility', isEnabled ? 'visible' : 'none'); } catch {}
+    try { map.setLayoutProperty(BUILDINGS_3D_LAYER_ID, 'visibility', isEnabled && !hasCityBuildings() ? 'visible' : 'none'); } catch {}
   }
   sync3DButtonsUI();
 }
@@ -680,7 +681,7 @@ export function setup3DControls(map, { resetPitchOnMap3D = true } = {}) {
     const isEnabled = Boolean(getStoredConfig().settings3D?.buildings3D);
     try {
       if (map.getLayer(BUILDINGS_3D_LAYER_ID)) {
-        const targetVis = isEnabled ? 'visible' : 'none';
+        const targetVis = isEnabled && !hasCityBuildings() ? 'visible' : 'none';
         if (map.getLayoutProperty(BUILDINGS_3D_LAYER_ID, 'visibility') !== targetVis) {
           map.setLayoutProperty(BUILDINGS_3D_LAYER_ID, 'visibility', targetVis);
         }

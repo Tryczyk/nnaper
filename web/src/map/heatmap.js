@@ -2,6 +2,7 @@ import { absoluteApiUrl } from '../core/api.js';
 import { showToast } from '../core/dom.js';
 import { events, EVENTS } from '../core/events.js';
 import { getActiveProfileId, isAuthenticated } from '../features/auth/session.js';
+import { hasCityBuildings } from './basemap-state.js';
 import { applySavedStyleToLayer } from './layer-config.js';
 
 export function createHeatmapController(map, { onHeatmapDisabled, getActiveSelectedDays } = {}) {
@@ -45,9 +46,9 @@ export function createHeatmapController(map, { onHeatmapDisabled, getActiveSelec
       });
     }
 
-    const beforeLabelLayer = map.getLayer('Granice i Etykiety/Nazwy ulic')
-      ? 'Granice i Etykiety/Nazwy ulic'
-      : undefined;
+    // W mieście 3D nazwy ulic leżą pod budynkami, a mapa ciepła ma zostać nad nimi.
+    const anchor = hasCityBuildings() ? 'Granice i Etykiety/Miejscowości' : 'Granice i Etykiety/Nazwy ulic';
+    const beforeLabelLayer = map.getLayer(anchor) ? anchor : undefined;
 
     if (!map.getLayer('nnaper-heatmap-raster-layer')) {
       map.addLayer(

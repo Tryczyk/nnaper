@@ -23,6 +23,7 @@ export function isTechnicalLayerId(lid) {
   if (!lid) return true;
   if (
     lid === 'bg' ||
+    lid.startsWith('base-') ||
     lid.endsWith('-outline-line') ||
     lid.endsWith('-casing') ||
     lid.endsWith('-focus') ||

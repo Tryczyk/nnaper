@@ -55,6 +55,7 @@ Dedykowany, szeroki panel **Centrum Live** (`360 px`) z 5 sekcjami akordeonowymi
 ### 3. Strumieniowy parser GPS, Map Matching OSRM i Playback HUD
 * **Obsługiwane formaty**: `NMEA 0183` (`.txt`, `.log`, `.nmea` — `$GPRMC`, `$GPGGA`, `$GPGSV`, `$GSENSORD`), `GPX` oraz `CSV` (automatyczne wykrywanie nagłówków, UTF-8 byte-safe chunking dużych plików).
 * **Filtry jakości NMEA**: profile (Samochodowy, Rowerowy/Pieszy, Lotniczy/Dron, Ścisły/Geodezyjny, Brak filtrów, Własny).
+* **Wygląd mapy**: satelita, plan jasny lub ciemny; w planach po przybliżeniu miasto 3D (w dzień i w nocy), z przełącznikiem 2D/3D. Kształty dachów, drzewa, auta i latarnie są poglądowe.
 * **Odtwarzacz trasy (Playback)**: płynny WebGL replay, diagram G-G na offscreen canvas, profil wysokości, satelity GNSS (Skyplot / orbita MEO) oraz eksport wybranego dnia do **HTML offline**, **PNG**, **SVG**, **GIF** (kodowanie LZW w Web Workerze), **GPX**, **CSV**, **GeoJSON** i **KML**.
 
 ### 4. Statystyki odkrycia sieci drogowej (9 poziomów: Ziemia → Ulica)

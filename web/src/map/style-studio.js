@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { escapeHtml } from '../core/dom.js';
 import { renderInto } from '../core/react-root.jsx';
 import { StyleStudioTab } from '../features/panel/StyleStudioTab.jsx';
+import { resetLayerStyle, savedLayerStyle } from './basemap-state.js';
 import {
   ensureOutlineLayer,
   getLayerColor,
@@ -35,6 +36,7 @@ function isExcludedLayerId(lid) {
   return (
     !lid ||
     lid === 'bg' ||
+    lid.startsWith('base-') ||
     lid.endsWith('-outline-line') ||
     lid.endsWith('-casing') ||
     lid.endsWith('-focus') ||
@@ -320,7 +322,7 @@ export function createStyleStudioController(map, { updateTrackPaintProperty, syn
 
     const raw = getRawLayer(map, layerId) || { id: layerId, type: 'line', paint: {}, layout: {} };
     const cfg = getStoredConfig();
-    const saved = cfg.layers[layerId] || {};
+    const saved = savedLayerStyle(cfg.layers[layerId], layerId) || {};
     const lType = raw.type || 'line';
 
     const select = document.getElementById('studio-layer-select');
@@ -524,7 +526,9 @@ export function createStyleStudioController(map, { updateTrackPaintProperty, syn
 
     const cfg = getStoredConfig();
     if (cfg.layers?.[layerId]) {
-      delete cfg.layers[layerId];
+      const rest = resetLayerStyle(cfg.layers[layerId], layerId);
+      if (rest) cfg.layers[layerId] = rest;
+      else delete cfg.layers[layerId];
       saveStoredConfig(cfg);
       notifyConfigChanged();
     }
@@ -538,8 +542,8 @@ export function createStyleStudioController(map, { updateTrackPaintProperty, syn
         map.setPaintProperty(layerId, 'fill-color', defColor);
         map.setPaintProperty(layerId, 'fill-opacity', raw.paint?.['fill-opacity'] ?? 1.0);
       } else if (lType === 'line') {
-        map.setPaintProperty(layerId, 'line-color', defColor);
-        map.setPaintProperty(layerId, 'line-width', typeof raw.paint?.['line-width'] === 'number' ? raw.paint['line-width'] : 1.5);
+        map.setPaintProperty(layerId, 'line-color', raw.paint?.['line-color'] ?? defColor);
+        map.setPaintProperty(layerId, 'line-width', raw.paint?.['line-width'] ?? 1.5);
         map.setPaintProperty(layerId, 'line-opacity', raw.paint?.['line-opacity'] ?? 1.0);
         updateLineDashArray(map, layerId, Array.isArray(raw.paint?.['line-dasharray']), 3, 2);
       } else if (lType === 'circle') {

@@ -8,6 +8,7 @@ import {
   getTerrainTilesUrl,
   isGlobalHybridEnabled
 } from '../core/config.js';
+import { applyBasemapTheme } from './basemap-theme.js';
 
 function buildGlobalVectorLayers() {
   const specs = [
@@ -36,7 +37,15 @@ function buildGlobalVectorLayers() {
   });
 }
 
-export function buildMapStyle() {
+/**
+ * @param {'satellite'|'light'|'dark'} mode wygląd podkładu
+ * @param {{flat?: boolean}} [options] flat: czysty plan także z bliska, bez kolorów miasta 3D
+ */
+export function buildMapStyle(mode = 'satellite', options) {
+  return applyBasemapTheme(buildBaseStyle(), mode, options);
+}
+
+function buildBaseStyle() {
   const pmtilesUrl = getPmtilesUrl();
   const globalTilesUrl = isGlobalHybridEnabled() ? getGlobalTilesUrl() : '';
   const useOnlyGlobalBasemap = !pmtilesUrl && Boolean(globalTilesUrl);
