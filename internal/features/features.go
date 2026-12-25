@@ -110,13 +110,14 @@ func normalizedEffectiveMax(z int, userMax float64) float64 {
 	return math.Round(scaled*10) / 10
 }
 
-// heatmapColorForDensity maps smoothed density values onto a logarithmic thermal palette.
+// heatmapColorForDensity maps smoothed density values onto a logarithmic thermal palette
+// starting at pure green (#10b981) for single-pass tracks (no blue edge halo) up to red (#ef4444).
 func heatmapColorForDensity(val, maxVal float64) color.NRGBA {
-	if val <= 0.04 {
+	if val <= 0.22 {
 		return color.NRGBA{R: 0, G: 0, B: 0, A: 0}
 	}
 	if maxVal <= 1.0 {
-		return color.NRGBA{R: 16, G: 185, B: 129, A: 160}
+		return color.NRGBA{R: 16, G: 185, B: 129, A: 185}
 	}
 	if val >= maxVal {
 		return color.NRGBA{R: 239, G: 68, B: 68, A: 240}
@@ -132,29 +133,29 @@ func heatmapColorForDensity(val, maxVal float64) color.NRGBA {
 
 	var r, g, b uint8
 	switch {
-	case t < 0.22:
-		u := t / 0.22
-		r = uint8(30.0 + u*(16.0-30.0))
-		g = uint8(144.0 + u*(185.0-144.0))
-		b = uint8(255.0 + u*(129.0-255.0))
-	case t < 0.55:
-		u := (t - 0.22) / 0.33
-		r = uint8(16.0 + u*(234.0-16.0))
-		g = uint8(185.0 + u*(179.0-185.0))
-		b = uint8(129.0 + u*(8.0-129.0))
-	case t < 0.82:
-		u := (t - 0.55) / 0.27
+	case t < 0.35:
+		u := t / 0.35
+		r = uint8(16.0 + u*(34.0-16.0))
+		g = uint8(185.0 + u*(197.0-185.0))
+		b = uint8(129.0 + u*(94.0-129.0))
+	case t < 0.62:
+		u := (t - 0.35) / 0.27
+		r = uint8(34.0 + u*(234.0-34.0))
+		g = uint8(197.0 + u*(179.0-197.0))
+		b = uint8(94.0 + u*(8.0-94.0))
+	case t < 0.84:
+		u := (t - 0.62) / 0.22
 		r = uint8(234.0 + u*(249.0-234.0))
 		g = uint8(179.0 + u*(115.0-179.0))
 		b = uint8(8.0 + u*(22.0-8.0))
 	default:
-		u := (t - 0.82) / 0.18
+		u := (t - 0.84) / 0.16
 		r = uint8(249.0 + u*(239.0-249.0))
 		g = uint8(115.0 + u*(68.0-115.0))
 		b = uint8(22.0 + u*(68.0-22.0))
 	}
 
-	alpha := uint8(math.Min(240.0, 90.0+t*150.0))
+	alpha := uint8(math.Min(240.0, 120.0+t*120.0))
 	return color.NRGBA{R: r, G: g, B: b, A: alpha}
 }
 
@@ -475,15 +476,15 @@ func (s *Service) HandleGetHeatmapTile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if hasData {
-		// Peak-preserving radial Gaussian splatting (radius=4 cells ≈ 8px glow) so single-pass tracks
-		// render as a clear luminous ribbon without shrinking density by 1/4, while stitching seamlessly across tiles.
-		const sigma = 1.65
+		// Tight peak-preserving radial Gaussian splatting (sigma=1.05, r<=2.1 cells) so single-pass
+		// tracks stay crisp green along the road core without a wide blurry halo.
+		const sigma = 1.05
 		const twoSigmaSq = 2.0 * sigma * sigma
 		var kernel [2*pad + 1][2*pad + 1]float64
 		for dy := -pad; dy <= pad; dy++ {
 			for dx := -pad; dx <= pad; dx++ {
 				d2 := float64(dx*dx + dy*dy)
-				if d2 <= float64(pad*pad)+0.5 {
+				if d2 <= 4.5 {
 					kernel[dy+pad][dx+pad] = math.Exp(-d2 / twoSigmaSq)
 				}
 			}
@@ -545,7 +546,7 @@ func (s *Service) HandleGetHeatmapTile(w http.ResponseWriter, r *http.Request) {
 					(1-fx)*fy*smoothed[gy1][gx0] +
 					fx*fy*smoothed[gy1][gx1]
 
-				if val > 0.02 {
+				if val > 0.22 {
 					col := heatmapColorForDensity(val, effectiveMax)
 					if col.A > 0 {
 						img.SetNRGBA(px, py, col)
