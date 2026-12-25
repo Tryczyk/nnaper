@@ -73,9 +73,6 @@ export function createFogOfWarController(map, { getActiveSelectedDays } = {}) {
   }
 
   function getInsertBeforeLayerId() {
-    for (const candidate of ['Granice i Etykiety/Miasta', 'GPS / Ślad trasy / linie']) {
-      if (map.getLayer(candidate)) return candidate;
-    }
     return undefined;
   }
 
@@ -112,7 +109,7 @@ export function createFogOfWarController(map, { getActiveSelectedDays } = {}) {
           'source-layer': 'fog',
           paint: {
             'fill-color': '#060b17',
-            'fill-opacity': 0.76,
+            'fill-opacity': 1.0,
             'fill-antialias': false
           }
         },

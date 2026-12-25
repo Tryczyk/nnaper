@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	ZCell      = 20
-	ZChunk     = 12
+	ZCell      = 21
+	ZChunk     = 13
 	ChunkShift = ZCell - ZChunk // 8 -> 256x256 cells per chunk
 	ChunkDim   = 1 << ChunkShift
 	ChunkCells = ChunkDim * ChunkDim
