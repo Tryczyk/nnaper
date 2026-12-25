@@ -94,9 +94,9 @@ func (e *gtfsEngine) matchingFeedIDs(bbox BBox, kindFilter, operatorFilter strin
 		if !bboxIntersects(bbox, sp.BBox) {
 			continue
 		}
-		// Auto-load urban city feeds across regional viewports (<= 4.5 deg);
+		// Auto-load urban city feeds across regional and nationwide viewports (<= 12.0 deg);
 		// rail & nationwide coach/PKS feeds load at any viewport zoom.
-		if sp.Kind == "urban" && span > 4.5 && (operatorFilter == "" || operatorFilter == "all") {
+		if sp.Kind == "urban" && span > 12.0 && (operatorFilter == "" || operatorFilter == "all") {
 			continue
 		}
 		ids = append(ids, sp.ID)

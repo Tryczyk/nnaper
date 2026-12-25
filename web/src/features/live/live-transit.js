@@ -177,6 +177,7 @@ export function createTransitController({
     }
     updateTransitTelemetryUI();
     if (key === 'transit' && state.virtual) fetchUrbanTransit();
+    if (key === 'virtual' && state.transit) fetchUrbanTransit();
   }
 
   const operatorSelect = document.getElementById('live-transit-operator');

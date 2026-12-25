@@ -2,7 +2,6 @@ package live
 
 import (
 	"context"
-	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -49,16 +48,10 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	type gpsPt struct {
-		lon float64
-		lat float64
-	}
 	var (
 		wg            sync.WaitGroup
 		mu            sync.Mutex
 		allFeatures   = make([]GeoJSONFeature, 0, 512)
-		seenGPSTrips  = make(map[string]bool)
-		gpsByFeedLine = make(map[string][]gpsPt)
 		loadingFeeds  []string
 		loadedFeeds   []string
 		gpsCount      int
@@ -67,18 +60,8 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 		urbanCount    int
 	)
 
-	recordGPS := func(fid string, f GeoJSONFeature) {
+	recordGPS := func(_ string, f GeoJSONFeature) {
 		allFeatures = append(allFeatures, f)
-		if tid, _ := f.Properties["trip_id"].(string); tid != "" {
-			seenGPSTrips[fid+":"+tid] = true
-		}
-		if rt, _ := f.Properties["route"].(string); rt != "" && len(f.Geometry.Coordinates) >= 2 {
-			key := fid + ":" + strings.ToUpper(strings.TrimSpace(rt))
-			gpsByFeedLine[key] = append(gpsByFeedLine[key], gpsPt{
-				lon: f.Geometry.Coordinates[0],
-				lat: f.Geometry.Coordinates[1],
-			})
-		}
 	}
 
 	allowGPS := mode != "schedule" && kind != "rail"
@@ -225,31 +208,9 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 				}
-				if mode != "schedule" && seenGPSTrips[fid+":"+tr.ID] {
-					continue
-				}
 				feat, ok := interpolateTripAt(loaded, int32(tIdx), effNowSec, 0)
 				if !ok {
 					continue
-				}
-				// Spatial same-route deduplication against live GPS (prevents double markers
-				// when GPS trip_id format differs from GTFS, while keeping ALL non-GPS trips visible!)
-				if mode != "schedule" && len(feat.Geometry.Coordinates) >= 2 {
-					rt, _ := feat.Properties["route"].(string)
-					if nearList := gpsByFeedLine[fid+":"+strings.ToUpper(strings.TrimSpace(rt))]; len(nearList) > 0 {
-						fLon, fLat := feat.Geometry.Coordinates[0], feat.Geometry.Coordinates[1]
-						dup := false
-						for _, gp := range nearList {
-							if math.Abs(gp.lat-fLat) < 0.012 && math.Abs(gp.lon-fLon) < 0.018 &&
-								haversineKmGo(fLat, fLon, gp.lat, gp.lon) < 0.9 {
-								dup = true
-								break
-							}
-						}
-						if dup {
-							continue
-						}
-					}
 				}
 				if fid == "gdynia" {
 					if info, ok := s.lookupGdyniaRouteInfo(loaded.Routes[tr.RouteIdx].ID); ok {
@@ -263,8 +224,9 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. Apply bbox, kind, and line filters cleanly
-	filtered := make([]GeoJSONFeature, 0, len(allFeatures))
+	// 3. Apply bbox, kind, and line filters cleanly with fair per-source quotas
+	gpsFiltered := make([]GeoJSONFeature, 0, len(allFeatures)/2+1)
+	schedFiltered := make([]GeoJSONFeature, 0, len(allFeatures)/2+1)
 	for _, f := range allFeatures {
 		if len(f.Geometry.Coordinates) < 2 {
 			continue
@@ -291,18 +253,44 @@ func (s *Service) HandleTransit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if ds, _ := f.Properties["data_source"].(string); ds == "gps" {
-			gpsCount++
+			gpsFiltered = append(gpsFiltered, f)
 		} else {
-			scheduleCount++
+			schedFiltered = append(schedFiltered, f)
 		}
+	}
+
+	gpsCap := maxTransitResponse
+	schedCap := maxTransitResponse
+	if len(gpsFiltered) > 0 && len(schedFiltered) > 0 && len(gpsFiltered)+len(schedFiltered) > maxTransitResponse {
+		half := maxTransitResponse / 2
+		gpsCap = half
+		schedCap = maxTransitResponse - half
+		if len(gpsFiltered) < gpsCap {
+			schedCap += gpsCap - len(gpsFiltered)
+			gpsCap = len(gpsFiltered)
+		} else if len(schedFiltered) < schedCap {
+			gpsCap += schedCap - len(schedFiltered)
+			schedCap = len(schedFiltered)
+		}
+	}
+	if len(gpsFiltered) > gpsCap {
+		gpsFiltered = gpsFiltered[:gpsCap]
+	}
+	if len(schedFiltered) > schedCap {
+		schedFiltered = schedFiltered[:schedCap]
+	}
+
+	filtered := make([]GeoJSONFeature, 0, len(gpsFiltered)+len(schedFiltered))
+	filtered = append(filtered, gpsFiltered...)
+	filtered = append(filtered, schedFiltered...)
+	gpsCount = len(gpsFiltered)
+	scheduleCount = len(schedFiltered)
+	for _, f := range filtered {
+		vk, _ := f.Properties["vehicle_kind"].(string)
 		if strings.EqualFold(vk, "Pociąg") {
 			railCount++
 		} else {
 			urbanCount++
-		}
-		filtered = append(filtered, f)
-		if len(filtered) >= maxTransitResponse {
-			break
 		}
 	}
 

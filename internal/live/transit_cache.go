@@ -25,7 +25,7 @@ const (
 	defaultKrakowTUBusesURL = "https://gtfs.ztp.krakow.pl/TripUpdates_A.pb"
 	defaultTorunRTURL       = "https://gtfs.um.torun.pl/gtfs-rt/vehicle-positions.pb"
 	defaultLegnicaRTURL     = "https://gtfs.legnica.eu/realtime/vehicle_positions_RG.bin"
-	maxTransitResponse      = 2500
+	maxTransitResponse      = 6000
 	maxTransitStopsResponse = 900
 )
 

@@ -308,11 +308,11 @@ func TestHandleTransitMergesGPSAndNonGPSScheduleWithoutDuplicates(t *testing.T) 
 	if int(resp["gps_count"].(float64)) != 1 {
 		t.Fatalf("expected 1 GPS vehicle (line 75), got %v", resp["gps_count"])
 	}
-	if int(resp["schedule_count"].(float64)) != 1 {
-		t.Fatalf("expected 1 non-GPS scheduled vehicle (line 99), got %v", resp["schedule_count"])
+	if int(resp["schedule_count"].(float64)) != 2 {
+		t.Fatalf("expected 2 scheduled vehicles (lines 75 and 99, without deduplication), got %v", resp["schedule_count"])
 	}
-	if int(resp["count"].(float64)) != 2 {
-		t.Fatalf("expected total 2 deduplicated vehicles (1 GPS + 1 GTFS), got %v", resp["count"])
+	if int(resp["count"].(float64)) != 3 {
+		t.Fatalf("expected total 3 vehicles (1 GPS + 2 GTFS), got %v", resp["count"])
 	}
 }
 
