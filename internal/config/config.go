@@ -164,13 +164,15 @@ func LoadConfig() *Config {
 
 	uploadDir = ensureWritableDir(uploadDir, filepath.Join(os.TempDir(), "nnaper-uploads"))
 
-	osmPbfPath := os.Getenv("OSM_PBF_PATH")
+	osmPbfPath := strings.TrimSpace(os.Getenv("OSM_PBF_PATH"))
 	if osmPbfPath == "" {
-		osmFileName := filepath.Base(strings.TrimSpace(os.Getenv("OSM_FILE_NAME")))
-		if osmFileName == "" || osmFileName == "." || osmFileName == string(filepath.Separator) {
-			osmFileName = "poland.osm.pbf"
+		osmFileName := strings.TrimSpace(os.Getenv("OSM_FILE_NAME"))
+		if osmFileName != "" {
+			base := filepath.Base(osmFileName)
+			if base != "" && base != "." && base != string(filepath.Separator) {
+				osmPbfPath = filepath.Join("osm_data", base)
+			}
 		}
-		osmPbfPath = filepath.Join("osm_data", osmFileName)
 	}
 
 	osmAutoUpdate := false
@@ -254,8 +256,11 @@ func LoadConfig() *Config {
 	}
 
 	localRegionBbox := strings.TrimSpace(os.Getenv("LOCAL_REGION_BBOX"))
-	if _, ok := ParseBbox4(localRegionBbox); !ok {
-		localRegionBbox = "14.05,48.95,24.20,54.90"
+	if localRegionBbox != "" {
+		if _, ok := ParseBbox4(localRegionBbox); !ok {
+			log.Printf("[CONFIG WARNING] Nieprawidłowa wartość LOCAL_REGION_BBOX=%q — pomijam lokalny bbox (tryb globalny)", localRegionBbox)
+			localRegionBbox = ""
+		}
 	}
 
 	logFormat := strings.ToLower(strings.TrimSpace(os.Getenv("LOG_FORMAT")))

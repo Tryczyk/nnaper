@@ -94,18 +94,20 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 			bboxPts = append(bboxPts, req.Points[len(req.Points)-1])
 		}
 
-		g, err := s.loadSubgraphFromDBWithScale(ctx, userID, req.ProfileID, bboxPts, req.AvoidPoints, 1.0)
-		if err != nil {
-			log.Printf("[ROUTING] AutoRoute loadSubgraphFromDB error: %v — fallback do waypointów OSRM", err)
-		} else if len(g.Edges) == 0 {
-			log.Printf("[ROUTING] AutoRoute pusty podgraf — fallback do waypointów OSRM")
-		} else {
-			if resp, ok := g.buildIntelligentAutoRoute(req, targetKM); ok {
-				resp.Source = "local_graph"
-				httpx.WriteJSON(w, http.StatusOK, resp)
-				return
+		if s.allPointsInLocalRegion(req.Points) {
+			g, err := s.loadSubgraphFromDBWithScale(ctx, userID, req.ProfileID, bboxPts, req.AvoidPoints, 1.0)
+			if err != nil {
+				log.Printf("[ROUTING] AutoRoute loadSubgraphFromDB error: %v — fallback do waypointów OSRM", err)
+			} else if len(g.Edges) == 0 {
+				log.Printf("[ROUTING] AutoRoute pusty podgraf — fallback do waypointów OSRM")
+			} else {
+				if resp, ok := g.buildIntelligentAutoRoute(req, targetKM); ok {
+					resp.Source = "local_graph"
+					httpx.WriteJSON(w, http.StatusOK, resp)
+					return
+				}
+				log.Printf("[ROUTING] AutoRoute buildIntelligentAutoRoute nie znalazł trasy (%d krawędzi) — fallback do OSRM", len(g.Edges))
 			}
-			log.Printf("[ROUTING] AutoRoute buildIntelligentAutoRoute nie znalazł trasy (%d krawędzi) — fallback do OSRM", len(g.Edges))
 		}
 		req.Points = s.generateAutoWaypointsFallback(req)
 	}
@@ -142,7 +144,7 @@ func (s *Service) HandlePlanRoute(w http.ResponseWriter, r *http.Request) {
 
 	resp := s.planWithFallback(ctx, req)
 	if req.AutoGenerate && req.PreferNewRoads {
-		resp.Warnings = append(resp.Warnings, "Nie udało się ułożyć pętli przez nowe drogi, więc trasa ich nie uwzględnia.")
+		resp.Warnings = append(resp.Warnings, "Tryb „Zabierz mnie w nieznane” (pętla przez nowe drogi) wymaga trybu lokalnego/produkcyjnego z grafem OSM.")
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }

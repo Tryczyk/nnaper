@@ -80,9 +80,8 @@ func main() {
 	routingService := routing.NewService(database.Pool, cfg.OSRMURL)
 	osmService := osm.NewService(database.Pool)
 	if cfg.GlobalHybridEnabled {
-		if bbox, ok := config.ParseBbox4(cfg.LocalRegionBbox); ok {
-			routingService.ConfigureGlobalFallback(cfg.GlobalOSRMURL, bbox)
-		}
+		bbox, _ := config.ParseBbox4(cfg.LocalRegionBbox)
+		routingService.ConfigureGlobalFallback(cfg.GlobalOSRMURL, bbox)
 		osmService.ConfigureGlobalGeocoder(cfg.GlobalGeocoderURL)
 	}
 
@@ -124,13 +123,17 @@ func main() {
 	var bgWG sync.WaitGroup
 
 	// Asynchroniczne indeksowanie pliku .osm.pbf (infrastruktura, POI, adresy offline, graf dróg, granice)
-	bgWG.Add(1)
-	go func() {
-		defer bgWG.Done()
-		if err := osm.EnsureIndexed(ctx, database.Pool, cfg.OSMPBFPath, invalidateOSMCaches); err != nil {
-			log.Printf("[NNAPER OSM WARNING] Indeksowanie PBF: %v\n", err)
-		}
-	}()
+	if cfg.OSMPBFPath != "" {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			if err := osm.EnsureIndexed(ctx, database.Pool, cfg.OSMPBFPath, invalidateOSMCaches); err != nil {
+				log.Printf("[NNAPER OSM WARNING] Indeksowanie PBF: %v\n", err)
+			}
+		}()
+	} else {
+		log.Println("[NNAPER OSM] Tryb API-only (brak OSM_FILE_NAME/OSM_PBF_PATH) — pomijam indeksowanie PBF.")
+	}
 
 	// Inicjalizacja bazy CANARD (fotoradary, OPP, RedLight) oraz opcjonalna synchronizacja Overpass w tle
 	canardService.StartAutoSync(ctx, cfg.CanardAutoSync)

@@ -45,8 +45,13 @@ func findClosestLegIndex(points [][2]float64, ap AvoidPoint) int {
 }
 
 func (s *Service) allPointsInLocalRegion(pts [][2]float64) bool {
-	if !s.hasGlobalBbox || len(pts) == 0 {
+	if len(pts) == 0 {
 		return true
+	}
+	if !s.hasGlobalBbox {
+		// Gdy globalny OSRM jest skonfigurowany bez lokalnego bboxa (tryb API-only),
+		// wszystkie zapytania kierujemy bezpośrednio do globalnego API.
+		return s.globalOSRMURL == ""
 	}
 	for _, p := range pts {
 		if p[0] < s.globalBbox[0] || p[0] > s.globalBbox[2] || p[1] < s.globalBbox[1] || p[1] > s.globalBbox[3] {
@@ -135,8 +140,13 @@ func (s *Service) planOSRMWithAvoid(ctx context.Context, req RoutePlanRequest, q
 	if finalViolations > 0 {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("Trasa OSRM narusza %d stref(y) unikania.", finalViolations))
 	}
-	if req.Preferences.AvoidHighways || req.Preferences.AvoidTraversed || req.Preferences.AversionTraversed > 0 || req.Preferences.AversionSpeedBumps > 0 {
-		resp.Warnings = append(resp.Warnings, "Trasa wyznaczona silnikiem zapasowym OSRM — preferencje nawierzchni/odkrywania mogły zostać pominięte.")
+	if req.Preferences.AvoidHighways || req.Preferences.AvoidTraversed || req.Preferences.AversionTraversed > 0 ||
+		req.Preferences.AversionSpeedBumps > 0 || req.Preferences.AversionIntersections > 0 ||
+		req.Preferences.AversionCrossings > 0 || req.Preferences.AversionRoundabouts > 0 ||
+		req.Preferences.AversionTrafficSignals > 0 || req.Preferences.AvoidBelowSpeed ||
+		req.Preferences.AvoidAboveSpeed || req.Preferences.AversionBelowSpeed > 0 ||
+		req.Preferences.AversionAboveSpeed > 0 {
+		resp.Warnings = append(resp.Warnings, "Tryb API-only (OSRM): wagi krawędzi, przeszkody, zakazy skrętu i unikanie przebytych dróg wymagają trybu lokalnego/produkcyjnego.")
 	}
 	return resp, true
 }
