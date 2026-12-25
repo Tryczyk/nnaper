@@ -718,6 +718,14 @@ paths:
         '200':
           description: Metadane obiektu POI
 
+  /api/osm/layers-catalog:
+    get:
+      tags: [Routing]
+      summary: Katalog klas POI, infrastruktury i dróg obecnych w bazie OSM (z cache)
+      responses:
+        '200':
+          description: Katalog warstw OSM (pois, infrastructure, highways)
+
   /api/osm/update/status:
     get:
       tags: [Health]
