@@ -3,15 +3,16 @@ services:
     image: postgis/postgis:16-3.4
     container_name: nnaper_db
     shm_size: 1gb
-    # Domyślne ustawienia obrazu (128 MB bufora, koszty jak dla dysku talerzowego) są za małe na mapę Polski.
+    # Domyślne ustawienia pod tryb API-only (lekki dev na 16 GB RAM).
+    # Dla lokalnego PBF Polski ustaw w .env np. 1GB / 3GB / 16MB.
     command:
       - postgres
       - -c
-      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-1GB}
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
       - -c
-      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-3GB}
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-1GB}
       - -c
-      - work_mem=${POSTGRES_WORK_MEM:-16MB}
+      - work_mem=${POSTGRES_WORK_MEM:-8MB}
       - -c
       - maintenance_work_mem=256MB
       - -c
@@ -53,8 +54,9 @@ services:
       - ADMIN_BOOTSTRAP_USERNAME=${ADMIN_BOOTSTRAP_USERNAME:-}
       - SESSION_TTL_DAYS=${SESSION_TTL_DAYS:-30}
       - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-100}
-      - OSRM_URL=http://osrm:5000
-      - OSM_PBF_PATH=/app/osm_data/${OSM_FILE_NAME:-poland.osm.pbf}
+      - OSRM_URL=${OSRM_URL:-https://router.project-osrm.org}
+      - OSM_FILE_NAME=${OSM_FILE_NAME:-}
+      - OSM_PBF_PATH=${OSM_PBF_PATH:-}
       - OSM_AUTO_UPDATE=${OSM_AUTO_UPDATE:-false}
       - OSM_AUTO_UPDATE_ENABLED=${OSM_AUTO_UPDATE_ENABLED:-false}
       - OSM_PREFERRED_HOUR=${OSM_PREFERRED_HOUR:-3}
@@ -66,18 +68,15 @@ services:
       - GLOBAL_HYBRID_ENABLED=${GLOBAL_HYBRID_ENABLED:-true}
       - GLOBAL_GEOCODER_URL=${GLOBAL_GEOCODER_URL:-https://photon.komoot.io}
       - GLOBAL_OSRM_URL=${GLOBAL_OSRM_URL:-https://router.project-osrm.org}
-      - LOCAL_REGION_BBOX=${LOCAL_REGION_BBOX:-14.05,48.95,24.20,54.90}
+      - LOCAL_REGION_BBOX=${LOCAL_REGION_BBOX:-}
       - PORT=8000
     depends_on:
       db:
         condition: service_healthy
-      osrm:
-        condition: service_healthy
-      tiles-downloader:
-        condition: service_completed_successfully
     restart: unless-stopped
 
   osrm:
+    profiles: ["local-osm"]
     image: ghcr.io/project-osrm/osrm-backend@sha256:55dbfd47d984c2cacd64e32901b4321c86b5ec761438e69aa053dc78698a786f # v26.10.0-amd64-debian
     container_name: nnaper_osrm
     volumes:
@@ -101,13 +100,14 @@ services:
     restart: unless-stopped
 
   tiles-downloader:
+    profiles: ["local-osm"]
     image: alpine:3.21
     container_name: nnaper_downloader
     volumes:
       - ./osm_data:/data
     environment:
       - OSM_FILE_NAME=${OSM_FILE_NAME:-poland.osm.pbf}
-      - PMTILES_FILE=${PMTILES_FILE:-poland.pmtiles}
+      - PMTILES_FILE=${PMTILES_FILE:-}
       - OSM_DOWNLOAD_BASE_URL=${OSM_DOWNLOAD_BASE_URL:-https://download.geofabrik.de/europe}
     entrypoint: ["/bin/sh", "-c"]
     command: >
@@ -123,6 +123,7 @@ services:
        }"
 
   tiles-generator:
+    profiles: ["local-osm"]
     image: ghcr.io/onthegomap/planetiler:latest
     container_name: nnaper_planetiler
     depends_on:
@@ -131,7 +132,7 @@ services:
     environment:
       - JAVA_OPTS=${PLANETILER_JAVA_OPTS:--Xmx3g}
       - OSM_FILE_NAME=${OSM_FILE_NAME:-poland.osm.pbf}
-      - PMTILES_FILE=${PMTILES_FILE:-poland.pmtiles}
+      - PMTILES_FILE=${PMTILES_FILE:-}
       - PMTILES_REBUILD_IF_STALE=${PMTILES_REBUILD_IF_STALE:-false}
     volumes:
       - ./osm_data:/data
@@ -164,8 +165,6 @@ services:
     depends_on:
       api:
         condition: service_healthy
-      tiles-generator:
-        condition: service_completed_successfully
     ports:
       - "${TILES_PORT:-8080}:8080"
     volumes:
@@ -179,7 +178,7 @@ services:
       - PHOTON_URL=${PHOTON_URL:-/api/geocode}
       - PHOTON_BBOX=${PHOTON_BBOX:-}
       - PHOTON_SEARCH_LIMIT=${PHOTON_SEARCH_LIMIT:-50}
-      - PMTILES_FILE=${PMTILES_FILE:-poland.pmtiles}
+      - PMTILES_FILE=${PMTILES_FILE:-}
       - GLOBAL_HYBRID_ENABLED=${GLOBAL_HYBRID_ENABLED:-true}
       - GLOBAL_TILES_URL=${GLOBAL_TILES_URL:-https://tiles.openfreemap.org/planet}
       - LEGAL_OPERATOR_NAME=${LEGAL_OPERATOR_NAME:-}
