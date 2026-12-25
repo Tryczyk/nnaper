@@ -38,9 +38,10 @@ type Service struct {
 	osmData *OSMRoadData
 	osmSF   singleflight.Group
 
-	scopeSF   singleflight.Group
-	snapCache *cache.LRU[*GridSnapshot]
-	tileCache *cache.LRU[[]byte]
+	scopeSF    singleflight.Group
+	snapCache  *cache.LRU[*GridSnapshot]
+	statsCache *cache.LRU[*Stats]
+	tileCache  *cache.LRU[[]byte]
 }
 
 func NewService(pool *pgxpool.Pool) *Service {
@@ -52,10 +53,21 @@ func NewService(pool *pgxpool.Pool) *Service {
 			}
 			return int64(len(g.Chunks))*int64(ChunkBytes*2+64) + 128
 		}),
+		statsCache: cache.NewLRU[*Stats](64, 1<<20, 10*time.Minute, func(_ *Stats) int64 {
+			return 128
+		}),
 		tileCache: cache.NewLRU[[]byte](8192, 64<<20, 10*time.Minute, func(b []byte) int64 {
 			return int64(len(b)) + 48
 		}),
 	}
+}
+
+// WarmUp asynchronously preloads OSM road data in the background on startup.
+func (s *Service) WarmUp(ctx context.Context) {
+	if s == nil || s.pool == nil {
+		return
+	}
+	_, _ = s.ensureOSMData(ctx)
 }
 
 func (s *Service) InvalidateUser(userID string) {
@@ -64,6 +76,7 @@ func (s *Service) InvalidateUser(userID string) {
 	}
 	prefix := "u:" + userID + "|"
 	s.snapCache.InvalidatePrefix(prefix)
+	s.statsCache.InvalidatePrefix(prefix)
 	s.tileCache.InvalidatePrefix(prefix)
 }
 
@@ -75,6 +88,7 @@ func (s *Service) InvalidateOSM() {
 	s.osmData = nil
 	s.osmMu.Unlock()
 	s.snapCache.Clear()
+	s.statsCache.Clear()
 	s.tileCache.Clear()
 }
 
@@ -152,12 +166,16 @@ func (s *Service) GetTilePNG(ctx context.Context, userID, profileID, daysRaw str
 
 // GetStats returns discovered cell counts and geodesic km² areas.
 func (s *Service) GetStats(ctx context.Context, userID, profileID, daysRaw string) (*Stats, error) {
+	statsKey := fmt.Sprintf("u:%s|stats|%s|%s", userID, profileID, normalizeDaysMode(daysRaw))
+	if cached, ok := s.statsCache.Get(statsKey); ok {
+		return cached, nil
+	}
 	snap, err := s.GetSnapshot(ctx, userID, profileID, daysRaw)
 	if err != nil {
 		return nil, err
 	}
 	round2 := func(v float64) float64 { return math.Round(v*100) / 100 }
-	return &Stats{
+	st := &Stats{
 		CellSizeM:            math.Round(NominalCellSizeMeters(54.40)*10) / 10,
 		RouteCells:           snap.RouteCells,
 		EnclosedCells:        snap.EncloseCells,
@@ -165,7 +183,9 @@ func (s *Service) GetStats(ctx context.Context, userID, profileID, daysRaw strin
 		RouteAreaKm2:         round2(snap.RouteKm2),
 		EnclosedAreaKm2:      round2(snap.EnclosedKm2),
 		TotalAreaKm2:         round2(snap.RouteKm2 + snap.EnclosedKm2),
-	}, nil
+	}
+	s.statsCache.Set(statsKey, st)
+	return st, nil
 }
 
 // GetSnapshot loads or incrementally updates the discovery grid snapshot.
@@ -216,26 +236,30 @@ func normalizeDaysMode(raw string) string {
 }
 
 func (s *Service) ensureScopeSnapshot(ctx context.Context, userID, profileID, snapKey string) (*GridSnapshot, error) {
-	osmData, err := s.ensureOSMData(ctx)
-	if err != nil {
-		return nil, err
-	}
+	// Fast path: check lightweight OSM signature before loading full OSM road graph into memory.
+	osmSig, sigErr := queryOSMSignature(ctx, s.pool)
 
 	if profileID != "" {
-		fresh, err := s.isProfileGridClean(ctx, profileID, osmData.Signature)
-		if err != nil {
-			return nil, err
-		}
-		if fresh {
-			if cached, ok := s.snapCache.Get(snapKey); ok {
-				return cached, nil
-			}
-			snap, err := s.loadScopeChunksFromDB(ctx, "profile_discovery_grid_chunks", "profile_id", profileID)
+		if sigErr == nil {
+			fresh, err := s.isProfileGridClean(ctx, profileID, osmSig)
 			if err != nil {
 				return nil, err
 			}
-			s.snapCache.Set(snapKey, snap)
-			return snap, nil
+			if fresh {
+				if cached, ok := s.snapCache.Get(snapKey); ok {
+					return cached, nil
+				}
+				snap, err := s.loadScopeChunksFromDB(ctx, "profile_discovery_grid_chunks", "profile_id", profileID)
+				if err != nil {
+					return nil, err
+				}
+				s.snapCache.Set(snapKey, snap)
+				return snap, nil
+			}
+		}
+		osmData, err := s.ensureOSMData(ctx)
+		if err != nil {
+			return nil, err
 		}
 		snap, err := s.syncProfileGrid(ctx, profileID, osmData)
 		if err != nil {
@@ -249,18 +273,19 @@ func (s *Service) ensureScopeSnapshot(ctx context.Context, userID, profileID, sn
 	if err != nil {
 		return nil, err
 	}
-	anyProfileUpdated := false
-	for _, pID := range profileIDs {
-		clean, err := s.isProfileGridClean(ctx, pID, osmData.Signature)
-		if err != nil {
-			return nil, err
-		}
-		if !clean {
-			if _, err := s.syncProfileGrid(ctx, pID, osmData); err != nil {
+	var dirtyProfiles []string
+	if sigErr == nil {
+		for _, pID := range profileIDs {
+			clean, err := s.isProfileGridClean(ctx, pID, osmSig)
+			if err != nil {
 				return nil, err
 			}
-			anyProfileUpdated = true
+			if !clean {
+				dirtyProfiles = append(dirtyProfiles, pID)
+			}
 		}
+	} else {
+		dirtyProfiles = profileIDs
 	}
 
 	var userNeedsRebuild bool
@@ -274,7 +299,7 @@ func (s *Service) ensureScopeSnapshot(ctx context.Context, userID, profileID, sn
 		userNeedsRebuild = true
 	}
 
-	if !anyProfileUpdated && !userNeedsRebuild && userOSMSig == osmData.Signature {
+	if sigErr == nil && len(dirtyProfiles) == 0 && !userNeedsRebuild && userOSMSig == osmSig {
 		if cached, ok := s.snapCache.Get(snapKey); ok {
 			return cached, nil
 		}
@@ -284,6 +309,16 @@ func (s *Service) ensureScopeSnapshot(ctx context.Context, userID, profileID, sn
 		}
 		s.snapCache.Set(snapKey, snap)
 		return snap, nil
+	}
+
+	osmData, err := s.ensureOSMData(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, pID := range dirtyProfiles {
+		if _, err := s.syncProfileGrid(ctx, pID, osmData); err != nil {
+			return nil, err
+		}
 	}
 
 	snap, err := s.rebuildUserUnionGrid(ctx, userID, osmData)

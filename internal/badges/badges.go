@@ -3,6 +3,9 @@
 package badges
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -11,14 +14,25 @@ import (
 
 	"nnaper/internal/apptz"
 	"nnaper/internal/auth"
+	"nnaper/internal/cache"
 	"nnaper/internal/discovery"
 	"nnaper/internal/httpx"
 	"nnaper/internal/osm"
 )
 
-type Service struct{ pool *pgxpool.Pool }
+type Service struct {
+	pool  *pgxpool.Pool
+	cache *cache.LRU[Response]
+}
 
-func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
+func NewService(pool *pgxpool.Pool) *Service {
+	return &Service{
+		pool: pool,
+		cache: cache.NewLRU[Response](128, 4<<20, 2*time.Minute, func(_ Response) int64 {
+			return 2048
+		}),
+	}
+}
 
 // Badge is one ladder of thresholds. Goal is the next threshold, nil once all are reached.
 type Badge struct {
@@ -176,7 +190,29 @@ func (s *Service) HandleBadges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func(err error) {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return
+		}
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd obliczania odznak.", err)
+	}
+
+	mapIndexing := osm.IsBoundariesIndexing()
+	var epochCount int64
+	var latestEpochTS string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(MAX(e.timestamp)::text, '')
+		FROM epochs e
+		JOIN profiles p ON p.profile_id = e.profile_id
+		WHERE p.user_id = $1::uuid`, userID).Scan(&epochCount, &latestEpochTS); err != nil {
+		fail(err)
+		return
+	}
+	cacheKey := fmt.Sprintf("%s|%d|%s|%v", userID, epochCount, latestEpochTS, mapIndexing)
+	if s.cache != nil {
+		if cached, ok := s.cache.Get(cacheKey); ok {
+			httpx.WriteJSON(w, http.StatusOK, cached)
+			return
+		}
 	}
 
 	rows, err := s.pool.Query(ctx, daysSQL, userID)
@@ -237,5 +273,8 @@ func (s *Service) HandleBadges(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Badges = append(resp.Badges,
 		newBadge("drive_streak", float64(resp.DriveStreak.Longest)), newBadge("new_road_streak", float64(resp.NewRoadsStreak.Longest)))
+	if s.cache != nil {
+		s.cache.Set(cacheKey, resp)
+	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }

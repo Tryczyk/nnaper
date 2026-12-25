@@ -65,7 +65,7 @@ export async function apiFetch(path, options = {}) {
   const {
     json,
     skipAuthEvent = false,
-    timeoutMs = 15000,
+    timeoutMs = 30000,
     headers: customHeaders = {},
     method: rawMethod = 'GET',
     signal: externalSignal,

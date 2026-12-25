@@ -57,6 +57,7 @@ export function createFogOfWarController(map, { getActiveSelectedDays } = {}) {
       const data = await apiJson(`/api/fog/stats?${buildFogQueryParams().toString()}`, {
         method: 'GET',
         signal: statsAbort.signal,
+        timeoutMs: 45000,
         skipAuthEvent: true
       });
       if (!active) return;

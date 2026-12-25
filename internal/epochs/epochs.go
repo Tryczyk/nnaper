@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"nnaper/internal/auth"
+	"nnaper/internal/cache"
 	"nnaper/internal/discovery"
 	"nnaper/internal/httpx"
 	"nnaper/internal/tiles"
@@ -24,6 +25,7 @@ type Service struct {
 	pool              *pgxpool.Pool
 	tiles             *tiles.Service
 	onUserDataChanged func(userID string)
+	summaryCache      *cache.LRU[periodSummary]
 }
 
 func NewService(pool *pgxpool.Pool, tilesService *tiles.Service, onUserDataChanged ...func(userID string)) *Service {
@@ -33,6 +35,9 @@ func NewService(pool *pgxpool.Pool, tilesService *tiles.Service, onUserDataChang
 	}
 	return &Service{
 		pool:              pool,
+		summaryCache: cache.NewLRU[periodSummary](128, 4<<20, 2*time.Minute, func(_ periodSummary) int64 {
+			return 2048
+		}),
 		tiles:             tilesService,
 		onUserDataChanged: cb,
 	}

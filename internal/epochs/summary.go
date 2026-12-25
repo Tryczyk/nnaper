@@ -1,6 +1,9 @@
 package epochs
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -208,8 +211,34 @@ func (s *Service) HandleSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prevStart, start, end := summaryRange(period, day)
-	rows, err := s.pool.Query(ctx, summaryTripsSQL, userID, strings.ToLower(profileID), prevStart, end)
+	profileNorm := strings.ToLower(profileID)
+	var epochCount int64
+	var latestEpochTS string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(MAX(e.timestamp)::text, '')
+		FROM epochs e
+		JOIN profiles p ON p.profile_id = e.profile_id
+		WHERE p.user_id = $1::uuid AND ($2 = '' OR p.profile_id::text = $2)`,
+		userID, profileNorm).Scan(&epochCount, &latestEpochTS); err != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "Błąd obliczania podsumowania.", err)
+		return
+	}
+	cacheKey := fmt.Sprintf("%s|%s|%s|%s|%d|%s", userID, profileNorm, period, start.Format(time.DateOnly), epochCount, latestEpochTS)
+	if s.summaryCache != nil {
+		if cached, ok := s.summaryCache.Get(cacheKey); ok {
+			httpx.WriteJSON(w, http.StatusOK, cached)
+			return
+		}
+	}
+
+	rows, err := s.pool.Query(ctx, summaryTripsSQL, userID, profileNorm, prevStart, end)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return
+		}
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd obliczania podsumowania.", err)
 		return
 	}
@@ -219,8 +248,15 @@ func (s *Service) HandleSummary(w http.ResponseWriter, r *http.Request) {
 		return t, err
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return
+		}
 		httpx.WriteError(w, http.StatusInternalServerError, "Błąd obliczania podsumowania.", err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, buildSummary(period, prevStart, start, end, now, trips))
+	out := buildSummary(period, prevStart, start, end, now, trips)
+	if s.summaryCache != nil {
+		s.summaryCache.Set(cacheKey, out)
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }

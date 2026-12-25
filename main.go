@@ -77,6 +77,7 @@ func main() {
 	featuresService := features.NewService(database.Pool)
 	fogGridService := foggrid.NewService(database.Pool)
 	featuresService.SetFogGrid(fogGridService)
+	go fogGridService.WarmUp(context.Background())
 	routingService := routing.NewService(database.Pool, cfg.OSRMURL)
 	osmService := osm.NewService(database.Pool)
 	if cfg.GlobalHybridEnabled {
