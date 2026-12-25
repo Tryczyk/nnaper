@@ -10,7 +10,7 @@ const DEFAULT_CONFIG = Object.freeze({
   PHOTON_URL: '/api/geocode',
   PHOTON_BBOX: '',
   PHOTON_SEARCH_LIMIT: 50,
-  PMTILES_FILE: 'poland.pmtiles',
+  PMTILES_FILE: '',
   GLOBAL_HYBRID_ENABLED: true,
   GLOBAL_TILES_URL: 'https://tiles.openfreemap.org/planet',
   GLYPHS_URL: '/glyphs/{fontstack}/{range}.pbf',
@@ -63,7 +63,8 @@ export function getTilesBaseUrl() {
 
 export function getPmtilesUrl() {
   const cfg = getRuntimeConfig();
-  const file = String(cfg.PMTILES_FILE || DEFAULT_CONFIG.PMTILES_FILE).replace(/^\/+/, '');
+  const file = String(cfg.PMTILES_FILE ?? DEFAULT_CONFIG.PMTILES_FILE).trim().replace(/^\/+/, '');
+  if (!file) return '';
   return `pmtiles://${getTilesBaseUrl()}/osm_data/${file}`;
 }
 

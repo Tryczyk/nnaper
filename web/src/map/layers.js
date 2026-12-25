@@ -32,14 +32,16 @@ function buildGlobalVectorLayers() {
 }
 
 export function buildMapStyle() {
+  const pmtilesUrl = getPmtilesUrl();
   const globalTilesUrl = isGlobalHybridEnabled() ? getGlobalTilesUrl() : '';
-  const globalLayers = globalTilesUrl ? buildGlobalVectorLayers() : [];
+  const useOnlyGlobalBasemap = !pmtilesUrl && Boolean(globalTilesUrl);
+  const globalLayers = (!useOnlyGlobalBasemap && globalTilesUrl) ? buildGlobalVectorLayers() : [];
   const sources = {
     [BASEMAP_SOURCE_ID]: {
       type: 'vector',
-      url: getPmtilesUrl()
+      url: pmtilesUrl || globalTilesUrl
     },
-    ...(globalTilesUrl
+    ...(!useOnlyGlobalBasemap && globalTilesUrl
       ? {
           [GLOBAL_BASEMAP_SOURCE_ID]: {
             type: 'vector',
