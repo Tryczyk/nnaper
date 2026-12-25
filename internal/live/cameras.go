@@ -135,7 +135,7 @@ func (s *Service) HandleCameras(w http.ResponseWriter, r *http.Request) {
 		matched = append(matched, scoredCam{cam: c, dist: d})
 	}
 
-	const maxCams = 600
+	const maxCams = 1500
 	if len(matched) > maxCams {
 		sort.Slice(matched, func(i, j int) bool { return matched[i].dist < matched[j].dist })
 		matched = matched[:maxCams]
@@ -701,13 +701,20 @@ func resolveOSMWebcamPreview(webcamURL, websiteURL string) (imageURL, embedURL, 
 				return "", embed, name, "Nadmorski24 (Live)", raw
 			}
 		}
-		// 4. g0.ipcamlive.com/player/player.php?alias=<ALIAS>
-		if host == "g0.ipcamlive.com" && strings.HasPrefix(u.Path, "/player/player.php") {
+		// 4. g0..g9.ipcamlive.com/player/player.php?alias=<ALIAS>
+		if (host == "ipcamlive.com" || strings.HasSuffix(host, ".ipcamlive.com")) && strings.HasPrefix(u.Path, "/player/player.php") {
 			alias := strings.TrimSpace(u.Query().Get("alias"))
 			if reIPCamAlias.MatchString(alias) {
-				embed := "https://g0.ipcamlive.com/player/player.php?alias=" + alias
+				embed := "https://" + host + "/player/player.php?alias=" + alias
 				return "", embed, "", "IPCamLive (Live)", embed
 			}
+		}
+		// 5. Direct HTTPS snapshot image from allowlisted hosts (.jpg/.jpeg/.png)
+		lowerPath := strings.ToLower(u.Path)
+		if u.Scheme == "https" &&
+			(strings.HasSuffix(lowerPath, ".jpg") || strings.HasSuffix(lowerPath, ".jpeg") || strings.HasSuffix(lowerPath, ".png")) &&
+			isAllowedCameraImageURL(raw, nil) {
+			return raw, "", "", "OpenStreetMap (" + host + ")", raw
 		}
 	}
 	return "", "", "", "", ""
@@ -727,7 +734,7 @@ func (s *Service) fetchOSMWebcams(ctx context.Context) []cameraEntry {
 		       COALESCE(tags->>'note:pl', tags->>'note', '')
 		FROM osm_infrastructure
 		WHERE category = 'webcam'
-		LIMIT 500
+		LIMIT 5000
 	`)
 	if err != nil {
 		return nil
