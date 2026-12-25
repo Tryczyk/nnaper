@@ -10,7 +10,12 @@ const POI_LAYERS_ONLY = [
   'Punkty POI/Miejsca kultu',
   'Punkty POI/Gastronomia',
   'Punkty POI/Opieka zdrowotna',
-  'Punkty POI/Sklepy i usługi'
+  'Punkty POI/Sklepy i usługi',
+  'Punkty POI/Kultura i rozrywka',
+  'Punkty POI/Edukacja',
+  'Punkty POI/Paliwo i ładowarki EV',
+  'Punkty POI/Turystyka i noclegi',
+  'Punkty POI/Pozostałe (OSM)'
 ];
 
 const ENFORCEMENT_LAYERS = [
@@ -71,10 +76,18 @@ const CATEGORY_PL_LABELS = {
   car_repair: 'Warsztat samochodowy',
   car_wash: 'Myjnia',
   fuel: 'Stacja paliw',
+  charging_station: 'Stacja ładowania EV',
+  school: 'Szkoła',
+  university: 'Uczelnia',
+  college: 'Szkoła wyższa',
+  kindergarten: 'Przedszkole',
   bank: 'Bank',
   atm: 'Bankomat',
   post_office: 'Poczta',
   hotel: 'Hotel',
+  motel: 'Motel',
+  hostel: 'Hostel',
+  camp_site: 'Kemping',
   guest_house: 'Pensjonat'
 };
 

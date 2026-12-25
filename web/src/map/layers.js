@@ -252,6 +252,86 @@ export function buildMapStyle() {
         }
       },
       {
+        id: 'Punkty POI/Kultura i rozrywka',
+        source: 'osm-pois-source',
+        'source-layer': 'osm-pois',
+        minzoom: 11,
+        filter: ['in', 'subclass', 'cinema', 'theatre', 'museum', 'library', 'arts_centre', 'gallery', 'nightclub'],
+        type: 'circle',
+        paint: {
+          'circle-color': '#a855f7',
+          'circle-radius': 4.5,
+          'circle-stroke-width': 1,
+          'circle-stroke-color': '#090d16',
+          'circle-pitch-alignment': 'map',
+          'circle-pitch-scale': 'viewport'
+        }
+      },
+      {
+        id: 'Punkty POI/Edukacja',
+        source: 'osm-pois-source',
+        'source-layer': 'osm-pois',
+        minzoom: 11,
+        filter: ['in', 'subclass', 'school', 'university', 'college', 'kindergarten'],
+        type: 'circle',
+        paint: {
+          'circle-color': '#eab308',
+          'circle-radius': 4.2,
+          'circle-stroke-width': 1,
+          'circle-stroke-color': '#090d16',
+          'circle-pitch-alignment': 'map',
+          'circle-pitch-scale': 'viewport'
+        }
+      },
+      {
+        id: 'Punkty POI/Paliwo i ładowarki EV',
+        source: 'osm-pois-source',
+        'source-layer': 'osm-pois',
+        minzoom: 11,
+        filter: ['in', 'subclass', 'fuel', 'charging_station', 'car_wash'],
+        type: 'circle',
+        paint: {
+          'circle-color': '#22c55e',
+          'circle-radius': 4.6,
+          'circle-stroke-width': 1,
+          'circle-stroke-color': '#090d16',
+          'circle-pitch-alignment': 'map',
+          'circle-pitch-scale': 'viewport'
+        }
+      },
+      {
+        id: 'Punkty POI/Turystyka i noclegi',
+        source: 'osm-pois-source',
+        'source-layer': 'osm-pois',
+        minzoom: 11,
+        filter: ['in', 'subclass', 'tourism', 'hotel', 'motel', 'hostel', 'guest_house', 'camp_site', 'viewpoint', 'attraction', 'castle', 'monument', 'memorial'],
+        type: 'circle',
+        paint: {
+          'circle-color': '#f97316',
+          'circle-radius': 4.5,
+          'circle-stroke-width': 1,
+          'circle-stroke-color': '#090d16',
+          'circle-pitch-alignment': 'map',
+          'circle-pitch-scale': 'viewport'
+        }
+      },
+      {
+        id: 'Punkty POI/Pozostałe (OSM)',
+        source: 'osm-pois-source',
+        'source-layer': 'osm-pois',
+        minzoom: 12,
+        filter: ['!in', 'subclass', 'cinema', 'theatre', 'museum', 'library', 'arts_centre', 'gallery', 'nightclub', 'school', 'university', 'college', 'kindergarten', 'fuel', 'charging_station', 'car_wash', 'tourism', 'hotel', 'motel', 'hostel', 'guest_house', 'camp_site', 'viewpoint', 'attraction', 'castle', 'monument', 'memorial'],
+        type: 'circle',
+        paint: {
+          'circle-color': '#94a3b8',
+          'circle-radius': 3.5,
+          'circle-stroke-width': 0.8,
+          'circle-stroke-color': '#090d16',
+          'circle-pitch-alignment': 'map',
+          'circle-pitch-scale': 'viewport'
+        }
+      },
+      {
         id: 'Infrastruktura drogowa/Odcinkowe pomiary prędkości',
         source: 'osm-infrastructure-source',
         'source-layer': 'osm-infrastructure',

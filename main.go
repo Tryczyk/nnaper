@@ -80,6 +80,7 @@ func main() {
 	go fogGridService.WarmUp(context.Background())
 	routingService := routing.NewService(database.Pool, cfg.OSRMURL)
 	osmService := osm.NewService(database.Pool)
+	go osmService.WarmUpLayersCatalog(context.Background())
 	if cfg.GlobalHybridEnabled {
 		bbox, _ := config.ParseBbox4(cfg.LocalRegionBbox)
 		routingService.ConfigureGlobalFallback(cfg.GlobalOSRMURL, bbox)
@@ -257,6 +258,7 @@ func main() {
 		api.Get("/infrastructure/{z}/{x}/{y}.pbf", osmService.HandleGetInfrastructureTile)
 		api.Get("/poi/{z}/{x}/{y}.pbf", osmService.HandleGetPOITile)
 		api.Get("/poi/details", osmService.HandleGetPOIDetails)
+		api.Get("/osm/layers-catalog", osmService.HandleGetLayersCatalog)
 
 		// Status aktualizacji OSM oraz rejestru CANARD (fotoradary, OPP, RedLight)
 		api.Get("/osm/update/status", osmUpdater.HandleGetStatus)

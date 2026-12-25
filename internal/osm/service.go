@@ -9,19 +9,139 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"nnaper/internal/httpx"
 )
 
+type CatalogEntry struct {
+	Category string `json:"category"`
+	Subclass string `json:"subclass,omitempty"`
+	Count    int64  `json:"count"`
+}
+
+type LayersCatalog struct {
+	Ready          bool           `json:"ready"`
+	UpdatedAt      string         `json:"updated_at,omitempty"`
+	POIs           []CatalogEntry `json:"pois"`
+	Infrastructure []CatalogEntry `json:"infrastructure"`
+	Highways       []CatalogEntry `json:"highways"`
+}
+
 type Service struct {
 	pool           *pgxpool.Pool
 	globalGeocoder *globalGeocoder
+	catalogMu      sync.RWMutex
+	catalog        *LayersCatalog
+	catalogLoading bool
 }
 
 func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool}
+}
+
+// WarmUpLayersCatalog builds the cached catalog of actual OSM POI, infrastructure
+// and highway classes in the background so HTTP requests never scan full tables.
+func (s *Service) WarmUpLayersCatalog(ctx context.Context) {
+	if s == nil || s.pool == nil {
+		return
+	}
+	s.catalogMu.Lock()
+	if s.catalogLoading {
+		s.catalogMu.Unlock()
+		return
+	}
+	s.catalogLoading = true
+	s.catalogMu.Unlock()
+
+	defer func() {
+		s.catalogMu.Lock()
+		s.catalogLoading = false
+		s.catalogMu.Unlock()
+	}()
+
+	runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	cat := &LayersCatalog{
+		Ready:          true,
+		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
+		POIs:           []CatalogEntry{},
+		Infrastructure: []CatalogEntry{},
+		Highways:       []CatalogEntry{},
+	}
+
+	if rows, err := s.pool.Query(runCtx, `
+		SELECT COALESCE(category, ''), COALESCE(subclass, ''), COUNT(*)
+		FROM osm_pois
+		GROUP BY 1, 2
+		ORDER BY 3 DESC
+		LIMIT 500`); err == nil {
+		for rows.Next() {
+			var e CatalogEntry
+			if rows.Scan(&e.Category, &e.Subclass, &e.Count) == nil && e.Category != "" {
+				cat.POIs = append(cat.POIs, e)
+			}
+		}
+		rows.Close()
+	}
+
+	if rows, err := s.pool.Query(runCtx, `
+		SELECT COALESCE(category, ''), COUNT(*)
+		FROM osm_infrastructure
+		GROUP BY 1
+		ORDER BY 2 DESC
+		LIMIT 200`); err == nil {
+		for rows.Next() {
+			var e CatalogEntry
+			if rows.Scan(&e.Category, &e.Count) == nil && e.Category != "" {
+				cat.Infrastructure = append(cat.Infrastructure, e)
+			}
+		}
+		rows.Close()
+	}
+
+	if rows, err := s.pool.Query(runCtx, `
+		SELECT COALESCE(highway, ''), COUNT(*)
+		FROM osm_road_edges
+		GROUP BY 1
+		ORDER BY 2 DESC
+		LIMIT 100`); err == nil {
+		for rows.Next() {
+			var e CatalogEntry
+			if rows.Scan(&e.Category, &e.Count) == nil && e.Category != "" {
+				cat.Highways = append(cat.Highways, e)
+			}
+		}
+		rows.Close()
+	}
+
+	s.catalogMu.Lock()
+	s.catalog = cat
+	s.catalogMu.Unlock()
+}
+
+// HandleGetLayersCatalog serves the cached OSM layers catalog (zero table scan on HTTP).
+func (s *Service) HandleGetLayersCatalog(w http.ResponseWriter, r *http.Request) {
+	s.catalogMu.RLock()
+	cat := s.catalog
+	s.catalogMu.RUnlock()
+
+	if cat == nil {
+		go s.WarmUpLayersCatalog(context.Background())
+		httpx.WriteJSON(w, http.StatusOK, LayersCatalog{
+			Ready:          false,
+			POIs:           []CatalogEntry{},
+			Infrastructure: []CatalogEntry{},
+			Highways:       []CatalogEntry{},
+		})
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	httpx.WriteJSON(w, http.StatusOK, cat)
 }
 
 func validTileCoords(z, x, y int) bool {
