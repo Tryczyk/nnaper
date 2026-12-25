@@ -21,4 +21,4 @@
 5. **Uruchamianie projektu („odpal projekt”):**
    - Sprawdź, czy Docker działa (`docker info`). Jeśli nie działa — uruchom Docker Desktop (Windows: `Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"`) i odczekaj na gotowość daemona.
    - Uruchom kontenery (`docker compose up -d`) i sprawdź gotowość serwisu.
-   - Otwórz `http://localhost:8080` w domyślnej przeglądarce systemu (Windows: `Start-Process "http://localhost:8080"`, macOS: `open "http://localhost:8080"`, Linux: `xdg-open "http://localhost:8080"`).
+   - Nie próbuj otwierać przeglądarki z `run_command` (terminal jest odizolowany od pulpitu). Podaj użytkownikowi klikalny link `[http://localhost:8080](http://localhost:8080)` (lub zaproponuj podgląd we wbudowanej przeglądarce `browser`).
