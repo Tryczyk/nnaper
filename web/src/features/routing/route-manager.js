@@ -3,6 +3,7 @@ import { events, EVENTS } from '../../core/events.js';
 import { readJSON, removeKey } from '../../core/storage.js';
 import { buildGoogleMapsRouteUrl, parseGoogleMapsRouteUrl } from './google-maps-url.js';
 import { createRouteAvoidControls } from './route-avoid-controls.js';
+import { mountRoutePlannerWizard } from './RoutePlannerPanel.jsx';
 import { createRouteBriefingRenderer } from './route-briefing.js';
 import {
   executeRouteCalculation,
@@ -19,6 +20,9 @@ import { mountSavedItemsPlannerUI } from './saved-items-ui.jsx';
 
 export function initRouteManager(map, { locateUserOnMap } = {}) {
   const routePlannerPanel = document.getElementById('route-planner-panel');
+  if (routePlannerPanel) {
+    mountRoutePlannerWizard(routePlannerPanel, { map, locateUserOnMap });
+  }
   const routeStartSuggestions = document.getElementById('route-start-suggestions');
   const routePlannerStops = document.getElementById('route-planner-stops');
   const routePlannerStats = document.getElementById('route-planner-stats');
