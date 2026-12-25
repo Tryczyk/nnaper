@@ -18,8 +18,6 @@ import {
 } from './session.js';
 import { renderSessions } from './settings-lists.jsx';
 
-const MIN_PASSWORD_LEN = 8;
-
 export function initSettingsModal() {
   let modal = document.getElementById('nnaper-settings-modal');
   if (!modal) {
@@ -48,14 +46,6 @@ export function initSettingsModal() {
               <label class="settings-field-label">
                 <span>Adres e-mail</span>
                 <input type="email" id="settings-email" class="settings-dark-input" placeholder="email@domena.pl" autocomplete="email" />
-              </label>
-              <label class="settings-field-label">
-                <span>Obecne hasło</span>
-                <input type="password" id="settings-current-password" class="settings-dark-input" placeholder="••••••••" autocomplete="current-password" />
-              </label>
-              <label class="settings-field-label">
-                <span>Nowe hasło</span>
-                <input type="password" id="settings-new-password" class="settings-dark-input" placeholder="Min. ${MIN_PASSWORD_LEN} znaków..." autocomplete="new-password" />
               </label>
             </div>
             <div class="settings-actions-row">
@@ -146,8 +136,6 @@ export function initSettingsModal() {
     const user = getCurrentUser();
     const uInput = modal.querySelector('#settings-username');
     const eInput = modal.querySelector('#settings-email');
-    const curPass = modal.querySelector('#settings-current-password');
-    const newPass = modal.querySelector('#settings-new-password');
     const feedback = modal.querySelector('#settings-save-feedback');
     const nativeSec = modal.querySelector('#settings-native-server-section');
     const nativeInput = modal.querySelector('#settings-native-server-url');
@@ -155,8 +143,6 @@ export function initSettingsModal() {
 
     if (uInput) uInput.value = user?.username || '';
     if (eInput) eInput.value = user?.email || '';
-    if (curPass) curPass.value = '';
-    if (newPass) newPass.value = '';
     if (feedback) feedback.textContent = '';
     if (nativeSec) {
       nativeSec.style.display = isNativePlatform() ? 'block' : 'none';
@@ -205,26 +191,13 @@ export function initSettingsModal() {
 
     const username = (modal.querySelector('#settings-username')?.value || '').trim();
     const email = (modal.querySelector('#settings-email')?.value || '').trim();
-    const currentPassword = modal.querySelector('#settings-current-password')?.value || '';
-    const newPassword = modal.querySelector('#settings-new-password')?.value || '';
-
-    if (newPassword && newPassword.length < MIN_PASSWORD_LEN) {
-      if (feedback) feedback.textContent = `Błąd: Nowe hasło musi mieć co najmniej ${MIN_PASSWORD_LEN} znaków.`;
-      return;
-    }
 
     if (feedback) feedback.textContent = 'Zapisywanie...';
     try {
       await updateAccountSettings({
         username,
-        email,
-        current_password: currentPassword,
-        new_password: newPassword
+        email
       });
-      const curPass = modal.querySelector('#settings-current-password');
-      const newPass = modal.querySelector('#settings-new-password');
-      if (curPass) curPass.value = '';
-      if (newPass) newPass.value = '';
       if (feedback) feedback.textContent = 'Zapisano zmiany konta!';
     } catch (err) {
       if (feedback) feedback.textContent = `Błąd: ${err.message || 'Nie udało się zapisać ustawień'}`;

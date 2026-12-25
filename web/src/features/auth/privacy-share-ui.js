@@ -1,3 +1,4 @@
+import { parseMapHash } from '../../core/geo.js';
 import { localDateString } from '../../core/local-date.js';
 import { apiJson } from '../../core/api.js';
 import { getActiveProfileId, isAuthenticated } from './session.js';
@@ -32,15 +33,16 @@ export function buildPrivacyAndShareSectionsHtml() {
   return `
     <div class="settings-card-section" id="settings-privacy-zones-section">
       <h4 class="settings-section-title">Strefy prywatności</h4>
-      <p class="settings-help-text">Punkty leżące w tych promieniach są wycinane z udostępnianych linków.</p>
+      <p class="settings-help-text">Strefy ukrywają np. okolicę domu lub pracy wyłącznie w publicznych linkach udostępnianych innym i rozcinają ślad wokół strefy. Nie usuwają ani nie zmieniają żadnych punktów na Twoim własnym koncie ani mapie.</p>
       <div class="settings-inline-form">
         <input type="text" id="privacy-zone-label" placeholder="Etykieta (np. Dom)" maxlength="60">
-        <input type="number" id="privacy-zone-radius" placeholder="Promień m" min="50" max="10000" value="500" step="50">
+        <input type="number" id="privacy-zone-radius" placeholder="Promień m" min="100" max="5000" value="500" step="50">
       </div>
       <div class="settings-inline-form">
         <input type="number" id="privacy-zone-lat" placeholder="Szerokość (lat)" step="0.00001">
         <input type="number" id="privacy-zone-lon" placeholder="Długość (lon)" step="0.00001">
         <button type="button" class="settings-mini-btn" id="btn-privacy-zone-geo" title="Pobierz współrzędne GPS">GPS</button>
+        <button type="button" class="settings-mini-btn" id="btn-privacy-zone-pick-map" title="Pobierz współrzędne z mapy">Wskaż na mapie</button>
       </div>
       <div class="settings-actions-row">
         <button type="button" class="settings-btn-primary" id="btn-add-privacy-zone">Dodaj strefę</button>
@@ -241,6 +243,43 @@ export function initPrivacyShareSettings(modal) {
       },
       { enableHighAccuracy: false, timeout: 5000 }
     );
+  });
+
+  modal.querySelector('#btn-privacy-zone-pick-map')?.addEventListener('click', () => {
+    const latEl = modal.querySelector('#privacy-zone-lat');
+    const lonEl = modal.querySelector('#privacy-zone-lon');
+    const mapInstance = typeof window !== 'undefined' ? window.__nnaperMap : null;
+
+    if (mapInstance && typeof mapInstance.once === 'function') {
+      modal.style.display = 'none';
+      const canvas = mapInstance.getCanvas?.();
+      const prevCursor = canvas ? canvas.style.cursor : '';
+      if (canvas) canvas.style.cursor = 'crosshair';
+      mapInstance.once('click', (e) => {
+        if (canvas) canvas.style.cursor = prevCursor;
+        if (latEl && e?.lngLat) latEl.value = e.lngLat.lat.toFixed(5);
+        if (lonEl && e?.lngLat) lonEl.value = e.lngLat.lng.toFixed(5);
+        modal.style.display = 'flex';
+        if (zonesFeedbackEl) {
+          zonesFeedbackEl.textContent = 'Pobrano współrzędne z klikniętego punktu na mapie.';
+          zonesFeedbackEl.className = 'settings-feedback is-success';
+        }
+      });
+      return;
+    }
+
+    const parsed = typeof window !== 'undefined' ? parseMapHash(window.location.hash) : null;
+    if (parsed && Number.isFinite(parsed.lat) && Number.isFinite(parsed.lng)) {
+      if (latEl) latEl.value = parsed.lat.toFixed(5);
+      if (lonEl) lonEl.value = parsed.lng.toFixed(5);
+      if (zonesFeedbackEl) {
+        zonesFeedbackEl.textContent = 'Pobrano współrzędne ze środka widoku mapy.';
+        zonesFeedbackEl.className = 'settings-feedback is-success';
+      }
+    } else if (zonesFeedbackEl) {
+      zonesFeedbackEl.textContent = 'Przesuń mapę lub użyj przycisku GPS, aby pobrać współrzędne.';
+      zonesFeedbackEl.className = 'settings-feedback is-error';
+    }
   });
 
   modal.querySelector('#btn-add-privacy-zone')?.addEventListener('click', async () => {
