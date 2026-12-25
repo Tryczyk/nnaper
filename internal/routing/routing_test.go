@@ -515,3 +515,21 @@ func TestPlanWithFallbackStraightLineSourceAndWarning(t *testing.T) {
 		t.Fatalf("expected non-empty warnings for straight_line fallback")
 	}
 }
+
+func TestPriorityQueuePopsInOrder(t *testing.T) {
+	var pq priorityQueue
+	for i := range 500 {
+		pq.push(pqItem{state: i, prio: float64(i * 7919 % 101)})
+	}
+	last := -1.0
+	for n := 500; n > 0; n-- {
+		it := pq.pop()
+		if it.prio < last || it.prio != float64(it.state*7919%101) {
+			t.Fatalf("popped %+v after %v", it, last)
+		}
+		last = it.prio
+	}
+	if len(pq) != 0 {
+		t.Fatalf("%d items left", len(pq))
+	}
+}

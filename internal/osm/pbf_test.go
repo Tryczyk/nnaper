@@ -3,6 +3,9 @@ package osm
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"io"
+	"slices"
 	"testing"
 )
 
@@ -106,5 +109,59 @@ func TestParseWayAndRelation_UnpackedFields(t *testing.T) {
 	r, ok := parseRelation(relBytes, st)
 	if !ok || r.ID != 7 || len(r.Members) != 1 || r.Members[0].ID != 42 || r.Members[0].Type != 1 || r.Members[0].Role != "outer" {
 		t.Fatalf("unpacked parseRelation failed: ok=%v, r=%+v", ok, r)
+	}
+}
+
+// testPBF buduje strumień z nagłówkiem i blokami po dwa węzły (ID rosną).
+func testPBF(blocks int) []byte {
+	var out []byte
+	add := func(kind string, payload []byte) {
+		blob := appendBytesField(nil, 1, payload)
+		header := appendBytesField(nil, 1, []byte(kind))
+		header = appendTag(header, 3, 0)
+		header = appendVarint(header, uint64(len(blob)))
+		out = binary.BigEndian.AppendUint32(out, uint32(len(header)))
+		out = append(append(out, header...), blob...)
+	}
+	add("OSMHeader", []byte{0x01})
+	for i := range blocks {
+		var ids, coords []byte
+		ids = appendVarint(appendVarint(ids, encodeZigZag(int64(2*i+1))), encodeZigZag(1))
+		coords = appendVarint(appendVarint(coords, encodeZigZag(1000)), encodeZigZag(1))
+		dense := appendBytesField(appendBytesField(appendBytesField(nil, 1, ids), 8, coords), 9, coords)
+		add("OSMData", appendBytesField(nil, 2, appendBytesField(nil, 2, dense)))
+	}
+	return out
+}
+
+func TestReadPBFKeepsFileOrder(t *testing.T) {
+	var ids []int64
+	if err := ReadPBFFromReader(bytes.NewReader(testPBF(200)), Callbacks{OnNode: func(n NodeData) { ids = append(ids, n.ID) }}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 400 || !slices.IsSorted(ids) {
+		t.Fatalf("got %d nodes, sorted=%v", len(ids), slices.IsSorted(ids))
+	}
+}
+
+func TestReadPBFReportsDamagedFile(t *testing.T) {
+	good := testPBF(50)
+	count := 0
+	cb := Callbacks{OnNode: func(NodeData) { count++ }}
+	if err := ReadPBFFromReader(bytes.NewReader(good[:len(good)-3]), cb); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("truncated file: %v", err)
+	}
+	if count != 98 {
+		t.Errorf("read %d nodes before the damaged block, want 98", count)
+	}
+
+	// Uszkodzony blok w środku: błąd, a nie zawieszenie.
+	bad := testPBF(1)
+	header := appendBytesField(nil, 1, []byte("OSMData"))
+	header = appendVarint(appendTag(header, 3, 0), 2)
+	bad = append(append(binary.BigEndian.AppendUint32(bad, uint32(len(header))), header...), 0x10, 0x01)
+	bad = append(bad, good...)
+	if err := ReadPBFFromReader(bytes.NewReader(bad), cb); err == nil {
+		t.Error("damaged block accepted")
 	}
 }

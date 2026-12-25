@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 )
 
 const (
@@ -61,57 +62,110 @@ func ReadPBF(filePath string, cb Callbacks) error {
 	return ReadPBFFromReader(f, cb)
 }
 
-// ReadPBFFromReader odczytuje strumień .osm.pbf.
+// maxPBFDecoders ogranicza liczbę bloków rozpakowywanych naraz (a więc i pamięć).
+const maxPBFDecoders = 8
+
+type decodedBlob struct {
+	data []byte
+	err  error
+}
+
+// ReadPBFFromReader odczytuje strumień .osm.pbf. Bloki rozpakowuje równolegle (to ponad połowa czasu odczytu),
+// ale callbacki wywołuje w jednym wątku i w kolejności z pliku.
 func ReadPBFFromReader(r io.Reader, cb Callbacks) error {
-	lenBuf := make([]byte, 4)
-	for {
-		_, err := io.ReadFull(r, lenBuf)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("błąd odczytu długości nagłówka BlobHeader: %w", err)
-		}
-		headerSize := int(binary.BigEndian.Uint32(lenBuf))
-		if headerSize <= 0 || headerSize > maxBlobHeaderSize {
-			return fmt.Errorf("nieprawidłowy rozmiar BlobHeader: %d", headerSize)
-		}
+	workers := min(runtime.GOMAXPROCS(0), maxPBFDecoders)
+	// Kolejka trzyma wyniki w kolejności z pliku; jej pojemność ogranicza liczbę bloków w pamięci.
+	queue := make(chan chan decodedBlob, workers)
+	stop := make(chan struct{})
 
-		headerBytes := make([]byte, headerSize)
-		if _, err := io.ReadFull(r, headerBytes); err != nil {
-			return err
+	go func() {
+		defer close(queue)
+		for {
+			blob, err := nextDataBlob(r)
+			if err == io.EOF {
+				return
+			}
+			out := make(chan decodedBlob, 1)
+			select {
+			case queue <- out:
+			case <-stop:
+				return
+			}
+			if err != nil {
+				out <- decodedBlob{err: err}
+				return
+			}
+			go func() {
+				data, err := decodeBlob(blob)
+				out <- decodedBlob{data: data, err: err}
+			}()
 		}
+	}()
+	// Po błędzie wątek czytający musi skończyć, zanim wywołujący zamknie plik.
+	defer func() {
+		close(stop)
+		for range queue {
+		}
+	}()
 
-		blobType, dataSize, err := parseBlobHeader(headerBytes)
-		if err != nil {
-			return err
+	hasCallbacks := cb.OnNode != nil || cb.OnWay != nil || cb.OnRelation != nil
+	for out := range queue {
+		blob := <-out
+		if blob.err != nil {
+			return blob.err
 		}
-		if dataSize <= 0 || dataSize > maxBlobEncodedSize {
-			return fmt.Errorf("nieprawidłowy rozmiar Blob: %d", dataSize)
-		}
-
-		blobBytes := make([]byte, dataSize)
-		if _, err := io.ReadFull(r, blobBytes); err != nil {
-			return err
-		}
-
-		if blobType != "OSMData" {
+		if !hasCallbacks {
 			continue
 		}
-		if cb.OnNode == nil && cb.OnWay == nil && cb.OnRelation == nil {
-			continue
-		}
-
-		rawBlock, err := decodeBlob(blobBytes)
-		if err != nil {
-			return err
-		}
-
-		if err := parsePrimitiveBlock(rawBlock, cb); err != nil {
+		if err := parsePrimitiveBlock(blob.data, cb); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// nextDataBlob zwraca następny spakowany blok OSMData, a na końcu pliku io.EOF.
+func nextDataBlob(r io.Reader) ([]byte, error) {
+	lenBuf := make([]byte, 4)
+	for {
+		if _, err := io.ReadFull(r, lenBuf); err == io.EOF {
+			return nil, io.EOF
+		} else if err != nil {
+			return nil, fmt.Errorf("błąd odczytu długości nagłówka BlobHeader: %w", err)
+		}
+		headerSize := int(binary.BigEndian.Uint32(lenBuf))
+		if headerSize <= 0 || headerSize > maxBlobHeaderSize {
+			return nil, fmt.Errorf("nieprawidłowy rozmiar BlobHeader: %d", headerSize)
+		}
+
+		headerBytes := make([]byte, headerSize)
+		if _, err := io.ReadFull(r, headerBytes); err != nil {
+			return nil, truncated(err)
+		}
+		blobType, dataSize, err := parseBlobHeader(headerBytes)
+		if err != nil {
+			return nil, err
+		}
+		if dataSize <= 0 || dataSize > maxBlobEncodedSize {
+			return nil, fmt.Errorf("nieprawidłowy rozmiar Blob: %d", dataSize)
+		}
+
+		blobBytes := make([]byte, dataSize)
+		if _, err := io.ReadFull(r, blobBytes); err != nil {
+			return nil, truncated(err)
+		}
+		if blobType == "OSMData" {
+			return blobBytes, nil
+		}
+	}
+}
+
+// truncated: koniec pliku w środku bloku to błąd, a nie zwykły koniec danych.
+func truncated(err error) error {
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 func parseBlobHeader(b []byte) (blobType string, dataSize int, err error) {

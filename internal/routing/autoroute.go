@@ -1,7 +1,6 @@
 package routing
 
 import (
-	"container/heap"
 	"context"
 	"math"
 	"sort"
@@ -418,13 +417,12 @@ func (g *Graph) buildIntelligentAutoRoute(req RoutePlanRequest, targetKM float64
 
 	roadDist := map[int64]float64{startNode: 0}
 	visited := make(map[int64]bool)
-	pq := &priorityQueue{}
-	heap.Init(pq)
-	heap.Push(pq, &pqItem{node: startNode, prio: 0})
+	var pq priorityQueue
+	pq.push(pqItem{node: startNode, prio: 0})
 
 	maxExploreM := math.Max(4000.0, targetKM*1000.0*0.85)
-	for pq.Len() > 0 {
-		it := heap.Pop(pq).(*pqItem)
+	for len(pq) > 0 {
+		it := pq.pop()
 		u := it.node
 		if visited[u] {
 			continue
@@ -446,7 +444,7 @@ func (g *Graph) buildIntelligentAutoRoute(req RoutePlanRequest, targetKM float64
 			nd := dU + e.LengthM
 			if old, exists := roadDist[adj.toNode]; !exists || nd < old {
 				roadDist[adj.toNode] = nd
-				heap.Push(pq, &pqItem{node: adj.toNode, prio: nd})
+				pq.push(pqItem{node: adj.toNode, prio: nd})
 			}
 		}
 	}

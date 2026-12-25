@@ -13,12 +13,19 @@ func nodeToGridCell(lon, lat float64) (int64, int64) {
 const MaxSnapDistanceM = 1500.0
 
 func NewGraph() *Graph {
+	return newGraphSized(0)
+}
+
+// newGraphSized rezerwuje miejsce na edges krawędzi, żeby mapy nie rosły wielokrotnie przy budowie grafu.
+func newGraphSized(edges int) *Graph {
+	nodes := edges * 3 / 4 // w sieci drogowej węzłów jest nieco mniej niż krawędzi
 	return &Graph{
-		NodeCoords:  make(map[int64][2]float64),
-		Adj:         make(map[int64][]adjEdge),
-		InDegree:    make(map[int64]int),
+		Edges:       make([]GraphEdge, 0, edges),
+		NodeCoords:  make(map[int64][2]float64, nodes),
+		Adj:         make(map[int64][]adjEdge, nodes),
+		InDegree:    make(map[int64]int, nodes),
 		spatialGrid: make(map[int64][]int64),
-		nodeEdges:   make(map[int64][]int),
+		nodeEdges:   make(map[int64][]int, nodes),
 	}
 }
 

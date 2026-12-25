@@ -3,6 +3,21 @@ services:
     image: postgis/postgis:16-3.4
     container_name: nnaper_db
     shm_size: 1gb
+    # Domyślne ustawienia obrazu (128 MB bufora, koszty jak dla dysku talerzowego) są za małe na mapę Polski.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-1GB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-3GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-16MB}
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - random_page_cost=${POSTGRES_RANDOM_PAGE_COST:-1.1}
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-nnaper}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-nnaper}

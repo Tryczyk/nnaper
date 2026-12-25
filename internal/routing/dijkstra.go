@@ -1,7 +1,6 @@
 package routing
 
 import (
-	"container/heap"
 	"context"
 	"math"
 	"time"
@@ -174,32 +173,54 @@ type pqItem struct {
 	state int   // -1 = startNode, >=0 = (edgeIdx*2 + reverseBit)
 	node  int64 // bieżący węzeł
 	prio  float64
-	idx   int
 }
 
-type priorityQueue []*pqItem
+// priorityQueue to kopiec binarny trzymający wartości, a nie wskaźniki: bez alokacji na każdy element
+// i bez wywołań przez interfejs, jak w container/heap.
+type priorityQueue []pqItem
 
-func (pq priorityQueue) Len() int           { return len(pq) }
-func (pq priorityQueue) Less(i, j int) bool { return pq[i].prio < pq[j].prio }
-func (pq priorityQueue) Swap(i, j int) {
-	pq[i], pq[j] = pq[j], pq[i]
-	pq[i].idx = i
-	pq[j].idx = j
+func (pq *priorityQueue) push(x pqItem) {
+	h := append(*pq, x)
+	i := len(h) - 1
+	for i > 0 {
+		parent := (i - 1) / 2
+		if h[parent].prio <= x.prio {
+			break
+		}
+		h[i] = h[parent]
+		i = parent
+	}
+	h[i] = x
+	*pq = h
 }
-func (pq *priorityQueue) Push(x interface{}) {
-	n := len(*pq)
-	item := x.(*pqItem)
-	item.idx = n
-	*pq = append(*pq, item)
-}
-func (pq *priorityQueue) Pop() interface{} {
-	old := *pq
-	n := len(old)
-	item := old[n-1]
-	old[n-1] = nil
-	item.idx = -1
-	*pq = old[0 : n-1]
-	return item
+
+func (pq *priorityQueue) pop() pqItem {
+	h := *pq
+	top := h[0]
+	n := len(h) - 1
+	x := h[n]
+	h = h[:n]
+	*pq = h
+	if n == 0 {
+		return top
+	}
+	i := 0
+	for {
+		child := 2*i + 1
+		if child >= n {
+			break
+		}
+		if child+1 < n && h[child+1].prio < h[child].prio {
+			child++
+		}
+		if h[child].prio >= x.prio {
+			break
+		}
+		h[i] = h[child]
+		i = child
+	}
+	h[i] = x
+	return top
 }
 
 // FindShortestPath uruchamia algorytm Dijkstry / A* na grafie g z uwzględnieniem punktów unikania i preferencji użytkownika.
@@ -299,32 +320,37 @@ func (g *Graph) findShortestPathSteps(
 	endCoord := g.NodeCoords[endNode]
 
 	// Stan = skierowana krawędź (edgeIdx*2 + revBit), co poprawnie obsługuje zakaz zawracania i kary za zjazd.
-	distScore := map[int]float64{startState: 0}
-	prevState := make(map[int]int)
-	stepInfo := make(map[int]prevStep)
-	visited := make(map[int]bool)
+	// Stany są gęste, więc tablice zamiast map; stan startowy (-1) ma indeks 0, stąd wszędzie +1.
+	stateCount := 2*len(g.Edges) + 1
+	distScore := make([]float64, stateCount)
+	for i := range distScore {
+		distScore[i] = math.Inf(1)
+	}
+	distScore[startState+1] = 0
+	prevState := make([]int, stateCount)
+	stepInfo := make([]prevStep, stateCount)
+	visited := make([]bool, stateCount)
 
-	pq := &priorityQueue{}
-	heap.Init(pq)
-	heap.Push(pq, &pqItem{state: startState, node: startNode, prio: 0})
+	var pq priorityQueue
+	pq.push(pqItem{state: startState, node: startNode, prio: 0})
 
 	endState := -2
 	pops := 0
-	for pq.Len() > 0 {
+	for len(pq) > 0 {
 		pops++
 		if pops&255 == 0 && legCtx.Err() != nil {
 			return nil, nil, avoidedHits, false
 		}
-		curr := heap.Pop(pq).(*pqItem)
+		curr := pq.pop()
 		if curr.node == endNode {
 			endState = curr.state
 			break
 		}
-		if visited[curr.state] {
+		if visited[curr.state+1] {
 			continue
 		}
-		visited[curr.state] = true
-		gU := distScore[curr.state]
+		visited[curr.state+1] = true
+		gU := distScore[curr.state+1]
 
 		hasPrev := curr.state >= 0
 		prevEdgeIdx := -1
@@ -370,23 +396,22 @@ func (g *Graph) findShortestPathSteps(
 			if adj.reverse {
 				nextState |= 1
 			}
-			if visited[nextState] {
+			if visited[nextState+1] {
 				continue
 			}
 
 			tentativeG := gU + edgeCost
-			oldG, exists := distScore[nextState]
-			if !exists || tentativeG < oldG {
-				distScore[nextState] = tentativeG
-				prevState[nextState] = curr.state
-				stepInfo[nextState] = prevStep{
+			if tentativeG < distScore[nextState+1] {
+				distScore[nextState+1] = tentativeG
+				prevState[nextState+1] = curr.state
+				stepInfo[nextState+1] = prevStep{
 					fromNode: curr.node,
 					edgeIdx:  adj.edgeIdx,
 					reverse:  adj.reverse,
 				}
 				toCoord := g.NodeCoords[adj.toNode]
 				h := haversineM(toCoord[1], toCoord[0], endCoord[1], endCoord[0]) * heuristicFactor
-				heap.Push(pq, &pqItem{
+				pq.push(pqItem{
 					state: nextState,
 					node:  adj.toNode,
 					prio:  tentativeG + h,
@@ -404,13 +429,10 @@ func (g *Graph) findShortestPathSteps(
 	revNodes = append(revNodes, endNode)
 	curSt := endState
 	for curSt != startState {
-		st, exists := stepInfo[curSt]
-		if !exists {
-			break
-		}
+		st := stepInfo[curSt+1]
 		revSteps = append(revSteps, st)
 		revNodes = append(revNodes, st.fromNode)
-		curSt = prevState[curSt]
+		curSt = prevState[curSt+1]
 	}
 
 	steps = make([]prevStep, len(revSteps))

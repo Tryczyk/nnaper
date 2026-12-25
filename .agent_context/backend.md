@@ -44,3 +44,5 @@
 - 2026-12-24: `prefer_new_roads` w `/api/route/plan`: spośród pętli w granicach 15% od celu wygrywa ta z największą długością nowych dróg, limit liczenia 8 s (`autoroute.go`).
 - 2026-12-24: GEOS 3.9 zwraca puste przecięcie dla linii biegnącej dokładnie N-S albo E-W; `coverageInsertSQL` używa dla nich siatki 1 mm. Stare pokrycie takich dróg poprawi dopiero pełne przeliczenie.
 - 2026-12-24: `internal/badges`: odznaki liczone na żywo, bez zapisu w bazie. Nowa droga liczona jak w podsumowaniu miesiąca.
+- 2026-12-25: trasy: stan A* w tablicach (indeks = stan+1), kopiec na wartościach, graf z rezerwacją miejsca (`dijkstra.go`, `newGraphSized`). Gdy graf okolicy jest w pamięci: ok. 128 → 66 ms i 134 → 49 MB na trasę. Pierwsza trasa w okolicy nadal czeka głównie na odczyt krawędzi z bazy jako GeoJSON (`loadEdgesInBBox`), to następne miejsce do przyspieszenia (WKB).
+- 2026-12-25: `ReadPBFFromReader` rozpakowuje bloki równolegle (do 8 naraz), ale callbacki idą nadal w jednym wątku i w kolejności pliku. Cała Polska: 90 → 55 s na przebieg z wszystkimi callbackami, dane identyczne.

@@ -17,3 +17,4 @@
 - **2026-12-24:** Bez utrudnień GDDKiA: jedyne aktualne źródło to API Krajowego Punktu Dostępowego (`kpd.gddkia.gov.pl`), które wymaga wniosku użytkownika i certyfikatu; zbiór na dane.gov.pl nie był aktualizowany od 2024.
 - **2026-12-24:** Wyładowania z EUMETSAT (CC BY 4.0), nie z Blitzortung: ten drugi nie pozwala na użycie w innych aplikacjach.
 - **2026-12-24:** Open-Meteo jest darmowe tylko niekomercyjnie; przy zarabianiu na projekcie potrzebny płatny plan.
+- **2026-12-25:** Bez przepisywania na Rust: ciężkie części są już w C/C++ (OSRM, PostGIS), a resztę przyspieszają zmiany algorytmów w Go.

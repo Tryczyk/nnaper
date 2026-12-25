@@ -321,7 +321,7 @@ func (s *Service) loadSubgraphFromDBWithScale(
 	travGrid := s.getTraversedGrid(ctx, userID, profileID)
 	coveredEdges := s.getCoveredEdgeIDs(ctx, userID, profileID)
 
-	g := NewGraph()
+	g := newGraphSized(len(allEdges))
 	for _, e := range allEdges {
 		c0 := e.Coords[0]
 		c1 := e.Coords[len(e.Coords)-1]
