@@ -34,7 +34,7 @@ func NewService(pool *pgxpool.Pool, tilesService *tiles.Service, onUserDataChang
 		cb = onUserDataChanged[0]
 	}
 	return &Service{
-		pool:              pool,
+		pool: pool,
 		summaryCache: cache.NewLRU[periodSummary](128, 4<<20, 2*time.Minute, func(_ periodSummary) int64 {
 			return 2048
 		}),
