@@ -1,3 +1,4 @@
+import { applySavedStyleToLayer } from '../../map/layer-config.js';
 import { ensureLiveIcons } from './live-icons.js';
 
 export const LIVE_LAYERS = {
@@ -150,6 +151,9 @@ export function ensurePointLayer(map, key, { isMapStyleReady, absoluteApiUrl, sh
   };
 
   const spec = layerSpecs[key];
-  if (spec) map.addLayer({ id: cfg.layerId, source: cfg.sourceId, ...spec });
+  if (spec) {
+    map.addLayer({ id: cfg.layerId, source: cfg.sourceId, ...spec });
+    applySavedStyleToLayer(map, cfg.layerId);
+  }
   return true;
 }

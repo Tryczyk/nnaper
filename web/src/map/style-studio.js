@@ -1,4 +1,7 @@
+import { createElement } from 'react';
 import { escapeHtml } from '../core/dom.js';
+import { renderInto } from '../core/react-root.jsx';
+import { StyleStudioTab } from '../features/panel/StyleStudioTab.jsx';
 import {
   ensureOutlineLayer,
   getLayerColor,
@@ -33,6 +36,8 @@ function isExcludedLayerId(lid) {
     !lid ||
     lid === 'bg' ||
     lid.endsWith('-outline-line') ||
+    lid.endsWith('-casing') ||
+    lid.endsWith('-focus') ||
     lid === 'Infrastruktura drogowa/Odcinkowe pomiary prędkości - znaki' ||
     lid.startsWith('sat-') ||
     lid.startsWith('playback-') ||
@@ -40,7 +45,6 @@ function isExcludedLayerId(lid) {
     lid.startsWith('osm-traversed-') ||
     lid.startsWith('Budynki') ||
     lid.startsWith('Podkłady') ||
-    lid.startsWith('nnaper-') ||
     lid.startsWith('inline-') ||
     lid.startsWith('user-location-') ||
     lid.startsWith('discovery-') ||
@@ -477,7 +481,16 @@ export function createStyleStudioController(map, { updateTrackPaintProperty, syn
     const select = document.getElementById('studio-layer-select');
     const target = layerId || currentLayerId || select?.options?.[0]?.value || 'Drogi/Autostrady i ekspresówki';
     selectLayer(target, false);
-    setPipetteMode(true);
+    setPipetteMode(false);
+    let reactHost = document.getElementById('studio-react-host');
+    if (!reactHost && panel) {
+      reactHost = document.createElement('div');
+      reactHost.id = 'studio-react-host';
+      panel.appendChild(reactHost);
+    }
+    if (reactHost) {
+      renderInto(reactHost, createElement(StyleStudioTab, { map, initialLayerId: target }));
+    }
   }
 
   function close(andCollapse = false) {

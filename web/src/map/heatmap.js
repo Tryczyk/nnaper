@@ -2,6 +2,7 @@ import { absoluteApiUrl } from '../core/api.js';
 import { showToast } from '../core/dom.js';
 import { events, EVENTS } from '../core/events.js';
 import { getActiveProfileId, isAuthenticated } from '../features/auth/session.js';
+import { applySavedStyleToLayer } from './layer-config.js';
 
 export function createHeatmapController(map, { onHeatmapDisabled, getActiveSelectedDays } = {}) {
   let active = false;
@@ -62,6 +63,7 @@ export function createHeatmapController(map, { onHeatmapDisabled, getActiveSelec
         },
         beforeLabelLayer
       );
+      applySavedStyleToLayer(map, 'nnaper-heatmap-raster-layer');
     } else {
       map.setLayoutProperty('nnaper-heatmap-raster-layer', 'visibility', 'visible');
       map.setPaintProperty('nnaper-heatmap-raster-layer', 'raster-opacity', 0.9);

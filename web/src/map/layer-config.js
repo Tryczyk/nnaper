@@ -370,6 +370,48 @@ export function updateLineDashArray(map, layerId, isDashed, dashLen = 3, gapLen 
   } catch {}
 }
 
+export function applySavedStyleToLayer(map, layerId) {
+  if (!map || !layerId || !map.getLayer?.(layerId)) return;
+  const cfg = getStoredConfig();
+  const saved = cfg.layers?.[layerId];
+  if (!saved) return;
+  const raw = getRawLayer(map, layerId);
+  if (!raw) return;
+
+  try {
+    if (saved.color) {
+      if (raw.type === 'line') map.setPaintProperty(layerId, 'line-color', saved.color);
+      else if (raw.type === 'fill') map.setPaintProperty(layerId, 'fill-color', saved.color);
+      else if (raw.type === 'circle') map.setPaintProperty(layerId, 'circle-color', saved.color);
+      else if (raw.type === 'symbol') map.setPaintProperty(layerId, 'text-color', saved.color);
+    }
+    if (saved.opacity !== undefined) {
+      const op = Number(saved.opacity);
+      if (Number.isFinite(op)) {
+        if (raw.type === 'line') map.setPaintProperty(layerId, 'line-opacity', op);
+        else if (raw.type === 'fill') map.setPaintProperty(layerId, 'fill-opacity', op);
+        else if (raw.type === 'circle') map.setPaintProperty(layerId, 'circle-opacity', op);
+        else if (raw.type === 'symbol') {
+          map.setPaintProperty(layerId, 'icon-opacity', op);
+          map.setPaintProperty(layerId, 'text-opacity', op);
+        } else if (raw.type === 'raster') {
+          map.setPaintProperty(layerId, 'raster-opacity', op);
+        }
+      }
+    }
+    if (raw.type === 'symbol' && saved.iconSize !== undefined) {
+      const sz = Number(saved.iconSize);
+      if (Number.isFinite(sz)) map.setLayoutProperty(layerId, 'icon-size', sz);
+    }
+    if (raw.type === 'raster') {
+      if (saved.rasterContrast !== undefined) map.setPaintProperty(layerId, 'raster-contrast', Number(saved.rasterContrast));
+      if (saved.rasterSaturation !== undefined) map.setPaintProperty(layerId, 'raster-saturation', Number(saved.rasterSaturation));
+    }
+  } catch {
+    // Ignore unsupported paint/layout properties on dynamic layers
+  }
+}
+
 export function applyCustomizationsToMap(map) {
   if (!map) return;
 

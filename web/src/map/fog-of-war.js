@@ -2,6 +2,7 @@ import { absoluteApiUrl, apiJson } from '../core/api.js';
 import { showToast } from '../core/dom.js';
 import { events, EVENTS } from '../core/events.js';
 import { getActiveProfileId, isAuthenticated } from '../features/auth/session.js';
+import { applySavedStyleToLayer } from './layer-config.js';
 
 const FOG_SOURCE_ID = 'nnaper-fog-source';
 const FOG_FILL_LAYER_ID = 'nnaper-fog-fill-layer';
@@ -115,6 +116,7 @@ export function createFogOfWarController(map, { getActiveSelectedDays } = {}) {
         },
         beforeId
       );
+      applySavedStyleToLayer(map, FOG_FILL_LAYER_ID);
     } else {
       map.setLayoutProperty(FOG_FILL_LAYER_ID, 'visibility', 'visible');
     }
@@ -134,6 +136,7 @@ export function createFogOfWarController(map, { getActiveSelectedDays } = {}) {
         },
         beforeId
       );
+      applySavedStyleToLayer(map, FOG_FILL_LAYER_ID);
     } else {
       map.setLayoutProperty(FOG_EDGE_LAYER_ID, 'visibility', 'visible');
     }
