@@ -7,6 +7,7 @@
 import earcut from 'earcut';
 import { classifyRings } from '@mapbox/vector-tile';
 import { ROAD_WIDTH_M } from '../basemap-theme.js';
+import { packStreet, STREET } from './street-graph.js';
 
 export const EXTENT = 4096;
 /** Mnożniki zapisu współrzędnych jako liczb całkowitych (shader dzieli przez te same wartości). */
@@ -597,8 +598,14 @@ export function buildCityTile(layers, metersPerUnit) {
   });
 
   const roads = [];
+  const streets = [];
   eachFeature(layers.transportation, (f) => {
-    const { class: cls, subclass, brunnel, ramp } = f.properties;
+    const { class: cls, subclass, brunnel, ramp, oneway } = f.properties;
+    const tram = cls === 'transit' && subclass === 'tram';
+    if (f.type === 2 && (tram || LIT_ROADS.has(cls))) {
+      const kind = tram ? STREET.tram : cls === 'service' ? STREET.service : STREET.road;
+      for (const line of f.loadGeometry()) packStreet(streets, line, kind, tram ? 0 : Number(oneway) || 0, EXTENT);
+    }
     // Deptaki mają latarnie, ale nie mają samochodów.
     const walk = cls === 'path' && subclass === 'pedestrian';
     if (f.type !== 2 || brunnel === 'tunnel' || !(walk || LIT_ROADS.has(cls))) return;
@@ -665,6 +672,7 @@ export function buildCityTile(layers, metersPerUnit) {
     trees: new Float32Array(trees),
     cars: new Float32Array(cars),
     lamps: new Float32Array(lamps),
+    streets: new Int16Array(streets),
     buildings
   };
 }

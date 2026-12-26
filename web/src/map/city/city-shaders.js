@@ -1,10 +1,10 @@
-const HEAD = `#version 300 es
+export const HEAD = `#version 300 es
 precision highp float;
 precision highp int;
 `;
 
 /** Wspólne światło: dzień to słońce i niebo, noc to łuna latarni przy ziemi. */
-const LIGHT = `
+export const LIGHT = `
 uniform float u_night;
 uniform vec3 u_sun;
 uniform vec3 u_haze;

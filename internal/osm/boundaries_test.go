@@ -2,8 +2,12 @@ package osm
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"nnaper/internal/db"
@@ -352,5 +356,98 @@ func TestBoundaryImportResumesAfterInterruption_DB(t *testing.T) {
 	}
 	if _, _, needsWork, err := checkBoundariesWork(ctx, pool); err != nil || needsWork {
 		t.Fatalf("po zakończeniu nie powinno być pracy: %v %v", needsWork, err)
+	}
+}
+
+func TestBoundaryIngest_DB(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.OpenIsolated(t)
+	square := func(x0, y0, x1, y1 float64) string {
+		return fmt.Sprintf("MULTILINESTRING((%[1]f %[2]f, %[3]f %[2]f, %[3]f %[4]f, %[1]f %[4]f, %[1]f %[2]f))", x0, y0, x1, y1)
+	}
+	units := []extractedBoundary{
+		{UnitKey: "rel:1", OSMID: 1, Level: "voivodeship", LevelOrder: 4, Name: "Województwo", ISO3166_2: "PL-22", MultiLineWKT: square(18, 54, 19, 55)},
+		{UnitKey: "rel:2", OSMID: 2, Level: "county", LevelOrder: 5, Name: "Powiat", MultiLineWKT: square(18, 54, 19, 55)},
+		{UnitKey: "rel:3", OSMID: 3, Level: "commune", LevelOrder: 6, Name: "Gmina A", MultiLineWKT: square(18, 54, 18.5, 55)},
+		{UnitKey: "rel:4", OSMID: 4, Level: "commune", LevelOrder: 6, Name: "Gmina B", MultiLineWKT: square(18.5, 54, 19, 55)},
+		// The city and one of its estates are saved on the same level; the district lies in both.
+		{UnitKey: "rel:5", OSMID: 5, Level: "locality", LevelOrder: 7, Name: "Miasto", MultiLineWKT: square(18, 54, 18.4, 54.4)},
+		{UnitKey: "rel:6", OSMID: 6, Level: "locality", LevelOrder: 7, Name: "Osiedle", MultiLineWKT: square(18.1, 54.1, 18.3, 54.3)},
+		{UnitKey: "rel:7", OSMID: 7, Level: "district", LevelOrder: 8, Name: "Dzielnica", MultiLineWKT: square(18.1, 54.1, 18.2, 54.2)},
+		{UnitKey: "rel:8", OSMID: 8, Level: "locality", LevelOrder: 7, Name: "Za granicą", MultiLineWKT: square(20, 54, 20.1, 54.1)},
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO osm_addresses (osm_id, osm_type, place_type, name, search_text, geom)
+		SELECT id, 'node', 'village', name, name, ST_SetSRID(ST_MakePoint(lon, 54.5), 4326)
+		FROM (VALUES (11, 'Wieś Pierwsza', 18.6), (12, 'Wieś Druga', 18.9)) v(id, name, lon)`); err != nil {
+		t.Fatal(err)
+	}
+
+	source := boundarySource{file: "mapa.osm.pbf", size: 10}
+	if err := ingestBoundaries(ctx, pool, source, units, map[int64]string{11: "Q11"}, map[int64]string{106: "E 28"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT c.name, p.name, c.unit_id FROM osm_admin_units c JOIN osm_admin_units p ON p.unit_id = c.parent_id
+		WHERE c.level_order >= 4`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	parents := map[string]string{}
+	ids := map[string]int64{}
+	for rows.Next() {
+		var name, parent string
+		var id int64
+		if err := rows.Scan(&name, &parent, &id); err != nil {
+			t.Fatal(err)
+		}
+		parents[name], ids[name] = parent, id
+	}
+	want := map[string]string{
+		"Województwo": "Polska", "Powiat": "Województwo", "Gmina A": "Powiat", "Gmina B": "Powiat",
+		"Miasto": "Gmina A", "Osiedle": "Gmina A", "Dzielnica": "Osiedle",
+		"Wieś Pierwsza": "Gmina B", "Wieś Druga": "Gmina B",
+	}
+	if !reflect.DeepEqual(parents, want) {
+		t.Fatalf("hierarchy = %v, want %v", parents, want)
+	}
+	if ids["Miasto"] >= ids["Osiedle"] || ids["Osiedle"] >= ids["Wieś Pierwsza"] {
+		t.Fatalf("unit ids should follow the file order: %v", ids)
+	}
+
+	saved, refs, unfinished, err := loadBoundaryProgress(ctx, pool)
+	if err != nil || unfinished || saved == nil || *saved != source || refs[106] != "E 28" {
+		t.Fatalf("progress = %+v refs=%v unfinished=%v err=%v", saved, refs, unfinished, err)
+	}
+
+	// Stopped while saving units and started without the file: half-saved units must not be used.
+	if _, err := pool.Exec(ctx, `UPDATE osm_boundaries_progress SET next_edge_id = $1`, unitsUnfinished); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureBoundariesIndexed(ctx, pool, "brak-pliku.osm.pbf"); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM osm_admin_units WHERE osm_type <> 'synthetic'`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Fatalf("%d half-saved units were kept", left)
+	}
+}
+
+func TestRunParallelStopsAfterError(t *testing.T) {
+	var calls atomic.Int64
+	failure := errors.New("stop")
+	err := runParallel(context.Background(), 2, 1000, func(_ context.Context, i int) error {
+		calls.Add(1)
+		if i == 3 {
+			return failure
+		}
+		return nil
+	})
+	if !errors.Is(err, failure) || calls.Load() == 1000 {
+		t.Fatalf("err=%v after %d calls", err, calls.Load())
 	}
 }

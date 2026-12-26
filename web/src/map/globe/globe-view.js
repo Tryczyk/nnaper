@@ -2,6 +2,7 @@ import { readString, writeString } from '../../core/storage.js';
 import { mapTime } from '../map-time.js';
 import { createGlobeFollow } from './globe-follow.js';
 import { globeFitZoom } from './globe-math.js';
+import { createGlobeQuakes } from './globe-quakes.js';
 import { createGlobeSatellites } from './globe-satellites.js';
 import { createGlobeSkyLayer } from './globe-sky-layer.js';
 import { createGlobeWeatherData } from './globe-weather-data.js';
@@ -12,11 +13,11 @@ const GLOBE_MIN_ZOOM = -1;
 /** Poniżej tego zbliżenia widać krzywiznę Ziemi, więc wyłączenie globu wraca do poprzedniego miejsca. */
 const FAR_ZOOM = 5;
 const FIRST_LABEL_LAYER = 'Teren i Woda/Nazwy akwenów';
-const SHOW_KEY = { clouds: 'nnaper_globe_clouds', aurora: 'nnaper_globe_aurora' };
+const SHOW_KEY = { clouds: 'nnaper_globe_clouds', aurora: 'nnaper_globe_aurora', quakes: 'nnaper_globe_quakes' };
 export const FAST_RATE = 30;
 
-/** Widok globu: rzut kuli z MapLibre, a wokół niego kosmos, dzień i noc, chmury, zorza i satelity. */
-export function createGlobeView(map, { onChange }) {
+/** Widok globu: rzut kuli z MapLibre, a na nim kosmos, dzień i noc, chmury, zorza, trzęsienia ziemi i satelity. */
+export function createGlobeView(map, { overlay, onChange }) {
   const data = createGlobeWeatherData({
     onClouds: (clouds) => sky.setWeather({ clouds }),
     onAurora: (forecast) => {
@@ -40,14 +41,18 @@ export function createGlobeView(map, { onChange }) {
       onChange();
     }
   });
-  const show = { clouds: readString(SHOW_KEY.clouds, 'on') !== 'off', aurora: readString(SHOW_KEY.aurora, 'on') !== 'off' };
+  const quakes = createGlobeQuakes(map, { overlay, onChange });
+  const show = Object.fromEntries(Object.entries(SHOW_KEY).map(([what, key]) => [what, readString(key, 'on') !== 'off']));
   let aurora = null;
   let active = false;
   let mode = 'dark';
   let cameraBefore = null;
   let beforeFollow = null;
 
-  const syncSky = () => sky.configure({ active, mode, show });
+  const syncSky = () => {
+    sky.configure({ active, mode, show });
+    quakes.setActive(active && show.quakes);
+  };
   mapTime.onChange(() => { if (active) map.triggerRepaint(); });
 
   function fitGlobe(center, duration) {
@@ -93,6 +98,7 @@ export function createGlobeView(map, { onChange }) {
       onChange();
     },
     aurora: () => aurora,
+    quakes,
 
     isFollowing: () => follow.isActive(),
     /** Lot za ISS; false, gdy orbity jeszcze się nie wczytały. */

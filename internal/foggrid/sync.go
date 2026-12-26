@@ -3,6 +3,7 @@ package foggrid
 import (
 	"context"
 	"fmt"
+	"log"
 	"math"
 	"strings"
 	"sync"
@@ -34,9 +35,11 @@ type Stats struct {
 type Service struct {
 	pool *pgxpool.Pool
 
-	osmMu   sync.RWMutex
-	osmData *OSMRoadData
-	osmSF   singleflight.Group
+	osmMu        sync.RWMutex
+	osmRoads     *osmRoads
+	osmCheckedAt time.Time
+	osmSF        singleflight.Group
+	graphTiles   *cache.LRU[*graphTile]
 
 	scopeSF    singleflight.Group
 	snapCache  *cache.LRU[*GridSnapshot]
@@ -53,6 +56,9 @@ func NewService(pool *pgxpool.Pool) *Service {
 			}
 			return int64(len(g.Chunks))*int64(ChunkBytes*2+64) + 128
 		}),
+		graphTiles: cache.NewLRU[*graphTile](256, 64<<20, 10*time.Minute, func(t *graphTile) int64 {
+			return t.bytes
+		}),
 		statsCache: cache.NewLRU[*Stats](64, 1<<20, 10*time.Minute, func(_ *Stats) int64 {
 			return 128
 		}),
@@ -62,12 +68,14 @@ func NewService(pool *pgxpool.Pool) *Service {
 	}
 }
 
-// WarmUp asynchronously preloads OSM road data in the background on startup.
+// WarmUp prepares the road grid after startup or a new OSM import, before the first map request needs it.
 func (s *Service) WarmUp(ctx context.Context) {
 	if s == nil || s.pool == nil {
 		return
 	}
-	_, _ = s.ensureOSMData(ctx)
+	if _, err := s.ensureOSMRoads(ctx); err != nil {
+		log.Printf("[FOG GRID] Przygotowanie siatki dróg: %v", err)
+	}
 }
 
 func (s *Service) InvalidateUser(userID string) {
@@ -85,40 +93,40 @@ func (s *Service) InvalidateOSM() {
 		return
 	}
 	s.osmMu.Lock()
-	s.osmData = nil
+	s.osmRoads = nil
 	s.osmMu.Unlock()
+	s.graphTiles.Clear()
 	s.snapCache.Clear()
 	s.statsCache.Clear()
 	s.tileCache.Clear()
 }
 
-func (s *Service) ensureOSMData(ctx context.Context) (*OSMRoadData, error) {
+// ensureOSMRoads returns road data matching the current OSM import. The import is checked every 2 minutes,
+// because comparing it means counting all road edges.
+func (s *Service) ensureOSMRoads(ctx context.Context) (*osmRoads, error) {
 	s.osmMu.RLock()
-	cur := s.osmData
+	cur, checkedAt := s.osmRoads, s.osmCheckedAt
 	s.osmMu.RUnlock()
-	if cur != nil && time.Since(cur.loadedAt) < 2*time.Minute {
+	if cur != nil && time.Since(checkedAt) < 2*time.Minute {
 		return cur, nil
 	}
 
 	ch := s.osmSF.DoChan("osm", func() (any, error) {
-		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 		defer cancel()
-		if cur != nil {
-			if sig, err := queryOSMSignature(runCtx, s.pool); err == nil && sig == cur.Signature {
-				s.osmMu.Lock()
-				cur.loadedAt = time.Now()
-				s.osmMu.Unlock()
-				return cur, nil
-			}
-		}
-		built, err := BuildOSMRoadData(runCtx, s.pool)
+		sig, err := queryOSMSignature(runCtx, s.pool)
 		if err != nil {
+			return nil, fmt.Errorf("query osm road signature: %w", err)
+		}
+		if err := ensureRoadChunks(runCtx, s.pool, sig); err != nil {
 			return nil, err
 		}
+		roads := &osmRoads{signature: sig, tiles: s.graphTiles}
 		s.osmMu.Lock()
-		s.osmData = built
+		s.osmRoads = roads
+		s.osmCheckedAt = time.Now()
 		s.osmMu.Unlock()
-		return built, nil
+		return roads, nil
 	})
 	select {
 	case <-ctx.Done():
@@ -127,7 +135,7 @@ func (s *Service) ensureOSMData(ctx context.Context) (*OSMRoadData, error) {
 		if res.Err != nil {
 			return nil, res.Err
 		}
-		return res.Val.(*OSMRoadData), nil
+		return res.Val.(*osmRoads), nil
 	}
 }
 
@@ -236,32 +244,28 @@ func normalizeDaysMode(raw string) string {
 }
 
 func (s *Service) ensureScopeSnapshot(ctx context.Context, userID, profileID, snapKey string) (*GridSnapshot, error) {
-	// Fast path: check lightweight OSM signature before loading full OSM road graph into memory.
-	osmSig, sigErr := queryOSMSignature(ctx, s.pool)
+	roads, err := s.ensureOSMRoads(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	if profileID != "" {
-		if sigErr == nil {
-			fresh, err := s.isProfileGridClean(ctx, profileID, osmSig)
-			if err != nil {
-				return nil, err
-			}
-			if fresh {
-				if cached, ok := s.snapCache.Get(snapKey); ok {
-					return cached, nil
-				}
-				snap, err := s.loadScopeChunksFromDB(ctx, "profile_discovery_grid_chunks", "profile_id", profileID)
-				if err != nil {
-					return nil, err
-				}
-				s.snapCache.Set(snapKey, snap)
-				return snap, nil
-			}
-		}
-		osmData, err := s.ensureOSMData(ctx)
+		fresh, err := s.isProfileGridClean(ctx, profileID, roads.signature)
 		if err != nil {
 			return nil, err
 		}
-		snap, err := s.syncProfileGrid(ctx, profileID, osmData)
+		if fresh {
+			if cached, ok := s.snapCache.Get(snapKey); ok {
+				return cached, nil
+			}
+			snap, err := s.loadScopeChunksFromDB(ctx, "profile_discovery_grid_chunks", "profile_id", profileID)
+			if err != nil {
+				return nil, err
+			}
+			s.snapCache.Set(snapKey, snap)
+			return snap, nil
+		}
+		snap, err := s.syncProfileGrid(ctx, profileID, roads)
 		if err != nil {
 			return nil, err
 		}
@@ -274,18 +278,14 @@ func (s *Service) ensureScopeSnapshot(ctx context.Context, userID, profileID, sn
 		return nil, err
 	}
 	var dirtyProfiles []string
-	if sigErr == nil {
-		for _, pID := range profileIDs {
-			clean, err := s.isProfileGridClean(ctx, pID, osmSig)
-			if err != nil {
-				return nil, err
-			}
-			if !clean {
-				dirtyProfiles = append(dirtyProfiles, pID)
-			}
+	for _, pID := range profileIDs {
+		clean, err := s.isProfileGridClean(ctx, pID, roads.signature)
+		if err != nil {
+			return nil, err
 		}
-	} else {
-		dirtyProfiles = profileIDs
+		if !clean {
+			dirtyProfiles = append(dirtyProfiles, pID)
+		}
 	}
 
 	var userNeedsRebuild bool
@@ -299,7 +299,7 @@ func (s *Service) ensureScopeSnapshot(ctx context.Context, userID, profileID, sn
 		userNeedsRebuild = true
 	}
 
-	if sigErr == nil && len(dirtyProfiles) == 0 && !userNeedsRebuild && userOSMSig == osmSig {
+	if len(dirtyProfiles) == 0 && !userNeedsRebuild && userOSMSig == roads.signature {
 		if cached, ok := s.snapCache.Get(snapKey); ok {
 			return cached, nil
 		}
@@ -311,17 +311,13 @@ func (s *Service) ensureScopeSnapshot(ctx context.Context, userID, profileID, sn
 		return snap, nil
 	}
 
-	osmData, err := s.ensureOSMData(ctx)
-	if err != nil {
-		return nil, err
-	}
 	for _, pID := range dirtyProfiles {
-		if _, err := s.syncProfileGrid(ctx, pID, osmData); err != nil {
+		if _, err := s.syncProfileGrid(ctx, pID, roads); err != nil {
 			return nil, err
 		}
 	}
 
-	snap, err := s.rebuildUserUnionGrid(ctx, userID, osmData)
+	snap, err := s.rebuildUserUnionGrid(ctx, userID, roads)
 	if err != nil {
 		return nil, err
 	}

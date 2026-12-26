@@ -398,6 +398,15 @@ export function buildTransitPopup(props, coords, hooks) {
     ['Źródło', props.source || 'GTFS / Open Data']
   ]));
 
+  if (hooks.canFollowVehicle?.(props)) {
+    const fly = document.createElement('button');
+    fly.type = 'button';
+    fly.className = 'live-ship-track-btn';
+    fly.textContent = hooks.isFollowingVehicle(props) ? 'Zakończ lot' : 'Leć za pojazdem';
+    fly.addEventListener('click', () => hooks.followVehicle(props));
+    box.append(fly);
+  }
+
   const feedId = String(props.feed_id || '');
   const tripId = String(props.trip_id || '');
   if (feedId && (tripId || props.vehicle_code || props.route)) {

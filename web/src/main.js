@@ -80,7 +80,8 @@ async function bootstrap() {
     onToggleMeasure: () => measureManager?.toggle()
   });
   setBaseStyleRef(baseStyle);
-  map.addControl(new BasemapControl(createBasemapController(map)), 'bottom-right');
+  const basemap = createBasemapController(map);
+  map.addControl(new BasemapControl(basemap), 'bottom-right');
 
   const drawers = initDrawers({
     isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()),
@@ -110,7 +111,7 @@ async function bootstrap() {
   });
 
   setup3DControls(map, { resetPitchOnMap3D: true });
-  initLiveManager(map, { isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()) });
+  initLiveManager(map, { isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()), wind: basemap.wind, vehicles: basemap.vehicles, vehicleFollow: basemap.vehicleFollow });
   initLeftPanelShell({ styleStudio, drawers });
   initPoiInspector(map, { isStyleStudioOpen: () => Boolean(styleStudio?.isOpen()) });
   searchBar = initSearchBar(map, {

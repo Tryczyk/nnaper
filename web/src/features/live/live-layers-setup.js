@@ -17,6 +17,7 @@ export const LIVE_LAYERS = {
   sor:       { sourceId: 'live-sor-src',       layerId: 'live-sor-layer',       label: 'Kolejki SOR',  refreshMs: 300000 },
   hydro:     { sourceId: 'live-hydro-src',     layerId: 'live-hydro-layer',     label: 'Stany rzek',   refreshMs: 600000 },
   lightning: { sourceId: 'live-lightning-src', layerId: 'live-lightning-layer', label: 'Burze',        refreshMs: 60000 },
+  wind:      { sourceId: 'live-wind-src',      layerId: 'live-wind-layer',      label: 'Wiatr',        refreshMs: 0 },
   satellites: { sourceId: 'live-satellites-src', layerId: 'live-satellites-layer', label: 'Satelity', refreshMs: 0 },
   radar:     { sourceId: 'live-radar-src',     layerId: 'live-radar-layer',     label: 'Radar opadów', refreshMs: 300000 }
 };

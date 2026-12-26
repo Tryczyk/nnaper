@@ -18,13 +18,36 @@ func makeSyntheticLoopRoute(cc ChunkCoord, x0, y0, x1, y1 int) map[ChunkCoord]*C
 	return map[ChunkCoord]*ChunkBits{cc: rc}
 }
 
+func enclosedMasks(t *testing.T, route map[ChunkCoord]*ChunkBits, osmChunks map[ChunkCoord]*OSMChunkBits, win ChunkBox) map[ChunkCoord]*ChunkBits {
+	t.Helper()
+	enclosed, err := ComputeEnclosedMasks(route, func(coords []ChunkCoord) (map[ChunkCoord]*ChunkBits, error) {
+		out := make(map[ChunkCoord]*ChunkBits)
+		for _, cc := range coords {
+			if oc := osmChunks[cc]; oc != nil {
+				out[cc] = &oc.Drivable
+			}
+		}
+		return out, nil
+	}, win, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return enclosed
+}
+
+func matcherFromEdges(edges []roadEdge) *roadMatcher {
+	return &roadMatcher{loadTile: func(key graphTileKey) (*graphTile, error) {
+		return buildGraphTile(key, edges), nil
+	}}
+}
+
 func TestEnclosureWithoutUncoveredRoadsUnlocksInterior(t *testing.T) {
 	cc := ChunkCoord{X: 2260, Y: 1308}
 	route := makeSyntheticLoopRoute(cc, 20, 20, 40, 40)
 	osmChunks := map[ChunkCoord]*OSMChunkBits{}
 	win := ChunkBox{MinX: cc.X, MaxX: cc.X, MinY: cc.Y, MaxY: cc.Y}
 
-	enclosed := ComputeEnclosedMasks(route, osmChunks, win, nil, false)
+	enclosed := enclosedMasks(t, route, osmChunks, win)
 	ec := enclosed[cc]
 	if ec == nil {
 		t.Fatal("expected enclosed chunk to be populated")
@@ -53,7 +76,7 @@ func TestEnclosureBlockedByUncoveredPublicRoadAndUnlockedAfterDrivingIt(t *testi
 	osmChunks := map[ChunkCoord]*OSMChunkBits{cc: oc}
 	win := ChunkBox{MinX: cc.X, MaxX: cc.X, MinY: cc.Y, MaxY: cc.Y}
 
-	enclosedBefore := ComputeEnclosedMasks(route, osmChunks, win, nil, false)
+	enclosedBefore := enclosedMasks(t, route, osmChunks, win)
 	if ec := enclosedBefore[cc]; ec != nil && ec.PopCount() > 0 {
 		t.Fatalf("expected 0 enclosed cells while interior public road is uncovered, got %d", ec.PopCount())
 	}
@@ -62,7 +85,7 @@ func TestEnclosureBlockedByUncoveredPublicRoadAndUnlockedAfterDrivingIt(t *testi
 	for y := 21; y <= 35; y++ {
 		route[cc].Set(30, y)
 	}
-	enclosedAfter := ComputeEnclosedMasks(route, osmChunks, win, nil, false)
+	enclosedAfter := enclosedMasks(t, route, osmChunks, win)
 	ec := enclosedAfter[cc]
 	if ec == nil || ec.PopCount() != 361-15 {
 		got := 0
@@ -84,7 +107,7 @@ func TestServiceAndRestrictedRoadsDoNotBlockEnclosure(t *testing.T) {
 	osmChunks := map[ChunkCoord]*OSMChunkBits{cc: oc}
 	win := ChunkBox{MinX: cc.X, MaxX: cc.X, MinY: cc.Y, MaxY: cc.Y}
 
-	enclosed := ComputeEnclosedMasks(route, osmChunks, win, nil, false)
+	enclosed := enclosedMasks(t, route, osmChunks, win)
 	ec := enclosed[cc]
 	if ec == nil || ec.PopCount() != 361 {
 		t.Fatalf("expected service/private road not to block enclosure (want 361, got %v)", ec)
@@ -101,26 +124,11 @@ func TestSparseSamplingAndTunnelBridgedByOSMRoadGraph(t *testing.T) {
 	pC := [2]float64{baseLon + dLon, baseLat + dLat}
 	pD := [2]float64{baseLon, baseLat + dLat}
 
-	osmData := &OSMRoadData{
-		Chunks:     make(map[ChunkCoord]*OSMChunkBits),
-		adj:        make(map[int64][]adjRef),
-		nodeCoords: map[int64][2]float64{1: pA, 2: pB, 3: pC, 4: pD},
-		buckets:    make(map[bucketKey][]int32),
-	}
+	var edges []roadEdge
 	addEdge := func(src, dst int64, c0, c1 [2]float64) {
-		lenM := HaversineMeters(c0[1], c0[0], c1[1], c1[0])
-		idx := int32(len(osmData.edges))
-		osmData.edges = append(osmData.edges, roadEdge{
-			sourceNode: src, targetNode: dst, lengthM: lenM, coords: [][2]float64{c0, c1},
+		edges = append(edges, roadEdge{
+			sourceNode: src, targetNode: dst, lengthM: HaversineMeters(c0[1], c0[0], c1[1], c1[0]), coords: [][2]float64{c0, c1},
 		})
-		osmData.adj[src] = append(osmData.adj[src], adjRef{edgeIdx: idx, toNode: dst, costM: lenM})
-		osmData.adj[dst] = append(osmData.adj[dst], adjRef{edgeIdx: idx, toNode: src, reverse: true, costM: lenM})
-		b0 := bucketForLonLat(c0[0], c0[1])
-		b1 := bucketForLonLat(c1[0], c1[1])
-		osmData.buckets[b0] = append(osmData.buckets[b0], idx)
-		if b1 != b0 {
-			osmData.buckets[b1] = append(osmData.buckets[b1], idx)
-		}
 	}
 	addEdge(1, 2, pA, pB)
 	addEdge(2, 3, pB, pC)
@@ -139,13 +147,15 @@ func TestSparseSamplingAndTunnelBridgedByOSMRoadGraph(t *testing.T) {
 	routeChunks := make(map[ChunkCoord]*ChunkBits)
 	var touched ChunkBox
 	hasTouched := false
-	RasterizeTrajectoryIntoChunks(samples, osmData, routeChunks, &touched, &hasTouched)
+	if err := RasterizeTrajectoryIntoChunks(samples, matcherFromEdges(edges), routeChunks, &touched, &hasTouched); err != nil {
+		t.Fatal(err)
+	}
 	if !hasTouched {
 		t.Fatal("expected touched chunks from sparse GPS loop")
 	}
 
 	win := ChunkBox{MinX: touched.MinX - 1, MaxX: touched.MaxX + 1, MinY: touched.MinY - 1, MaxY: touched.MaxY + 1}
-	enclosed := ComputeEnclosedMasks(routeChunks, osmData.Chunks, win, nil, false)
+	enclosed := enclosedMasks(t, routeChunks, nil, win)
 	snap := assembleSnapshot(routeChunks, enclosed)
 	if snap.EncloseCells == 0 {
 		t.Fatalf("expected enclosed interior cells from sparse 10s GPS loop, got 0 (route=%d)", snap.RouteCells)

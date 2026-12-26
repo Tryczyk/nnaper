@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"syscall"
@@ -96,6 +98,7 @@ func main() {
 	invalidateOSMCaches := func() {
 		routingService.InvalidateGraphCache()
 		fogGridService.InvalidateOSM()
+		go fogGridService.WarmUp(context.Background())
 	}
 
 	authService := auth.NewService(database.Pool, auth.ServiceOptions{
@@ -245,7 +248,17 @@ func main() {
 					},
 				},
 				"parser_queue": jobsManager.QueueStats(),
+				"memory":       memoryStats(),
 			})
+		})
+		api.Get("/internal/heap", func(w http.ResponseWriter, r *http.Request) {
+			if !authorizeDiagnosticsRequest(r, cfg.DiagnosticsToken) {
+				httpx.WriteError(w, http.StatusForbidden, "Brak dostępu do diagnostyki wewnętrznej.")
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			runtime.GC()
+			_ = pprof.Lookup("heap").WriteTo(w, 0)
 		})
 		api.With(authLimiter.Middleware).Post("/auth/register", authService.HandleRegister)
 		api.With(authLimiter.Middleware).Post("/auth/login", authService.HandleLogin)
@@ -283,6 +296,8 @@ func main() {
 		api.With(liveLimiter.Middleware).Get("/live/satellites", liveService.HandleSatellites)
 		api.With(liveLimiter.Middleware).Get("/live/clouds", liveService.HandleClouds)
 		api.With(liveLimiter.Middleware).Get("/live/aurora", liveService.HandleAurora)
+		api.With(liveLimiter.Middleware).Get("/live/wind", liveService.HandleWind)
+		api.With(liveLimiter.Middleware).Get("/live/quakes", liveService.HandleQuakes)
 		api.With(liveLimiter.Middleware).Get("/live/point-weather", liveService.HandlePointWeather)
 		api.With(liveLimiter.Middleware).Get("/live/air-quality", liveService.HandleAirQuality)
 		api.With(liveLimiter.Middleware).Get("/live/sor", liveService.HandleSOR)
@@ -479,6 +494,18 @@ func runCommand(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 	}
 	fmt.Printf("Hasło tymczasowe użytkownika %s: %s\nWszystkie sesje zostały wylogowane. Zmień hasło po zalogowaniu.\n", username, password)
 	return nil
+}
+
+// memoryStats reports the Go heap in MiB: in use, kept by the runtime and already returned to the system.
+func memoryStats() map[string]any {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return map[string]any{
+		"heap_in_use_mb":   m.HeapInuse >> 20,
+		"heap_idle_mb":     (m.HeapIdle - m.HeapReleased) >> 20,
+		"heap_released_mb": m.HeapReleased >> 20,
+		"goroutines":       runtime.NumGoroutine(),
+	}
 }
 
 func authorizeDiagnosticsRequest(r *http.Request, expectedToken string) bool {

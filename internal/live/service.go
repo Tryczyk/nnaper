@@ -217,6 +217,10 @@ type Service struct {
 	clouds            feed[[]byte]
 	swpcBase          string
 	aurora            feed[auroraData]
+	gfsURL            string
+	wind              feed[windData]
+	quakesBase        string
+	quakes            feed[[]quake]
 	openMeteoURL      string
 	routeWeatherCache *cache.LRU[[]byte]
 }
@@ -329,6 +333,8 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		celestrakBase: defaultCelestrakBase,
 		cloudsURL:     defaultCloudsURL,
 		swpcBase:      defaultSWPCBase,
+		gfsURL:        defaultGFSURL,
+		quakesBase:    defaultQuakesBase,
 		openMeteoURL:  defaultOpenMeteoURL,
 		routeWeatherCache: cache.NewLRU[[]byte](128, 8<<20, 20*time.Minute, func(b []byte) int64 {
 			return int64(len(b))

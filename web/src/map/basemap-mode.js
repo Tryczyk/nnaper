@@ -4,13 +4,17 @@ import {
   AUTO_MODE, getBasemapChoice, getBasemapMode, hasCityBuildings, isCity3DWanted, isGlobeWanted, modeForSun, setAutoMode, setCityBuildings,
   storeBasemapMode, storeCity3DWanted, storeGlobeWanted
 } from './basemap-state.js';
+import { createAnimOverlay } from './anim-overlay.js';
 import { BASEMAP_MODES, isVectorMode } from './basemap-theme.js';
 import { createCityLayer } from './city/city-layer.js';
 import { createCitySky } from './city/city-sky.js';
+import { createCityVehicles } from './city/city-vehicles.js';
+import { createVehicleFollow } from './city/vehicle-follow.js';
 import { createGlobeView } from './globe/globe-view.js';
 import { applyCustomizationsToMap, setBaseStyleRef } from './layer-config.js';
 import { buildMapStyle } from './layers.js';
 import { mapTime } from './map-time.js';
+import { createWind } from './wind/wind.js';
 
 const BUILDINGS_LAYER_ID = 'Budynki/Bryły 3D';
 const TILT_ZOOM = 15.4;
@@ -105,7 +109,10 @@ export function createBasemapController(map) {
 
   const pmtiles = getPmtilesUrl().replace(/^pmtiles:\/\//, '');
   const lowPower = window.matchMedia?.('(pointer: coarse)').matches || (navigator.hardwareConcurrency || 8) <= 4;
+  const vehicles = createCityVehicles({ lowPower });
+  const vehicleFollow = createVehicleFollow(map, vehicles);
   const city = createCityLayer({
+    vehicles,
     sources: { pmtilesUrl: pmtiles, tileJsonUrl: isGlobalHybridEnabled() ? new URL(getGlobalTilesUrl(), window.location.href).href : '' },
     lowPower,
     onUnavailable: () => {
@@ -114,7 +121,10 @@ export function createBasemapController(map) {
     }
   });
 
-  const globe = createGlobeView(map, { onChange: notify });
+  const overlay = createAnimOverlay(map);
+  const globe = createGlobeView(map, { overlay, onChange: notify });
+  const wind = createWind(map, { overlay, lowPower });
+  wind.onChange(notify);
   const sky = createCitySky(map, {
     city,
     lowPower,
@@ -181,6 +191,7 @@ export function createBasemapController(map) {
     current = style;
     syncCity();
     globe.setMode(getBasemapMode());
+    wind.setMode(getBasemapMode());
   }
 
   /** Glob ma domyślnie wygląd ciemny; po wyłączeniu wraca wygląd zwykłej mapy. */
@@ -261,6 +272,9 @@ export function createBasemapController(map) {
     isGlobe: isGlobeWanted,
     setGlobe,
     globe,
+    wind,
+    vehicles,
+    vehicleFollow,
     sky,
     skyPart,
     setTime,

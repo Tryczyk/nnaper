@@ -1,23 +1,5 @@
 import { apiFetch, apiJson } from '../../core/api.js';
-
-const RETRY_MS = 60_000;
-
-/** Dane pobierane dopiero, gdy są potrzebne, i odświeżane co `ttl`; po błędzie następna próba za minutę. */
-function refreshing(ttl, load, label) {
-  let next = 0;
-  let loading = false;
-  return () => {
-    if (loading || Date.now() < next) return;
-    loading = true;
-    load()
-      .then(() => { next = Date.now() + ttl; })
-      .catch((err) => {
-        next = Date.now() + RETRY_MS;
-        console.warn(`Glob: brak danych (${label})`, err?.message || err);
-      })
-      .finally(() => { loading = false; });
-  };
-}
+import { refreshing } from '../refreshing.js';
 
 export function createGlobeWeatherData({ onClouds, onAurora }) {
   return {

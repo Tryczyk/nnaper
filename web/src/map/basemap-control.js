@@ -20,7 +20,7 @@ const GLOBE_ICON = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="1
 const SKY_ICON = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <circle cx="8.5" cy="8.5" r="3.5"/><path d="M8.5 1.8v1.4M1.8 8.5h1.4M3.8 3.8l1 1M13.2 3.8l-1 1M3.8 13.2l1-1"/><path d="M10.5 20h7a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.4 1.6A2.8 2.8 0 0 0 10.5 20Z"/>
 </svg>`;
-const SKY_LABEL = { globe: 'Niebo: chmury, zorza i lot za ISS', city: 'Słońce i pogoda w mieście' };
+const SKY_LABEL = { globe: 'Niebo i Ziemia: chmury, wiatr, trzęsienia ziemi, lot za ISS', city: 'Słońce i pogoda w mieście' };
 
 /** Wybór wyglądu mapy, widok globu i miasta 3D oraz okienko nieba. */
 export class BasemapControl {

@@ -249,6 +249,110 @@
   }
 }
 
+/* Autobusy i tramwaje w mieście 3D: numery linii i pasek lotu za pojazdem */
+.vehicle-labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.vehicle-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 1px 6px;
+  border: 1.5px solid #34d399;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #f8fafc;
+  font: 700 12px/1.35 system-ui, -apple-system, sans-serif;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.vehicle-label.is-planned {
+  border-color: #fbbf24;
+}
+
+.vehicle-label.is-selected {
+  z-index: 1;
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.vehicle-follow {
+  position: absolute;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  max-width: calc(100vw - 130px);
+  padding: 8px 8px 8px 14px;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.95);
+  color: #e2e8f0;
+  font: 600 13px/1.35 system-ui, -apple-system, sans-serif;
+  transform: translateX(-50%);
+}
+
+.vehicle-follow button {
+  flex: none;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid #475569;
+  border-radius: 7px;
+  background: #1e293b;
+  color: #f1f5f9;
+  font: inherit;
+  cursor: pointer;
+}
+
+.vehicle-follow button:hover {
+  border-color: #38bdf8;
+  color: #38bdf8;
+}
+
+@media (max-width: 768px) {
+  /* Nad dolnym menu i podziałką, na lewo od przycisków mapy. */
+  .vehicle-follow {
+    bottom: calc(128px + env(safe-area-inset-bottom, 0px));
+    left: 10px;
+    max-width: calc(100vw - 80px);
+    transform: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .vehicle-follow button {
+    min-height: 44px;
+  }
+}
+
+/* Wiatr i trzęsienia ziemi: ruchome płótno nad mapą */
+.map-anim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.quake-line {
+  margin-top: 3px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.sky-panel p .sky-link {
+  margin: 0;
+  padding: 0;
+}
+
 /* Deszcz, śnieg i mgła nad miastem 3D */
 .city-weather {
   position: absolute;

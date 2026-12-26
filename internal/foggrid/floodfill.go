@@ -2,32 +2,35 @@ package foggrid
 
 import "math/bits"
 
+// drivableLoader returns the public drivable road cells of the given chunks; chunks without roads may be left out.
+type drivableLoader func([]ChunkCoord) (map[ChunkCoord]*ChunkBits, error)
+
 // ComputeEnclosedMasks runs a 2-pass 4-connected flood-fill over the chunk window win.
 //
 // Pass 1 marks all non-route cells reachable from the window perimeter (and from
 // exterior-connected empty chunks, skipped in O(1) without allocating 8 KB arrays).
 //
 // Pass 2 inspects every remaining enclosed 4-connected component C of non-route cells:
-//   - If C contains ZERO uncovered public drivable OSM road cells (osmChunks.Drivable == 0),
+//   - If C contains ZERO uncovered public drivable OSM road cells,
 //     every cell in C is marked visited_by_enclosure (enclosed_mask = 1).
 //   - If C contains ANY uncovered public drivable OSM road cell, C stays unvisited.
 func ComputeEnclosedMasks(
 	routeChunks map[ChunkCoord]*ChunkBits,
-	osmChunks map[ChunkCoord]*OSMChunkBits,
+	loadDrivable drivableLoader,
 	win ChunkBox,
 	prevEnclosed map[ChunkCoord]*ChunkBits,
 	isPartialWindow bool,
-) map[ChunkCoord]*ChunkBits {
+) (map[ChunkCoord]*ChunkBits, error) {
 	result := make(map[ChunkCoord]*ChunkBits)
 	if len(routeChunks) == 0 || win.MaxX < win.MinX || win.MaxY < win.MinY {
-		return result
+		return result, nil
 	}
 
 	wChunks := int(win.MaxX - win.MinX + 1)
 	hChunks := int(win.MaxY - win.MinY + 1)
 	totalChunks := wChunks * hChunks
 	if totalChunks <= 0 {
-		return result
+		return result, nil
 	}
 
 	chunkIndex := func(cx, cy int32) int {
@@ -79,11 +82,17 @@ func ComputeEnclosedMasks(
 	// Allocate visited bitplanes only for active (non-exteriorEmpty) chunks.
 	extVisited := make([]*ChunkBits, totalChunks)
 	compVisited := make([]*ChunkBits, totalChunks)
+	var active []ChunkCoord
 	for i := 0; i < totalChunks; i++ {
 		if !exteriorEmpty[i] {
 			extVisited[i] = &ChunkBits{}
 			compVisited[i] = &ChunkBits{}
+			active = append(active, ChunkCoord{X: win.MinX + int32(i%wChunks), Y: win.MinY + int32(i/wChunks)})
 		}
+	}
+	drivable, err := loadDrivable(active)
+	if err != nil {
+		return nil, err
 	}
 
 	// Pack cell coordinates into uint64: (chunkIdx << 16) | (ly << 8) | lx
@@ -249,7 +258,7 @@ func ComputeEnclosedMasks(
 							Y: win.MinY + int32(curIdx/wChunks),
 						}
 						if !hasUncoveredRoad {
-							if oc := osmChunks[cc]; oc != nil && oc.Drivable.Get(clx, cly) {
+							if roads := drivable[cc]; roads != nil && roads.Get(clx, cly) {
 								hasUncoveredRoad = true
 							}
 						}
@@ -296,5 +305,5 @@ func ComputeEnclosedMasks(
 		}
 	}
 
-	return result
+	return result, nil
 }

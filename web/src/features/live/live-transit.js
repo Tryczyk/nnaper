@@ -1,13 +1,14 @@
 import { apiUrl } from '../../core/api.js';
 import { events, EVENTS } from '../../core/events.js';
 import { advanceScheduledFeatures } from './live-helpers.js';
+import { VEHICLE_MIN_ZOOM } from '../../map/city/city-vehicles.js';
 import { emptyFC, LIVE_LAYERS, OVERLAY_IDS, setGeoJSON } from './live-layers-setup.js';
 import { buildScheduledTripStatusPopup, buildTransitPopup } from './live-popups.js';
 
 const GPS_OPERATORS = new Set(['all', 'gdansk', 'gdynia', 'krakow', 'poznan', 'szczecin', 'torun', 'legnica']);
 
 export function createTransitController({
-  map, ensureOverlays, ensureLayer, isMapStyleReady, getBBoxParam,
+  map, vehicles, ensureOverlays, ensureLayer, isMapStyleReady, getBBoxParam,
   state, filters, counts, updateCountUI, updateStatusPill, syncButton, toggleLayer, fetchLayer, popup, getPopupHooks
 }) {
   const telemetryByLayer = { rail: { gps: 0, sched: 0 }, transit: { gps: 0, sched: 0 } };
@@ -17,6 +18,13 @@ export function createTransitController({
   let scheduleAnimTimer = null;
   let urbanRefreshTimer = null;
   let activeTransitTripKey = null;
+
+  /** W mieście 3D z bliska ikony ustępują miejsca modelom pojazdów. */
+  function syncIconRange() {
+    const max = vehicles?.isActive() ? VEHICLE_MIN_ZOOM : 24;
+    for (const key of ['transit', 'virtual']) if (map.getLayer(LIVE_LAYERS[key].layerId)) map.setLayerZoomRange(LIVE_LAYERS[key].layerId, 0, max);
+  }
+  vehicles?.onActiveChange(syncIconRange);
 
   function updateTransitTelemetryUI() {
     const gpsEl = document.getElementById('live-telemetry-gps');
@@ -87,6 +95,8 @@ export function createTransitController({
       for (const f of allFeats) {
         if (f?.properties?.data_source === 'gps') gpsFeats.push(f); else virtualFeats.push(f);
       }
+      vehicles?.setGroup('transit', state.transit ? gpsFeats : null);
+      vehicles?.setGroup('virtual', state.virtual ? virtualFeats : null);
       if (state.transit) {
         ensureLayer('transit');
         setGeoJSON(map, LIVE_LAYERS.transit.sourceId, { type: 'FeatureCollection', features: gpsFeats });
@@ -98,6 +108,7 @@ export function createTransitController({
         setGeoJSON(map, LIVE_LAYERS.virtual.sourceId, { type: 'FeatureCollection', features: advanceScheduledFeatures(virtualFeats, 0) });
         counts.virtual = virtualFeats.length; updateCountUI('virtual'); syncScheduleAnimTimer();
       }
+      syncIconRange();
       telemetryByLayer.transit = { gps: state.transit ? gpsFeats.length : 0, sched: state.virtual ? virtualFeats.length : 0 };
       updateTransitTelemetryUI(); updateStatusPill();
       updateTransitLoadingHint('urban', Array.isArray(geojson.loading_feeds) ? geojson.loading_feeds : []);
@@ -165,6 +176,7 @@ export function createTransitController({
   }
 
   function cleanupOnDisable(key) {
+    if (key !== 'rail') vehicles?.setGroup(key, null);
     clearTimeout(loadingRetryTimers[key]); loadingRetryTimers[key] = null;
     if (key === 'virtual') { scheduledSnapshots.virtual = null; telemetryByLayer.transit.sched = 0; syncScheduleAnimTimer(); }
     else if (key === 'transit') telemetryByLayer.transit.gps = 0;

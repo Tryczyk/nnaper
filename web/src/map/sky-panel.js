@@ -32,6 +32,10 @@ const HTML = `
     <label class="sky-check"><input type="checkbox" data-show="clouds"> Chmury z satelitów</label>
     <label class="sky-check"><input type="checkbox" data-show="aurora"> Zorza polarna</label>
     <p id="sky-aurora"></p>
+    <label class="sky-check"><input type="checkbox" id="sky-wind"> Wiatr</label>
+    <p id="sky-wind-text"></p>
+    <label class="sky-check"><input type="checkbox" data-show="quakes"> Trzęsienia ziemi</label>
+    <p id="sky-quakes"><span></span> <button type="button" class="sky-link">Pokaż</button></p>
     <div class="sky-row">
       <button type="button" class="sky-btn" id="sky-iss"></button>
       <button type="button" class="sky-btn" id="sky-fast">30× szybciej</button>
@@ -63,6 +67,8 @@ export function createSkyPanel(basemap) {
   $('#sky-now').addEventListener('click', () => basemap.setTime(null));
   $('#sky-weather').addEventListener('change', (e) => basemap.sky.setWeatherOn(e.target.checked));
   root.querySelectorAll('[data-show]').forEach((box) => box.addEventListener('change', () => basemap.globe.setShown(box.dataset.show, box.checked)));
+  $('#sky-wind').addEventListener('change', (e) => basemap.wind.setOn(e.target.checked));
+  $('#sky-quakes button').addEventListener('click', () => basemap.globe.quakes.showStrongest());
   $('#sky-iss').addEventListener('click', async () => {
     const on = !basemap.globe.isFollowing();
     const ok = await basemap.globe.setFollowing(on);
@@ -93,6 +99,11 @@ export function createSkyPanel(basemap) {
     } else if (part === 'globe') {
       root.querySelectorAll('[data-show]').forEach((box) => { box.checked = basemap.globe.isShown(box.dataset.show); });
       $('#sky-aurora').textContent = auroraText(basemap.globe.aurora());
+      $('#sky-wind').checked = basemap.wind.isOn();
+      $('#sky-wind-text').textContent = basemap.wind.isOn() ? `W środku mapy: ${basemap.wind.text()}` : '';
+      const quakes = basemap.globe.isShown('quakes') ? basemap.globe.quakes.summary() : '';
+      $('#sky-quakes').hidden = !quakes;
+      $('#sky-quakes span').textContent = quakes;
       const following = basemap.globe.isFollowing();
       $('#sky-iss').textContent = following ? 'Zakończ lot' : 'Leć za ISS';
       $('#sky-iss').setAttribute('aria-pressed', String(following));

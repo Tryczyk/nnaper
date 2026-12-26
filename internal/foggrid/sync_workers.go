@@ -16,14 +16,14 @@ type epochSample struct {
 
 // RasterizeTrajectoryIntoChunks projects an ordered sequence of GPS samples onto
 // 25 m ZCell=20 route chunks, interpolating segments and map-matching sparse gaps
-// (65 m < d <= 2500 m, including tunnels) along osmData's road graph.
+// (65 m < d <= 2500 m, including tunnels) along the OSM road graph.
 func RasterizeTrajectoryIntoChunks(
 	samples []epochSample,
-	osmData *OSMRoadData,
+	roads *roadMatcher,
 	routeChunks map[ChunkCoord]*ChunkBits,
 	touchedBox *ChunkBox,
 	hasTouched *bool,
-) {
+) error {
 	markCell := func(gx, gy int) {
 		cc, lx, ly := Grid20ToChunkLocal(gx, gy)
 		rc := routeChunks[cc]
@@ -86,9 +86,15 @@ func RasterizeTrajectoryIntoChunks(
 			continue
 		}
 
-		if distM <= 65.0 {
-			drawLine(prev.lon, prev.lat, cur.lon, cur.lat)
-		} else if path, matched := osmData.MatchGapToOSMRoads(prev.lon, prev.lat, cur.lon, cur.lat); matched && len(path) >= 2 {
+		var path [][2]float64
+		matched := false
+		if distM > 65.0 {
+			var err error
+			if path, matched, err = roads.matchGap(prev.lon, prev.lat, cur.lon, cur.lat); err != nil {
+				return err
+			}
+		}
+		if matched {
 			for i := 0; i < len(path)-1; i++ {
 				drawLine(path[i][0], path[i][1], path[i+1][0], path[i+1][1])
 			}
@@ -99,9 +105,10 @@ func RasterizeTrajectoryIntoChunks(
 		}
 		prev = cur
 	}
+	return nil
 }
 
-func (s *Service) syncProfileGrid(ctx context.Context, profileID string, osmData *OSMRoadData) (*GridSnapshot, error) {
+func (s *Service) syncProfileGrid(ctx context.Context, profileID string, roads *osmRoads) (*GridSnapshot, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -120,12 +127,12 @@ func (s *Service) syncProfileGrid(ctx context.Context, profileID string, osmData
 		FROM profile_discovery_grid_sync
 		WHERE profile_id = $1::uuid;
 	`, profileID).Scan(&needsFull, &prevSig, &syncVerBefore)
-	if err != nil || prevSig != osmData.Signature {
+	if err != nil || prevSig != roads.signature {
 		needsFull = true
 	}
 
 	if !needsFull {
-		snap, ok, err := s.tryApplyIncrementalProfileDeltasTx(ctx, tx, profileID, osmData, syncVerBefore)
+		snap, ok, err := s.tryApplyIncrementalProfileDeltasTx(ctx, tx, profileID, roads, syncVerBefore)
 		if err != nil {
 			return nil, err
 		}
@@ -137,7 +144,7 @@ func (s *Service) syncProfileGrid(ctx context.Context, profileID string, osmData
 		}
 	}
 
-	snap, err := s.fullRebuildProfileGridTx(ctx, tx, profileID, osmData, syncVerBefore)
+	snap, err := s.fullRebuildProfileGridTx(ctx, tx, profileID, roads, syncVerBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +158,7 @@ func (s *Service) tryApplyIncrementalProfileDeltasTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	profileID string,
-	osmData *OSMRoadData,
+	roads *osmRoads,
 	syncVerBefore int64,
 ) (*GridSnapshot, bool, error) {
 	rows, err := tx.Query(ctx, `
@@ -230,7 +237,9 @@ func (s *Service) tryApplyIncrementalProfileDeltasTx(
 
 	var touched ChunkBox
 	hasTouched := false
-	RasterizeTrajectoryIntoChunks(samples, osmData, routeChunks, &touched, &hasTouched)
+	if err := RasterizeTrajectoryIntoChunks(samples, roads.matcher(ctx, tx), routeChunks, &touched, &hasTouched); err != nil {
+		return nil, false, err
+	}
 
 	if hasTouched {
 		win := ChunkBox{
@@ -239,7 +248,10 @@ func (s *Service) tryApplyIncrementalProfileDeltasTx(
 			MaxX: min32(ChunkGridDim-1, touched.MaxX+incrementalHaloChunks),
 			MaxY: min32(ChunkGridDim-1, touched.MaxY+incrementalHaloChunks),
 		}
-		newEnclosed := ComputeEnclosedMasks(routeChunks, osmData.Chunks, win, prevEnclosed, true)
+		newEnclosed, err := ComputeEnclosedMasks(routeChunks, roads.drivable(ctx, tx), win, prevEnclosed, true)
+		if err != nil {
+			return nil, false, err
+		}
 		for cy := win.MinY; cy <= win.MaxY; cy++ {
 			for cx := win.MinX; cx <= win.MaxX; cx++ {
 				cc := ChunkCoord{X: cx, Y: cy}
@@ -259,7 +271,7 @@ func (s *Service) tryApplyIncrementalProfileDeltasTx(
 	if _, err := tx.Exec(ctx, `DELETE FROM profile_discovery_grid_deltas WHERE profile_id = $1::uuid AND delta_id <= $2;`, profileID, maxDeltaID); err != nil {
 		return nil, false, err
 	}
-	if err := finalizeProfileSyncTx(ctx, tx, profileID, osmData.Signature, syncVerBefore, snap); err != nil {
+	if err := finalizeProfileSyncTx(ctx, tx, profileID, roads.signature, syncVerBefore, snap); err != nil {
 		return nil, false, err
 	}
 	return snap, true, nil
@@ -269,7 +281,7 @@ func (s *Service) fullRebuildProfileGridTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	profileID string,
-	osmData *OSMRoadData,
+	roads *osmRoads,
 	syncVerBefore int64,
 ) (*GridSnapshot, error) {
 	samples, err := queryEpochsSamplesTx(ctx, tx, `
@@ -286,7 +298,9 @@ func (s *Service) fullRebuildProfileGridTx(
 	routeChunks := make(map[ChunkCoord]*ChunkBits, 128)
 	var touched ChunkBox
 	hasTouched := false
-	RasterizeTrajectoryIntoChunks(samples, osmData, routeChunks, &touched, &hasTouched)
+	if err := RasterizeTrajectoryIntoChunks(samples, roads.matcher(ctx, tx), routeChunks, &touched, &hasTouched); err != nil {
+		return nil, err
+	}
 
 	covRows, err := tx.Query(ctx, `
 		SELECT ST_AsBinary(r.geom)
@@ -335,7 +349,10 @@ func (s *Service) fullRebuildProfileGridTx(
 			MaxX: min32(ChunkGridDim-1, touched.MaxX+1),
 			MaxY: min32(ChunkGridDim-1, touched.MaxY+1),
 		}
-		enclosed = ComputeEnclosedMasks(routeChunks, osmData.Chunks, win, nil, false)
+		enclosed, err = ComputeEnclosedMasks(routeChunks, roads.drivable(ctx, tx), win, nil, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	snap := assembleSnapshot(routeChunks, enclosed)
@@ -343,13 +360,13 @@ func (s *Service) fullRebuildProfileGridTx(
 		return nil, err
 	}
 	_, _ = tx.Exec(ctx, `DELETE FROM profile_discovery_grid_deltas WHERE profile_id = $1::uuid;`, profileID)
-	if err := finalizeProfileSyncTx(ctx, tx, profileID, osmData.Signature, syncVerBefore, snap); err != nil {
+	if err := finalizeProfileSyncTx(ctx, tx, profileID, roads.signature, syncVerBefore, snap); err != nil {
 		return nil, err
 	}
 	return snap, nil
 }
 
-func (s *Service) rebuildUserUnionGrid(ctx context.Context, userID string, osmData *OSMRoadData) (*GridSnapshot, error) {
+func (s *Service) rebuildUserUnionGrid(ctx context.Context, userID string, roads *osmRoads) (*GridSnapshot, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -415,7 +432,10 @@ func (s *Service) rebuildUserUnionGrid(ctx context.Context, userID string, osmDa
 			MaxX: min32(ChunkGridDim-1, touched.MaxX+1),
 			MaxY: min32(ChunkGridDim-1, touched.MaxY+1),
 		}
-		enclosed = ComputeEnclosedMasks(routeChunks, osmData.Chunks, win, nil, false)
+		enclosed, err = ComputeEnclosedMasks(routeChunks, roads.drivable(ctx, tx), win, nil, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	snap := assembleSnapshot(routeChunks, enclosed)
@@ -438,7 +458,7 @@ func (s *Service) rebuildUserUnionGrid(ctx context.Context, userID string, osmDa
 			route_cells_total = EXCLUDED.route_cells_total,
 			enclosed_cells_total = EXCLUDED.enclosed_cells_total,
 			last_synced_at = EXCLUDED.last_synced_at;
-	`, userID, stillDirty, verBefore, osmData.Signature, snap.RouteCells, snap.EncloseCells); err != nil {
+	`, userID, stillDirty, verBefore, roads.signature, snap.RouteCells, snap.EncloseCells); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

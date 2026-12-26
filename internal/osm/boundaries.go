@@ -46,9 +46,13 @@ func EnsureBoundariesIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath st
 		source = boundarySource{file: filepath.Base(pbfPath), size: info.Size()}
 	}
 
-	saved, wayERefs, err := loadBoundaryProgress(ctx, pool)
+	saved, wayERefs, unfinished, err := loadBoundaryProgress(ctx, pool)
 	if err != nil {
 		return err
+	}
+	if unfinished {
+		// Stopped while the units themselves were being saved: they are incomplete and have to be read again.
+		unitsCount, saved = 0, nil
 	}
 	if saved != nil && unitsCount > 0 && (statErr != nil || *saved == source) {
 		log.Printf("[OSM BOUNDARIES] Wznawiam przerwane przypisywanie krawędzi do granic.")
@@ -62,7 +66,7 @@ func EnsureBoundariesIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath st
 	if statErr != nil {
 		if unitsCount > 0 && realUnitsCount > 0 {
 			if err := runInTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return startBoundaryProgressTx(ctx, tx, source, nil)
+				return startBoundaryProgressTx(ctx, tx, source, nil, 0)
 			}); err != nil {
 				return err
 			}
@@ -81,14 +85,10 @@ func EnsureBoundariesIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath st
 		return ensureFallbackHierarchyLocked(ctx, pool)
 	}
 
-	if err := runInTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := ingestBoundariesTx(ctx, tx, extracted, placeWikidata); err != nil {
-			return err
-		}
-		return startBoundaryProgressTx(ctx, tx, source, wayERefs)
-	}); err != nil {
+	if err := ingestBoundaries(ctx, pool, source, extracted, placeWikidata, wayERefs); err != nil {
 		return err
 	}
+	log.Printf("[OSM BOUNDARIES] Granice i miejscowości zapisane po %v.", time.Since(start).Round(time.Second))
 	if err := attributeEdgesAndBuildStreets(ctx, pool, wayERefs); err != nil {
 		return err
 	}
@@ -281,37 +281,73 @@ func extractAdminBoundariesAndMetaFromPBF(pbfPath string) ([]extractedBoundary, 
 	return out, placeWikidata, wayERefs, nil
 }
 
-func ingestBoundariesTx(ctx context.Context, tx pgx.Tx, extracted []extractedBoundary, placeWikidata map[int64]string) error {
-	if _, err := tx.Exec(ctx, `TRUNCATE TABLE osm_road_edge_admin, osm_streets, osm_admin_units RESTART IDENTITY CASCADE;`); err != nil {
-		return fmt.Errorf("czyszczenie tabel granic: %w", err)
-	}
-	_, continentID, err := insertWorldAndContinentTx(ctx, tx)
-	if err != nil {
+// ingestBoundaries saves the units on several connections, so it is not one transaction.
+// Until it ends, osm_boundaries_progress holds unitsUnfinished and a restart begins from the file again.
+func ingestBoundaries(ctx context.Context, pool *pgxpool.Pool, source boundarySource, extracted []extractedBoundary, placeWikidata, wayERefs map[int64]string) error {
+	var continentID int64
+	if err := runInTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `TRUNCATE TABLE osm_road_edge_admin, osm_streets, osm_admin_units RESTART IDENTITY CASCADE;`); err != nil {
+			return fmt.Errorf("czyszczenie tabel granic: %w", err)
+		}
+		if err := startBoundaryProgressTx(ctx, tx, source, wayERefs, unitsUnfinished); err != nil {
+			return err
+		}
+		var err error
+		_, continentID, err = insertWorldAndContinentTx(ctx, tx)
+		return err
+	}); err != nil {
 		return err
 	}
 
-	const batchSize = 200
-	for i := 0; i < len(extracted); i += batchSize {
-		end := min(i+batchSize, len(extracted))
-		batch := &pgx.Batch{}
-		for _, b := range extracted[i:end] {
-			batch.Queue(`
-				INSERT INTO osm_admin_units (unit_key, osm_id, osm_type, level, level_order, admin_level, name, name_normalized,
-					is_synthetic, has_full_osm_data, bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat, centroid_lon, centroid_lat, geom, wikidata)
-				SELECT $1, $2, 'relation', $3, $4, $5, $6, $7, FALSE, TRUE,
-					ST_XMin(g), ST_YMin(g), ST_XMax(g), ST_YMax(g), ST_X(ST_PointOnSurface(g)), ST_Y(ST_PointOnSurface(g)), g, NULLIF($9, '')
-				FROM (SELECT ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_BuildArea(ST_GeomFromText($8, 4326))), 3)) AS g) sub
-				WHERE g IS NOT NULL AND NOT ST_IsEmpty(g) AND ST_Area(g) > 0;`,
-				b.UnitKey, b.OSMID, b.Level, b.LevelOrder, b.AdminLevel, b.Name, b.NameNormalized, b.MultiLineWKT, b.Wikidata)
-		}
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return fmt.Errorf("wstawianie geometrii granic: %w", err)
-		}
-	}
-	if err := linkAdminHierarchyTx(ctx, tx, continentID, inferFallbackCountry(extracted)); err != nil {
+	const batchSize = 100
+	batches := (len(extracted) + batchSize - 1) / batchSize
+	if err := runParallel(ctx, importWorkers(pool), batches, func(ctx context.Context, i int) error {
+		first := i * batchSize
+		return insertBoundaries(ctx, pool, continentID+int64(first)+1, extracted[first:min(first+batchSize, len(extracted))])
+	}); err != nil {
 		return err
 	}
-	return synthesizeMissingLocalitiesTx(ctx, tx, placeWikidata)
+
+	if err := runInTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT setval(pg_get_serial_sequence('osm_admin_units', 'unit_id'), $1)`, continentID+int64(len(extracted))); err != nil {
+			return fmt.Errorf("numeracja granic: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `ANALYZE osm_admin_units;`); err != nil {
+			return err
+		}
+		return linkAdminHierarchyTx(ctx, tx, continentID, inferFallbackCountry(extracted))
+	}); err != nil {
+		return err
+	}
+	if err := synthesizeMissingLocalities(ctx, pool, placeWikidata); err != nil {
+		return err
+	}
+	if _, err := pool.Exec(ctx, `ANALYZE osm_admin_units;`); err != nil {
+		return err
+	}
+	_, err := pool.Exec(ctx, `UPDATE osm_boundaries_progress SET next_edge_id = 0`)
+	return err
+}
+
+// insertBoundaries numbers the units itself: when units of one level overlap, the lower unit_id wins,
+// and that must not depend on which connection was faster.
+func insertBoundaries(ctx context.Context, pool *pgxpool.Pool, firstUnitID int64, boundaries []extractedBoundary) error {
+	batch := &pgx.Batch{}
+	for i, b := range boundaries {
+		batch.Queue(`
+			INSERT INTO osm_admin_units (unit_id, unit_key, osm_id, osm_type, level, level_order, admin_level, name, name_normalized,
+				is_synthetic, has_full_osm_data, bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat, centroid_lon, centroid_lat, geom, wikidata)
+			SELECT $10, $1, $2, 'relation', $3, $4, $5, $6, $7, FALSE, TRUE,
+				ST_XMin(g), ST_YMin(g), ST_XMax(g), ST_YMax(g), ST_X(pt), ST_Y(pt), g, NULLIF($9, '')
+			FROM (SELECT ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_BuildArea(ST_GeomFromText($8, 4326))), 3)) AS g OFFSET 0) sub
+			CROSS JOIN LATERAL (SELECT ST_PointOnSurface(g) AS pt OFFSET 0) p
+			WHERE g IS NOT NULL AND NOT ST_IsEmpty(g) AND ST_Area(g) > 0;`,
+			b.UnitKey, b.OSMID, b.Level, b.LevelOrder, b.AdminLevel, b.Name, b.NameNormalized, b.MultiLineWKT, b.Wikidata, firstUnitID+int64(i))
+	}
+	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("wstawianie geometrii granic: %w", err)
+	}
+	return nil
 }
 
 func insertWorldAndContinentTx(ctx context.Context, tx pgx.Tx) (int64, int64, error) {
@@ -472,14 +508,7 @@ func linkAdminHierarchyTx(ctx context.Context, tx pgx.Tx, continentID int64, fal
 
 func linkLevelToParentsTx(ctx context.Context, tx pgx.Tx, childOrder int16, parentOrders []int16, pruneOrphans bool) error {
 	for _, pOrder := range parentOrders {
-		if _, err := tx.Exec(ctx, `
-			UPDATE osm_admin_units c SET parent_id = m.unit_id FROM (
-				SELECT DISTINCT ON (ch.unit_id) ch.unit_id AS child_id, pa.unit_id AS unit_id
-				FROM osm_admin_units ch JOIN osm_admin_units pa ON pa.level_order = $2 AND pa.geom IS NOT NULL AND ch.geom IS NOT NULL AND pa.geom && ch.geom
-				 AND (ST_Covers(pa.geom, ST_PointOnSurface(ch.geom)) OR ST_Area(ST_Intersection(pa.geom, ch.geom)) > ST_Area(ch.geom) * 0.5)
-				WHERE ch.level_order = $1 AND ch.parent_id IS NULL
-				ORDER BY ch.unit_id, CASE WHEN ST_Covers(pa.geom, ST_PointOnSurface(ch.geom)) THEN 0 ELSE 1 END, ST_Area(ST_Intersection(pa.geom, ch.geom)) DESC
-			) m WHERE c.unit_id = m.child_id;`, childOrder, pOrder); err != nil {
+		if _, err := tx.Exec(ctx, linkToParentsSQL, childOrder, pOrder); err != nil {
 			return fmt.Errorf("linkowanie %d->%d: %w", childOrder, pOrder, err)
 		}
 	}
@@ -489,3 +518,34 @@ func linkLevelToParentsTx(ctx context.Context, tx pgx.Tx, childOrder int16, pare
 	}
 	return nil
 }
+
+// linkToParentsSQL picks the parent that covers the child's inner point. Intersections are slow,
+// so they are computed only for children covered by several parents or by none. When several parents
+// contain the whole child, the smallest one is the closest.
+const linkToParentsSQL = `
+	WITH ch AS MATERIALIZED (
+		SELECT unit_id, geom, ST_SetSRID(ST_MakePoint(centroid_lon, centroid_lat), 4326) AS pt
+		FROM osm_admin_units
+		WHERE level_order = $1 AND parent_id IS NULL AND geom IS NOT NULL
+	),
+	covering AS MATERIALIZED (
+		SELECT ch.unit_id AS child_id, pa.unit_id AS parent_id, count(*) OVER (PARTITION BY ch.unit_id) AS parents
+		FROM ch JOIN osm_admin_units pa ON pa.level_order = $2 AND ST_Covers(pa.geom, ch.pt)
+	),
+	best AS (
+		SELECT child_id, parent_id FROM covering WHERE parents = 1
+		UNION ALL
+		(SELECT DISTINCT ON (c.child_id) c.child_id, c.parent_id
+		 FROM covering c JOIN ch ON ch.unit_id = c.child_id JOIN osm_admin_units pa ON pa.unit_id = c.parent_id
+		 WHERE c.parents > 1
+		 ORDER BY c.child_id, round((ST_Area(ST_Intersection(pa.geom, ch.geom)) / ST_Area(ch.geom))::numeric, 6) DESC,
+			ST_Area(pa.geom), c.parent_id)
+		UNION ALL
+		(SELECT DISTINCT ON (ch.unit_id) ch.unit_id, pa.unit_id
+		 FROM ch JOIN osm_admin_units pa ON pa.level_order = $2 AND pa.geom && ch.geom
+		 CROSS JOIN LATERAL (SELECT ST_Area(ST_Intersection(pa.geom, ch.geom)) AS shared OFFSET 0) x
+		 WHERE NOT EXISTS (SELECT 1 FROM covering c WHERE c.child_id = ch.unit_id)
+		   AND x.shared > ST_Area(ch.geom) * 0.5
+		 ORDER BY ch.unit_id, x.shared DESC, pa.unit_id)
+	)
+	UPDATE osm_admin_units c SET parent_id = best.parent_id FROM best WHERE c.unit_id = best.child_id;`

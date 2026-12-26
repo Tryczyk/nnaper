@@ -77,7 +77,7 @@ function buildCar() {
  * Warstwa MapLibre rysująca miasto 3D. Geometrię liczy worker, karta graficzna dostaje gotowe bufory,
  * a nieruchoma mapa nie kosztuje nic: klatki powstają tylko przy ruchu albo dojściu nowego kafelka.
  */
-export function createCityLayer({ sources, lowPower = false, onUnavailable } = {}) {
+export function createCityLayer({ sources, lowPower = false, vehicles = null, onUnavailable } = {}) {
   const cacheSize = lowPower ? 8 : 20;
   const maxParallel = 2;
   const tiles = new Map();
@@ -95,6 +95,8 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
   let slowness = 0;
   let lastFrameAt = 0;
   let frame = null;
+  let center = 1;
+  let streetTiles = '';
   let retryTimer = null;
 
   function compile(vs, fs) {
@@ -152,6 +154,7 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    vehicles?.init({ gl, compile, buffer, attrib, quad: shared.quad });
   }
 
   function uploadTile(entry, tile) {
@@ -234,6 +237,7 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
       entry.state = 'ready';
       entry.data = data.tile;
       entry.metersPerUnit = data.metersPerUnit;
+      entry.streets = data.tile.streets;
     }
     map?.triggerRepaint();
   }
@@ -282,8 +286,9 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     const now = performance.now();
     const dt = now - lastFrameAt;
     lastFrameAt = now;
-    // Dłuższa przerwa to postój mapy albo karta w tle, nie wolne rysowanie.
-    if (!frame || dt > 400) return;
+    // Dłuższa przerwa to postój mapy albo karta w tle, nie wolne rysowanie. Pojazdy na stojącej mapie
+    // same proszą o rzadsze klatki.
+    if (!frame || dt > 400 || !map.isMoving()) return;
     slowness = Math.max(0, slowness + (dt > SLOW_FRAME_MS ? 1 : -1));
     if (slowness < SLOW_FRAMES || economy === 2) return;
     economy++;
@@ -322,6 +327,14 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     }
   }
 
+  function shareStreets(wanted) {
+    const ready = wanted.filter((t) => tiles.get(t.key)?.state === 'ready');
+    const keys = ready.map((t) => t.key).sort().join();
+    if (keys === streetTiles) return;
+    streetTiles = keys;
+    vehicles.setTiles(ready.map(({ key, x, y }) => ({ x, y, streets: tiles.get(key).streets })));
+  }
+
   function prepareFrame(args) {
     frame = null;
     if (!active || !worker) return;
@@ -329,6 +342,7 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     if (zoom < CITY_MIN_ZOOM - 0.4) return;
     const wanted = visibleTiles(args.defaultProjectionData.mainMatrix);
     requestTiles(wanted);
+    if (vehicles) shareStreets(wanted);
     const grow = smoothstep(CITY_MIN_ZOOM, CITY_MIN_ZOOM + 0.6, zoom);
     if (grow <= 0) return;
     const now = performance.now();
@@ -361,7 +375,6 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
       draw,
       zoom,
       pitch,
-      center: (0.5 / Math.tan(args.fov / 2)) * map.getCanvas().clientHeight,
       right: [Math.cos(bearing), Math.sin(bearing), 0],
       up: [Math.sin(bearing) * Math.cos(pitch), -Math.cos(bearing) * Math.cos(pitch), Math.sin(pitch)]
     };
@@ -436,7 +449,7 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     gl.uniform3fv(p.u.u_sunColor, light.sunColor);
     gl.uniform3fv(p.u.u_ambient, light.ambient);
     gl.uniform1f(p.u.u_snow, light.snow);
-    gl.uniform1f(p.u.u_center, frame.center);
+    gl.uniform1f(p.u.u_center, center);
   }
 
   function drawScene() {
@@ -545,6 +558,7 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     onAdd(m, context) {
       map = m;
       gl = context;
+      vehicles?.onAdd(m);
       if (typeof WebGL2RenderingContext === 'undefined' || !(gl instanceof WebGL2RenderingContext)) {
         gl = null;
         onUnavailable?.();
@@ -561,6 +575,7 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
 
     onRemove() {
       clearTimeout(retryTimer);
+      vehicles?.onRemove();
       worker?.terminate();
       worker = null;
       for (const e of tiles.values()) freeTile(e);
@@ -575,24 +590,29 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     prerender(_gl, args) {
       if (!gl || !programs) return;
       watchSpeed();
+      center = (0.5 / Math.tan(args.fov / 2)) * map.getCanvas().clientHeight;
       prepareFrame(args);
       if (frame && castsShadows()) drawShadows();
     },
 
-    render() {
-      if (gl && programs && frame) drawScene();
+    render(_gl, args) {
+      if (!gl || !programs) return;
+      if (frame) drawScene();
+      vehicles?.draw({ main: args.defaultProjectionData.mainMatrix, tileMatrix, light, useLit });
     },
 
     /** Włącza miasto w planie jasnym lub ciemnym; w widoku satelitarnym nie zajmuje pamięci ani łącza. */
     configure({ enabled, nightMode }) {
       active = Boolean(enabled && gl);
       night = Boolean(nightMode);
+      vehicles?.setActive(active);
       if (active) startWorker();
       else {
         worker?.terminate();
         worker = null;
         for (const e of tiles.values()) freeTile(e);
         tiles.clear();
+        streetTiles = '';
         frame = null;
       }
       map?.triggerRepaint();

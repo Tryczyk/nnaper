@@ -145,7 +145,7 @@ func finalizeProfileSyncTx(ctx context.Context, tx pgx.Tx, profileID, osmSig str
 }
 
 func (s *Service) buildFilteredDaysSnapshot(ctx context.Context, userID, profileID, daysNorm, snapKey string) (*GridSnapshot, error) {
-	osmData, err := s.ensureOSMData(ctx)
+	roads, err := s.ensureOSMRoads(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +246,9 @@ func (s *Service) buildFilteredDaysSnapshot(ctx context.Context, userID, profile
 	routeChunks := make(map[ChunkCoord]*ChunkBits, 32)
 	var touched ChunkBox
 	hasTouched := false
-	RasterizeTrajectoryIntoChunks(samples, osmData, routeChunks, &touched, &hasTouched)
+	if err := RasterizeTrajectoryIntoChunks(samples, roads.matcher(ctx, s.pool), routeChunks, &touched, &hasTouched); err != nil {
+		return nil, err
+	}
 
 	var enclosed map[ChunkCoord]*ChunkBits
 	if hasTouched {
@@ -256,7 +258,10 @@ func (s *Service) buildFilteredDaysSnapshot(ctx context.Context, userID, profile
 			MaxX: min32(ChunkGridDim-1, touched.MaxX+1),
 			MaxY: min32(ChunkGridDim-1, touched.MaxY+1),
 		}
-		enclosed = ComputeEnclosedMasks(routeChunks, osmData.Chunks, win, nil, false)
+		enclosed, err = ComputeEnclosedMasks(routeChunks, roads.drivable(ctx, s.pool), win, nil, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	snap := assembleSnapshot(routeChunks, enclosed)
 	s.snapCache.Set(snapKey, snap)

@@ -23,6 +23,7 @@ import {
   buildTransitPopup,
   buildWeatherPopup
 } from './live-popups.js';
+import { vehicleKey } from '../../map/city/city-vehicles.js';
 import { createFuelPricesController } from './live-fuel-prices.jsx';
 import { mountLivePanelTab } from './LivePanelTab.jsx';
 import { createLightningController } from './live-lightning.js';
@@ -32,14 +33,14 @@ import { buildSorPopup } from './live-sor-popup.js';
 import { createTransitController } from './live-transit.js';
 import { createWeatherRadarController } from './live-weather-roads.js';
 
-export function initLiveManager(map, { isStyleStudioOpen } = {}) {
+export function initLiveManager(map, { isStyleStudioOpen, wind, vehicles, vehicleFollow } = {}) {
   if (!map) return;
 
   const state = {
     aircraft: false, airports: false, ships: false, ports: false,
     rail: false, transit: false, virtual: false, stops: false,
     cameras: false, incidents: false, weather: false, aqi: false, sor: false, radar: false,
-    hydro: false, lightning: false, satellites: false
+    hydro: false, lightning: false, wind: false, satellites: false
   };
   const counts = {};
   Object.keys(state).forEach((k) => { counts[k] = 0; });
@@ -95,7 +96,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     if (launcherBadge) { launcherBadge.textContent = n > 0 ? `LIVE · ${n}` : '0 aktywnych'; launcherBadge.classList.toggle('has-active', n > 0); }
     if (panelBadge) { panelBadge.textContent = String(n); panelBadge.classList.toggle('has-active', n > 0); }
     if (n === 0 || !isLivePanelOpen()) { statusPill.classList.add('hidden'); return; }
-    statusPill.textContent = `LIVE · ${activeKeys.map((k) => (k === 'radar' ? `Radar: ${radarCtrl?.getTimeLabel() || 'aktywny'}` : k === 'lightning' ? `Burze: ${lightningCtrl.getTimeLabel()}` : `${LIVE_LAYERS[k].label}: ${counts[k] || 0}`)).join('  |  ')}`;
+    statusPill.textContent = `LIVE · ${activeKeys.map((k) => (k === 'radar' ? `Radar: ${radarCtrl?.getTimeLabel() || 'aktywny'}` : k === 'lightning' ? `Burze: ${lightningCtrl.getTimeLabel()}` : k === 'wind' ? `Wiatr: ${wind.text()}` : `${LIVE_LAYERS[k].label}: ${counts[k] || 0}`)).join('  |  ')}`;
     statusPill.classList.remove('hidden');
   }
 
@@ -114,7 +115,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
 
   let popupHooks = null;
   const transitCtrl = createTransitController({
-    map, ensureOverlays, ensureLayer, isMapStyleReady, getBBoxParam,
+    map, vehicles, ensureOverlays, ensureLayer, isMapStyleReady, getBBoxParam,
     state, filters, counts, updateCountUI, updateStatusPill, syncButton, toggleLayer, fetchLayer,
     popup, getPopupHooks: () => popupHooks
   });
@@ -133,7 +134,15 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     getActiveTransitTripKey: transitCtrl.getActiveTransitTripKey,
     clearTransitTrip: transitCtrl.clearTransitTrip,
     showTransitTrip: transitCtrl.showTransitTrip,
-    locateTransitTrip: transitCtrl.locateTransitTrip
+    locateTransitTrip: transitCtrl.locateTransitTrip,
+    // Lot za pojazdem ma sens tylko tam, gdzie jest modelem 3D, a nie ikoną.
+    canFollowVehicle: (props) => Boolean(vehicles?.isActive() && vehicles.locate(vehicleKey(props))),
+    isFollowingVehicle: (props) => Boolean(vehicleFollow?.isFollowing(vehicleKey(props))),
+    followVehicle(props) {
+      popup.remove();
+      if (this.isFollowingVehicle(props)) vehicleFollow.stop();
+      else vehicleFollow.start(vehicleKey(props));
+    }
   };
 
   async function fetchLayer(key) {
@@ -145,6 +154,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     try {
       if (key === 'ships') { ensureLayer('ships'); maritimeCtrl.scheduleShipCountUpdate(350); return; }
       if (key === 'lightning') { lightningCtrl.refresh(); return; }
+      if (key === 'wind') { wind.setOn(true); return; }
       if (key === 'satellites') { await satellitesCtrl.refresh(); return; }
       if (key === 'radar') { await radarCtrl.fetchRadar(controller.signal); return; }
 
@@ -186,6 +196,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     if (key === 'radar') radarCtrl.resetRadarOnDisable();
     if (key === 'lightning') lightningCtrl.disable();
     if (key === 'satellites') satellitesCtrl.disable();
+    if (key === 'wind') wind.setOn(false);
     if (key === 'ships') maritimeCtrl.clearShipTrack();
     if (key === 'aircraft') aviationCtrl.clearFlightTrack();
     if (key === 'transit' || key === 'virtual' || key === 'rail') transitCtrl.cleanupOnDisable(key);
@@ -201,6 +212,12 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     const ms = LIVE_LAYERS[key].refreshMs;
     if (ms > 0) timers[key] = setInterval(() => { if (state[key] && !document.hidden) fetchLayer(key); }, ms);
   }
+
+  // Wiatr ma też przełącznik w okienku nieba na globie.
+  wind?.onChange(() => {
+    if (wind.isOn() !== state.wind) toggleLayer('wind', wind.isOn());
+    else if (state.wind) updateStatusPill();
+  });
 
   const fuelPrices = createFuelPricesController(document.getElementById('live-fuel-prices'));
 
@@ -238,13 +255,19 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   const onStyleReady = () => {
     styleReady = true; let needUrban = false;
     for (const k of Object.keys(LIVE_LAYERS)) {
-      if (state[k] && !map.getLayer(LIVE_LAYERS[k].layerId)) { if (k === 'transit' || k === 'virtual') needUrban = true; else fetchLayer(k); }
+      if (state[k] && k !== 'wind' && !map.getLayer(LIVE_LAYERS[k].layerId)) { if (k === 'transit' || k === 'virtual') needUrban = true; else fetchLayer(k); }
     }
     if (needUrban) transitCtrl.fetchUrbanTransit();
   };
   map.on('style.load', onStyleReady);
   map.once('load', onStyleReady);
-  map.on('moveend', () => {
+  let lastFollowFetch = 0;
+  map.on('moveend', (e) => {
+    // W locie za pojazdem mapa kończy ruch co sekundę; danych nie trzeba tak często.
+    if (e.nnaperFollow) {
+      if (Date.now() - lastFollowFetch < 12_000) return;
+      lastFollowFetch = Date.now();
+    }
     clearTimeout(moveEndDebounce);
     moveEndDebounce = setTimeout(() => {
       for (const k of ['aircraft', 'airports', 'ports', 'rail', 'stops', 'cameras', 'incidents', 'sor']) { if (state[k]) fetchLayer(k); }
@@ -255,8 +278,25 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
   map.on('sourcedata', (e) => { if (state.ships && e.sourceId === LIVE_LAYERS.ships.sourceId && e.isSourceLoaded) maritimeCtrl.scheduleShipCountUpdate(250); });
 
   const CLICK_PRIORITY = ['aircraft', 'ships', 'rail', 'transit', 'virtual', 'stops', 'airports', 'ports', 'cameras', 'incidents', 'sor', 'weather', 'aqi', 'hydro', 'satellites'];
+  let popupVehicle = null;
+  function openVehiclePopup(e) {
+    const hit = vehicles?.hit(e.point, window.matchMedia?.('(pointer: coarse)').matches ? 34 : 26);
+    if (!hit) return false;
+    e._nnaperPopupHandled = true;
+    events.emit(EVENTS.MAP_POPUP_OPENED, 'live');
+    popup.setLngLat(hit.coords).setDOMContent(buildTransitPopup(hit.props, hit.coords, popupHooks)).addTo(map);
+    popupVehicle = hit.key;
+    return true;
+  }
+  // Dymek jedzie razem z pojazdem.
+  vehicles?.onFrame(() => {
+    const at = popupVehicle && vehicles.locate(popupVehicle);
+    if (at) popup.setLngLat(at.lngLat);
+  });
+
   map.on('click', (e) => {
     if (e._nnaperPopupHandled || document.getElementById('route-planner-panel')?.classList.contains('active') || document.body.classList.contains('playback-mode') || document.body.classList.contains('measure-mode') || isStyleStudioOpen?.()) return;
+    if (openVehiclePopup(e)) return;
     const activeLayers = CLICK_PRIORITY.filter((k) => state[k] && map.getLayer(LIVE_LAYERS[k].layerId)).map((k) => LIVE_LAYERS[k].layerId);
     if (activeLayers.length === 0) return;
     const feats = map.queryRenderedFeatures([[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]], { layers: activeLayers });
@@ -282,7 +322,7 @@ export function initLiveManager(map, { isStyleStudioOpen } = {}) {
     const dom = builders[f.layer.id]?.();
     if (dom) { e._nnaperPopupHandled = true; events.emit(EVENTS.MAP_POPUP_OPENED, 'live'); popup.setLngLat(coords).setDOMContent(dom).addTo(map); }
   });
-  popup.on('close', () => maritimeCtrl.abortShipDetail());
+  popup.on('close', () => { popupVehicle = null; maritimeCtrl.abortShipDetail(); });
   window.addEventListener('pagehide', () => {
     radarCtrl.stopRadarAnimation(); clearTimeout(moveEndDebounce);
     maritimeCtrl.dispose(); transitCtrl.dispose(); searchCtrl.abortAndClose();

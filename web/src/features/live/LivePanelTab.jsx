@@ -111,6 +111,12 @@ export function LivePanelTab() {
         <LiveCategoryCard accent="weather" title="Pogoda & Środowisko" defaultOpen>
           <LiveToggleRow id="btn-live-radar" title="Radar opadów (RainViewer 2h)" subtitle="Animowana pętla 13 klatek co 10 min" />
           <LiveToggleRow id="btn-live-lightning" title="Burze i wyładowania" subtitle="Satelita Meteosat (EUMETSAT), ostatnie minuty" />
+          <LiveToggleRow id="btn-live-wind" title="Wiatr" subtitle="Smugi płynące z wiatrem, prognoza NOAA GFS na teraz" />
+          <div className="live-sor-legend" aria-label="Kolory siły wiatru">
+            {['do 14 km/h', '14–29', '29–47', '47–72', 'ponad 72'].map((label, i) => (
+              <span key={label}><i className="live-legend-dot" style={{ background: `var(--wind-${i})` }} />{label}</span>
+            ))}
+          </div>
           <LiveToggleRow id="btn-live-weather" countId="live-count-weather" title="Pogoda i ostrzeżenia IMGW-PIB" subtitle="62 stacje synoptyczne + alerty st. 1–3" />
           <LiveToggleRow id="btn-live-aqi" countId="live-count-aqi" title="Jakość powietrza GIOŚ (AQI)" subtitle="Indeks jakości, PM2.5, PM10, NO₂, O₃" />
           <LiveToggleRow id="btn-live-hydro" countId="live-count-hydro" title="Stany rzek (IMGW-PIB)" subtitle="Stan wody względem progów ostrzegawczych i alarmowych" />

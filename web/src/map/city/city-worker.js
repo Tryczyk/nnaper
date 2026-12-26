@@ -81,7 +81,7 @@ self.onmessage = async ({ data: msg }) => {
     const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (msg.y + 0.5)) / 2 ** msg.z)));
     const metersPerUnit = (40075016.686 * Math.cos(lat)) / 2 ** msg.z / EXTENT;
     const tile = buildCityTile(bytes ? new VectorTile(new Pbf(new Uint8Array(bytes))).layers : {}, metersPerUnit);
-    self.postMessage({ key: msg.key, tile, metersPerUnit }, [tile.vertices, tile.indices.buffer, tile.trees.buffer, tile.cars.buffer, tile.lamps.buffer]);
+    self.postMessage({ key: msg.key, tile, metersPerUnit }, [tile.vertices, tile.indices.buffer, tile.trees.buffer, tile.cars.buffer, tile.lamps.buffer, tile.streets.buffer]);
   } catch (err) {
     self.postMessage({ key: msg.key, error: ctrl.signal.aborted ? 'aborted' : String(err?.message || err) });
   } finally {

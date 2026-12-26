@@ -554,10 +554,23 @@ paths:
   /api/internal/diagnostics:
     get:
       tags: [Health]
-      summary: Statystyki puli PostgreSQL, cache LRU i kolejki parsera (sieć lokalna lub X-Diagnostics-Token)
+      summary: Statystyki puli PostgreSQL, pamięci, cache LRU i kolejki parsera (sieć lokalna lub X-Diagnostics-Token)
       responses:
         '200':
           description: Statystyki diagnostyczne
+        '403':
+          description: Brak dostępu
+
+  /api/internal/heap:
+    get:
+      tags: [Health]
+      summary: Profil pamięci serwera dla `go tool pprof` (sieć lokalna lub X-Diagnostics-Token)
+      responses:
+        '200':
+          description: Plik profilu
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
         '403':
           description: Brak dostępu
 
@@ -918,6 +931,26 @@ paths:
       responses:
         '200':
           description: "`grid`: base64, bajt 0–100 % na stopień (wiersze 90°N–90°S, kolumny 0°–359°E); `max_kp_24h`; `in_poland`: none, north, country lub unknown"
+        '502':
+          description: Źródło niedostępne i brak wcześniejszych danych
+
+  /api/live/wind:
+    get:
+      tags: [Telemetry]
+      summary: Wiatr 10 m nad ziemią na całym świecie, siatka co 1° (NOAA GFS)
+      responses:
+        '200':
+          description: "`u` (na wschód) i `v` (na północ): base64, bajt ze znakiem na punkt, w jednostkach `step` m/s; wiersze 90°N–90°S, kolumny od 0° na wschód"
+        '502':
+          description: Źródło niedostępne i brak wcześniejszych danych
+
+  /api/live/quakes:
+    get:
+      tags: [Telemetry]
+      summary: Trzęsienia ziemi z ostatniej doby (od 2,5) i z tygodnia (od 4,5), od najnowszych (USGS)
+      responses:
+        '200':
+          description: Lista `quakes` z miejscem, siłą, głębokością i czasem
         '502':
           description: Źródło niedostępne i brak wcześniejszych danych
 
