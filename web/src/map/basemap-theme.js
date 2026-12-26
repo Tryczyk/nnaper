@@ -38,7 +38,8 @@ const PALETTES = {
     landmark: { text: '#2b2622', pill: '#fbf8f3' }
   },
   dark: {
-    land: { far: '#0f1322', near: '#17171a' },
+    // `world`: barwa globu, na którym ląd ma być jaśniejszy od oceanu.
+    land: { world: '#121d35', far: '#0f1322', near: '#17171a' },
     residential: { far: '#121728', near: '#1b1a1c' },
     industrial: { far: '#131827', near: '#1a1a1d' },
     grass: { far: '#0e1a20', near: '#151a12' },
@@ -46,7 +47,7 @@ const PALETTES = {
     park: { far: '#0e1b1f', near: '#141a12' },
     sand: { far: '#1a1c28', near: '#26221b' },
     pitch: { far: '#10211f', near: '#17231a' },
-    water: { far: '#0c1d33', near: '#0a1420' },
+    water: { world: '#050d1e', far: '#0c1d33', near: '#0a1420' },
     road: {
       motorway: ['#4b5275', '#54483a'], trunk: ['#474d6f', '#54483a'], ramp: ['#3d4363', '#4b4134'],
       primary: ['#363c5a', '#4f4437'], secondary: ['#2b3049', '#473d32'], tertiary: ['#262b42', '#40382f'],
@@ -72,7 +73,7 @@ const FLAT = {
 function flatPalette(mode) {
   const p = PALETTES[mode];
   const out = { ...p, building: FLAT[mode].building, road: {} };
-  for (const [key, c] of Object.entries(p)) if (c?.far) out[key] = { far: c.far, near: c.far };
+  for (const [key, c] of Object.entries(p)) if (c?.far) out[key] = { ...c, near: c.far };
   for (const [key, [far]] of Object.entries(p.road)) out.road[key] = [far, FLAT[mode].road[key] || far];
   return out;
 }
@@ -83,7 +84,8 @@ export function isVectorMode(mode) {
 
 function zoomColor(pair) {
   const [far, near] = Array.isArray(pair) ? pair : [pair.far, pair.near];
-  return ['interpolate', ['linear'], ['zoom'], 14.4, far, 15.8, near];
+  const world = pair.world ? [4, pair.world, 6.5, far] : [];
+  return ['interpolate', ['linear'], ['zoom'], ...world, 14.4, far, 15.8, near];
 }
 
 /** Szerokość drogi: z daleka stała w pikselach, z bliska rzeczywista w metrach (dla szerokości geogr. ok. 52°). */

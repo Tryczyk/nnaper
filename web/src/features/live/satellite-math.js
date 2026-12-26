@@ -41,6 +41,29 @@ export function positionAt(rec, date) {
   return { lat, lon, altitudeKm: geo.height, speedKmh: Math.hypot(x, y, z) * 3600 };
 }
 
+function toGlobe(eci, gmst) {
+  const { x, y, z } = eciToEcf(eci, gmst);
+  return [y / EARTH_RADIUS_KM, z / EARTH_RADIUS_KM, x / EARTH_RADIUS_KM];
+}
+
+/** Miejsce w przestrzeni w promieniach Ziemi, w układzie globu mapy (y: biegun północny, z: 0°E). */
+export function spacePosition(rec, date) {
+  const pos = propagate(rec, date)?.position;
+  return pos && Number.isFinite(pos.x) ? toGlobe(pos, gstime(date)) : null;
+}
+
+/** Jedno pełne okrążenie jako zamknięta orbita, widziana w chwili `date`. */
+export function orbitRing(rec, date, steps) {
+  const periodMs = ((2 * Math.PI) / rec.no) * 60_000;
+  const gmst = gstime(date);
+  const ring = [];
+  for (let i = 0; i <= steps; i++) {
+    const pos = propagate(rec, new Date(date.getTime() + (i / steps) * periodMs))?.position;
+    if (pos && Number.isFinite(pos.x)) ring.push(toGlobe(pos, gmst));
+  }
+  return ring;
+}
+
 /** Ślad na Ziemi jako MultiLineString, przerwany na 180. południku. */
 export function groundTrack(rec, date, { beforeMin = 10, afterMin = 95 } = {}) {
   const lines = [[]];

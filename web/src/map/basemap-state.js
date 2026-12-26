@@ -3,6 +3,8 @@ import { BASEMAP_MODES, isVectorMode } from './basemap-theme.js';
 
 const MODE_KEY = 'nnaper_basemap_mode';
 const CITY_KEY = 'nnaper_basemap_city3d';
+const GLOBE_KEY = 'nnaper_basemap_globe';
+const GLOBE_MODE_KEY = 'nnaper_basemap_globe_mode';
 const THEMED_PREFIXES = ['Drogi/', 'Ruch alternatywny/', 'Teren i Woda/', 'Lotnictwo i Góry/', 'Granice i Etykiety/', 'Punkty POI/'];
 
 let mode = null;
@@ -10,15 +12,23 @@ let cityBuildings = false;
 
 export function getBasemapMode() {
   if (!mode) {
-    const saved = readString(MODE_KEY, 'satellite');
-    mode = BASEMAP_MODES.includes(saved) ? saved : 'satellite';
+    // Glob ma własny wygląd, więc wyłączenie go przywraca to, co było na zwykłej mapie.
+    const fallback = isGlobeWanted() ? 'dark' : 'satellite';
+    const saved = readString(isGlobeWanted() ? GLOBE_MODE_KEY : MODE_KEY, fallback);
+    mode = BASEMAP_MODES.includes(saved) ? saved : fallback;
   }
   return mode;
 }
 
 export function storeBasemapMode(next) {
   mode = next;
-  writeString(MODE_KEY, next);
+  writeString(isGlobeWanted() ? GLOBE_MODE_KEY : MODE_KEY, next);
+}
+
+export const isGlobeWanted = () => readString(GLOBE_KEY, 'off') === 'on';
+export function storeGlobeWanted(on) {
+  writeString(GLOBE_KEY, on ? 'on' : 'off');
+  mode = null;
 }
 
 export const isCity3DWanted = () => readString(CITY_KEY, 'on') !== 'off';

@@ -1,8 +1,9 @@
 import { getGlobalTilesUrl, getPmtilesUrl, isGlobalHybridEnabled } from '../core/config.js';
 import { events, EVENTS } from '../core/events.js';
-import { getBasemapMode, hasCityBuildings, isCity3DWanted, setCityBuildings, storeBasemapMode, storeCity3DWanted } from './basemap-state.js';
+import { getBasemapMode, hasCityBuildings, isCity3DWanted, isGlobeWanted, setCityBuildings, storeBasemapMode, storeCity3DWanted, storeGlobeWanted } from './basemap-state.js';
 import { BASEMAP_MODES, isVectorMode } from './basemap-theme.js';
 import { createCityLayer } from './city/city-layer.js';
+import { createGlobeView } from './globe/globe-view.js';
 import { applyCustomizationsToMap, setBaseStyleRef } from './layer-config.js';
 import { buildMapStyle } from './layers.js';
 
@@ -108,6 +109,8 @@ export function createBasemapController(map) {
     }
   });
 
+  const globe = createGlobeView(map);
+
   const hasTerrain = () => Boolean(map.getTerrain?.());
 
   function syncCity() {
@@ -150,6 +153,20 @@ export function createBasemapController(map) {
     applyStyleDiff(map, style, current);
     current = style;
     syncCity();
+    globe.setMode(getBasemapMode());
+  }
+
+  /** Glob ma domyślnie wygląd ciemny; po wyłączeniu wraca wygląd zwykłej mapy. */
+  function setGlobe(on) {
+    if (on === isGlobeWanted()) return;
+    const before = getBasemapMode();
+    storeGlobeWanted(on);
+    if (ready) {
+      if (getBasemapMode() !== before) applyMode();
+      globe.setActive(on, { moveCamera: !isCameraBusy() });
+    }
+    tilted = false;
+    notify();
   }
 
   function setCity3D(on) {
@@ -179,7 +196,9 @@ export function createBasemapController(map) {
     ready = true;
     addPillImages(map);
     if (!map.getLayer(city.id)) map.addLayer(city, map.getLayer(BUILDINGS_LAYER_ID) ? BUILDINGS_LAYER_ID : undefined);
+    globe.addLayers();
     applyMode();
+    if (isGlobeWanted()) globe.setActive(true, { moveCamera: false });
     notify();
   }
   map.on('styleimagemissing', (e) => { if (String(e.id).startsWith('base-pill-')) addPillImages(map); });
@@ -189,5 +208,5 @@ export function createBasemapController(map) {
   // Presety i reset ustawień przywracają widoczność warstw, a bryły zależą też od wybranego wyglądu.
   events.on(EVENTS.LAYER_CONFIG_CHANGED, () => { if (ready && isVectorMode(getBasemapMode()) && !cityAvailable) syncCity(); });
 
-  return { getMode: getBasemapMode, setMode, isCity3D: isCity3DWanted, setCity3D, onChange: (fn) => listeners.add(fn), city };
+  return { getMode: getBasemapMode, setMode, isCity3D: isCity3DWanted, setCity3D, isGlobe: isGlobeWanted, setGlobe, onChange: (fn) => listeners.add(fn), city };
 }

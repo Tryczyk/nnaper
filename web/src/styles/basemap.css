@@ -84,3 +84,48 @@
     radial-gradient(circle at 25% 30%, #14282b 0 30%, transparent 31%),
     linear-gradient(160deg, #0f1322 0 55%, #0c2646 56%);
 }
+
+.maplibregl-ctrl-group .basemap-globe[aria-pressed='true'] {
+  color: #38bdf8 !important;
+}
+
+/* Podpisy satelitów nad globem */
+.globe-sat-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.globe-sat-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  color: #e0f2fe;
+  font: 600 12px/1.25 system-ui, -apple-system, sans-serif;
+  white-space: nowrap;
+  text-shadow: 0 0 3px #020617, 0 0 6px #020617;
+  will-change: transform;
+}
+
+.globe-sat-label[hidden],
+.globe-sat-overlay[hidden] {
+  display: none;
+}
+
+.globe-sat-label span {
+  display: none;
+  color: #94a3b8;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.globe-sat-label.is-selected strong {
+  color: #fcd34d;
+}
+
+.globe-sat-label.is-selected span {
+  display: block;
+}

@@ -10,6 +10,9 @@ import {
 } from '../core/config.js';
 import { applyBasemapTheme } from './basemap-theme.js';
 
+// Poza Polską nazwy miejsc po polsku, a gdy ich nie ma, przynajmniej alfabetem łacińskim.
+const POLISH_NAME = ['coalesce', ['get', 'name:pl'], ['get', 'name:latin'], ['get', 'name']];
+
 function buildGlobalVectorLayers() {
   const specs = [
     ['global-roads-motorway', 'transportation', 'line', ['all', ['!=', 'surface', 'unpaved'], ['==', 'class', 'motorway'], ['!=', 'ramp', 1]], { 'line-color': '#ef4444', 'line-width': 3.2, 'line-opacity': 0.9 }, { 'line-join': 'round', 'line-cap': 'round' }],
@@ -27,8 +30,8 @@ function buildGlobalVectorLayers() {
     ['global-alt-ferry', 'transportation', 'line', ['==', 'class', 'ferry'], { 'line-color': '#67e8f9', 'line-width': 1.4, 'line-dasharray': [3, 2], 'line-opacity': 0.85 }, { 'line-join': 'round', 'line-cap': 'round' }],
     ['global-boundary', 'boundary', 'line', null, { 'line-color': '#ec4899', 'line-width': 1.4, 'line-dasharray': [4, 2], 'line-opacity': 0.55 }, {}],
     ['global-labels-streets', 'transportation_name', 'symbol', null, { 'text-color': '#f8fafc', 'text-halo-color': '#090d16', 'text-halo-width': 2.2, 'text-halo-blur': 0.4 }, { 'symbol-placement': 'line', 'symbol-spacing': 320, 'text-max-angle': 30, 'text-field': ['get', 'name'], 'text-size': ['interpolate', ['linear'], ['zoom'], 11, 11.5, 13, 13, 15, 14.5, 18, 16.5], 'text-letter-spacing': 0.02, 'text-font': ['Overpass SemiBold'] }],
-    ['global-labels-places', 'place', 'symbol', ['in', 'class', 'town', 'village', 'hamlet', 'suburb'], { 'text-color': '#f1f5f9', 'text-halo-color': '#020617', 'text-halo-width': 2.3, 'text-halo-blur': 0.45 }, { 'text-field': ['get', 'name'], 'text-size': ['interpolate', ['linear'], ['zoom'], 9, ['match', ['get', 'class'], 'town', 13.5, 'suburb', 12.5, 12], 12, ['match', ['get', 'class'], 'town', 16.5, 'suburb', 15, 14], 16, ['match', ['get', 'class'], 'town', 19, 'suburb', 16.5, 15.5]], 'text-letter-spacing': 0.02, 'text-max-width': 9, 'text-font': ['Overpass SemiBold'] }],
-    ['global-labels-cities', 'place', 'symbol', ['==', 'class', 'city'], { 'text-color': '#ffffff', 'text-halo-color': '#020617', 'text-halo-width': 2.6, 'text-halo-blur': 0.5 }, { 'text-field': ['get', 'name'], 'text-size': ['interpolate', ['linear'], ['zoom'], 6, 14, 10, 18.5, 13, 22.5], 'text-letter-spacing': 0.04, 'text-padding': 4, 'text-font': ['Overpass Bold'] }]
+    ['global-labels-places', 'place', 'symbol', ['in', 'class', 'town', 'village', 'hamlet', 'suburb'], { 'text-color': '#f1f5f9', 'text-halo-color': '#020617', 'text-halo-width': 2.3, 'text-halo-blur': 0.45 }, { 'text-field': POLISH_NAME, 'text-size': ['interpolate', ['linear'], ['zoom'], 9, ['match', ['get', 'class'], 'town', 13.5, 'suburb', 12.5, 12], 12, ['match', ['get', 'class'], 'town', 16.5, 'suburb', 15, 14], 16, ['match', ['get', 'class'], 'town', 19, 'suburb', 16.5, 15.5]], 'text-letter-spacing': 0.02, 'text-max-width': 9, 'text-font': ['Overpass SemiBold'] }],
+    ['global-labels-cities', 'place', 'symbol', ['==', 'class', 'city'], { 'text-color': '#ffffff', 'text-halo-color': '#020617', 'text-halo-width': 2.6, 'text-halo-blur': 0.5 }, { 'text-field': POLISH_NAME, 'text-size': ['interpolate', ['linear'], ['zoom'], 6, 14, 10, 18.5, 13, 22.5], 'text-letter-spacing': 0.04, 'text-padding': 4, 'text-font': ['Overpass Bold'] }]
   ];
   return specs.map(([id, sourceLayer, type, filter, paint, layout]) => {
     const def = { id, source: GLOBAL_BASEMAP_SOURCE_ID, 'source-layer': sourceLayer, type, layout, paint };
@@ -553,7 +556,7 @@ function buildBaseStyle() {
         type: 'symbol',
         layout: {
           visibility: 'none',
-          'text-field': ['get', 'name'],
+          'text-field': POLISH_NAME,
           'text-size': 11,
           'text-font': ['Overpass Regular']
         },
@@ -629,7 +632,7 @@ function buildBaseStyle() {
         filter: ['in', 'class', 'town', 'village', 'hamlet', 'suburb'],
         type: 'symbol',
         layout: {
-          'text-field': ['get', 'name'],
+          'text-field': POLISH_NAME,
           'text-size': ['interpolate', ['linear'], ['zoom'], 9, ['match', ['get', 'class'], 'town', 13.5, 'suburb', 12.5, 12], 12, ['match', ['get', 'class'], 'town', 16.5, 'suburb', 15, 14], 16, ['match', ['get', 'class'], 'town', 19, 'suburb', 16.5, 15.5]],
           'text-letter-spacing': 0.02,
           'text-max-width': 9,
@@ -644,7 +647,7 @@ function buildBaseStyle() {
         filter: ['==', 'class', 'city'],
         type: 'symbol',
         layout: {
-          'text-field': ['get', 'name'],
+          'text-field': POLISH_NAME,
           'text-size': ['interpolate', ['linear'], ['zoom'], 6, 14, 10, 18.5, 13, 22.5],
           'text-letter-spacing': 0.04,
           'text-padding': 4,
