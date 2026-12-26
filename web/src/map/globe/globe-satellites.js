@@ -1,10 +1,12 @@
 import { apiJson } from '../../core/api.js';
+import { mapTime } from '../map-time.js';
 import { createGlobeSatellitesLayer, SATELLITES_MAX_ZOOM } from './globe-satellites-layer.js';
 
 const RING_STEPS = 180;
 const RING_REFRESH_MS = 60_000;
 const RELOAD_MS = 60 * 60_000;
 const RETRY_MS = 60_000;
+const ISS_ID = 25544;
 
 /** Satelity na globie: orbity z CelesTrak (jak w Centrum Live), pozycje liczone w przeglądarce. */
 export function createGlobeSatellites(map) {
@@ -16,6 +18,7 @@ export function createGlobeSatellites(map) {
   let timer = null;
   let selected = null;
   let ringAt = 0;
+  let following = false;
   let overlay = null;
   const labels = new Map();
 
@@ -32,7 +35,7 @@ export function createGlobeSatellites(map) {
   }
 
   function ensureLoaded() {
-    if (loading || Date.now() - loadedAt < RELOAD_MS) return;
+    if (loading || Date.now() - loadedAt < RELOAD_MS) return loading;
     loading = load()
       .catch((err) => {
         // Glob działa dalej bez satelitów, a następna próba nie zasypuje serwera zapytaniami.
@@ -40,24 +43,25 @@ export function createGlobeSatellites(map) {
         console.warn('Glob: brak danych orbit', err?.message || err);
       })
       .finally(() => { loading = null; });
+    return loading;
   }
 
   function tick() {
     clearTimeout(timer);
     if (!active) return;
-    // Z daleka piksel to kilkanaście kilometrów, więc wystarczy jedna klatka na sekundę.
-    timer = setTimeout(tick, map.getZoom() > 3.5 ? 250 : 1000);
+    // Z daleka piksel to kilkanaście kilometrów, więc wystarczy jedna klatka na sekundę; w locie za ISS liczy się płynność.
+    timer = setTimeout(tick, following || mapTime.rate() > 1 ? 40 : map.getZoom() > 3.5 ? 250 : 1000);
     if (document.hidden || map.getZoom() > SATELLITES_MAX_ZOOM) return;
     ensureLoaded();
     if (!math || !satellites.length) return;
-    const now = new Date();
+    const now = mapTime.now();
     const items = [];
     for (const sat of satellites) {
       sat.space = math.spacePosition(sat.rec, now);
-      if (sat.space) items.push(...sat.space, sat === selected ? 2 : sat.station ? 1 : 0);
+      if (sat.space) items.push(...sat.space, following && sat.id === ISS_ID ? 3 : sat === selected ? 2 : sat.station ? 1 : 0);
     }
     const data = { items: new Float32Array(items) };
-    if (selected && now - ringAt > RING_REFRESH_MS) {
+    if (selected && Math.abs(now - ringAt) > RING_REFRESH_MS) {
       ringAt = now.getTime();
       data.ring = new Float32Array(math.orbitRing(selected.rec, now, RING_STEPS).flatMap((p) => [...p, 1]));
     }
@@ -100,7 +104,9 @@ export function createGlobeSatellites(map) {
       const at = sat.space && view.locate(sat.space);
       el.hidden = !at;
       el.classList.toggle('is-selected', sat === selected);
-      if (at) el.style.transform = `translate(${Math.round(at.x + 14)}px, ${Math.round(at.y - 10)}px)`;
+      // W locie za ISS stacja jest duża, więc podpis staje obok paneli.
+      const gap = following && id === ISS_ID ? 66 : 14;
+      if (at) el.style.transform = `translate(${Math.round(at.x + gap)}px, ${Math.round(at.y - 10)}px)`;
     }
     for (const sat of satellites) if ((sat.station || sat === selected) && sat.space && !labels.has(sat.id)) labelFor(sat);
   }
@@ -133,8 +139,27 @@ export function createGlobeSatellites(map) {
     map.getCanvas().style.cursor = over ? 'pointer' : '';
   }
 
+  const iss = () => satellites.find((s) => s.id === ISS_ID);
+  mapTime.onChange(() => { if (active) tick(); });
+
   return {
     layer,
+
+    /** Czeka na orbity; false, gdy nie ma danych ISS. */
+    async ready() {
+      await ensureLoaded();
+      return Boolean(iss());
+    },
+
+    stationAt: (date) => (iss() ? math.positionAt(iss().rec, date) : null),
+
+    setFollowing(on) {
+      following = on;
+      if (on) selected = iss();
+      ringAt = 0;
+      tick();
+    },
+
     setActive(on) {
       if (on === active) return;
       active = on;

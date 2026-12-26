@@ -8,10 +8,15 @@ const LIGHT = `
 uniform float u_night;
 uniform vec3 u_sun;
 uniform vec3 u_haze;
+uniform vec3 u_sunColor;
+uniform vec3 u_ambient;
+uniform float u_snow;
 vec3 shade(vec3 base, vec3 n, float z) {
+  // Śnieg leży na tym, co patrzy w górę.
+  base = mix(base, vec3(0.90, 0.93, 0.98), u_snow * smoothstep(0.25, 0.75, n.z));
   float sun = max(dot(n, u_sun), 0.0);
   float sky = 0.5 + 0.5 * n.z;
-  vec3 day = base * (vec3(0.54, 0.56, 0.60) + 0.10 * sky + vec3(0.46, 0.43, 0.38) * sun);
+  vec3 day = base * (u_ambient + 0.10 * sky + u_sunColor * sun);
   day *= mix(0.80, 1.0, smoothstep(0.0, 5.0, z + n.z * 6.0));
   float glow = exp(-max(z, 0.0) / 9.0) * (1.0 - 0.75 * max(n.z, 0.0));
   vec3 night = base * (vec3(0.085, 0.09, 0.125) + 0.05 * sky + vec3(0.62, 0.43, 0.24) * glow);
@@ -152,13 +157,15 @@ export const COMPOSITE_FS = `${HEAD}
 uniform sampler2D u_shadow;
 uniform vec2 u_texel;
 uniform float u_strength;
+uniform vec4 u_ground;
 in vec2 v_uv;
 out vec4 fragColor;
 void main() {
   float s = texture(u_shadow, v_uv + u_texel * vec2(0.6, 0.6)).r + texture(u_shadow, v_uv + u_texel * vec2(-0.6, 0.6)).r
           + texture(u_shadow, v_uv + u_texel * vec2(0.6, -0.6)).r + texture(u_shadow, v_uv + u_texel * vec2(-0.6, -0.6)).r;
   float a = s * 0.25 * u_strength;
-  fragColor = vec4(vec3(0.10, 0.11, 0.17) * a, a);
+  // Najpierw barwa zmierzchu lub śniegu na całej mapie, na niej cienie budynków.
+  fragColor = vec4(mix(u_ground.rgb * u_ground.a, vec3(0.10, 0.11, 0.17), a), mix(u_ground.a, 1.0, a));
 }`;
 
 /** Plamy na ziemi: cienie drzew (dzień) i krąg światła latarni (noc). */

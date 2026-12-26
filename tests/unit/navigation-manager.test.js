@@ -96,6 +96,30 @@ describe('navigation/navigation-manager', () => {
     expect(routeManager.recalculateFromCurrentPosition).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps speed cameras after leaving the route and takes the new report when it arrives', async () => {
+    const cam = (i, name) => ({ name, lat: COORDS[i][1], lon: 18.6, km_from_start: i * 0.1 });
+    const hudCamera = () => $('nav-camera-alert')?.textContent || '';
+    route = { ...ROUTE, cameras: [cam(12, 'Stary'), { ...cam(12, 'Obok'), lon: 18.7 }] };
+    const detour = { ...ROUTE, coordinates: COORDS.slice(5), distanceM: 1500, cameras: [] };
+    routeManager.recalculateFromCurrentPosition = vi.fn(async () => detour);
+    await nav.startNavigation();
+    await fix(COORDS[3][1], 18.6, 30);
+    await fix(COORDS[4][1], 18.605, 20);
+    await fix(COORDS[5][1], 18.605, 5);
+    await vi.advanceTimersByTimeAsync(0);
+    const carried = store.saved.at(-1).route.cameras;
+    expect(carried.map((c) => c.name)).toEqual(['Stary']);
+    expect(carried[0].km_from_start).toBeCloseTo(0.7, 1);
+    await fix(COORDS[8][1], 18.6, 30);
+    expect(hudCamera()).toContain('Stary');
+
+    events.emit(EVENTS.ROUTE_CAMERAS_LOADED, { coordinates: COORDS, cameras: [] }); // raport starej trasy
+    expect(store.saved.at(-1).route.cameras).toHaveLength(1);
+    events.emit(EVENTS.ROUTE_CAMERAS_LOADED, { coordinates: detour.coordinates, cameras: [{ ...cam(10, 'Nowy'), km_from_start: 0.5 }] });
+    await fix(COORDS[9][1], 18.6, 8);
+    expect(hudCamera()).toContain('Nowy');
+  });
+
   it('offers simulation when GPS access is denied', async () => {
     await nav.startNavigation();
     gps.fail({ code: 1 });

@@ -898,6 +898,44 @@ paths:
         '502':
           description: Źródło niedostępne i brak wcześniejszych danych
 
+  /api/live/clouds:
+    get:
+      tags: [Telemetry]
+      summary: Zdjęcie chmur nad całym światem w podczerwieni (EUMETSAT, co 3 h)
+      responses:
+        '200':
+          description: JPEG 2048x1024 w odwzorowaniu równoodległościowym (180°W–180°E, 90°N–90°S)
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+        '502':
+          description: Źródło niedostępne i brak wcześniejszych danych
+
+  /api/live/aurora:
+    get:
+      tags: [Telemetry]
+      summary: Prognoza zorzy polarnej na najbliższą godzinę (NOAA SWPC)
+      responses:
+        '200':
+          description: "`grid`: base64, bajt 0–100 % na stopień (wiersze 90°N–90°S, kolumny 0°–359°E); `max_kp_24h`; `in_poland`: none, north, country lub unknown"
+        '502':
+          description: Źródło niedostępne i brak wcześniejszych danych
+
+  /api/live/point-weather:
+    get:
+      tags: [Telemetry]
+      summary: Pogoda godzina po godzinie w środku mapy, od wczoraj do pojutrza (Open-Meteo)
+      parameters:
+        - { name: lat, in: query, required: true, schema: { type: number } }
+        - { name: lon, in: query, required: true, schema: { type: number } }
+      responses:
+        '200':
+          description: Pozycja jest zaokrąglana do 0,1°; `hourly` jak w Open-Meteo, czas w sekundach UNIX
+        '400':
+          description: Brak lub złe współrzędne
+        '502':
+          description: Źródło niedostępne
+
   /api/live/air-quality:
     get:
       tags: [Telemetry]

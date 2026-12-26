@@ -1,4 +1,5 @@
 import { CITY_LAYER_ID, CITY_MIN_ZOOM } from '../basemap-theme.js';
+import { cityLight } from './city-light.js';
 import { EXTENT, VERTEX_BYTES } from './city-mesh.js';
 import {
   BLOB_FS, BLOB_VS, BUILDING_FS, BUILDING_VS, CAR_FS, CAR_VS, COMPOSITE_FS, COMPOSITE_VS,
@@ -13,13 +14,6 @@ const GROW_MS = 450;
 const SLOW_FRAME_MS = 30;
 const SLOW_FRAMES = 20;
 const EARTH_M = 40075016.686;
-
-// Kierunek do słońca (wschód, południe, góra).
-const SUN = (() => {
-  const v = [-0.52, 0.42, 0.74];
-  const l = Math.hypot(...v);
-  return v.map((c) => c / l);
-})();
 
 const QUAD = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
 
@@ -95,7 +89,7 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
   let shadow = null;
   let active = false;
   let night = false;
-  let hazeColor = [0.72, 0.7, 0.63];
+  let light = cityLight({ altitude: 0, azimuth: 0, mode: 'light', followTime: false });
   // 0 = wszystko, 1 = mniej kafelków i bez cieni drzew, 2 = bez cieni, aut i drzew.
   let economy = 0;
   let slowness = 0;
@@ -407,7 +401,7 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     for (const t of frame.draw) {
       if (!t.gpu.building || t.distance > 1.2) continue;
       gl.uniformMatrix4fv(u.u_matrix, false, t.matrix);
-      gl.uniform2f(u.u_offset, (-SUN[0] / SUN[2]) * t.unit, (-SUN[1] / SUN[2]) * t.unit);
+      gl.uniform2f(u.u_offset, light.shadow[0] * t.unit, light.shadow[1] * t.unit);
       gl.uniform1f(u.u_grow, t.grow);
       gl.bindVertexArray(t.gpu.building);
       gl.drawElements(gl.TRIANGLES, t.gpu.indexCount, gl.UNSIGNED_INT, 0);
@@ -423,7 +417,7 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
         if (!t.gpu.trees || t.distance > 0.8) continue;
         gl.uniformMatrix4fv(b.u.u_matrix, false, t.matrix);
         gl.uniform1f(b.u.u_scale, t.unit);
-        gl.uniform2f(b.u.u_offset, (-SUN[0] / SUN[2]) * t.unit, (-SUN[1] / SUN[2]) * t.unit);
+        gl.uniform2f(b.u.u_offset, light.shadow[0] * t.unit, light.shadow[1] * t.unit);
         gl.bindVertexArray(t.gpu.trees);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, t.gpu.treeCount);
       }
@@ -432,11 +426,16 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     gl.bindVertexArray(null);
   }
 
+  const castsShadows = () => light.shadowStrength > 0.02 && economy < 2;
+
   function useLit(p) {
     gl.useProgram(p.program);
-    gl.uniform1f(p.u.u_night, night ? 1 : 0);
-    gl.uniform3fv(p.u.u_sun, SUN);
-    gl.uniform3fv(p.u.u_haze, hazeColor);
+    gl.uniform1f(p.u.u_night, light.night);
+    gl.uniform3fv(p.u.u_sun, light.sun);
+    gl.uniform3fv(p.u.u_haze, light.haze);
+    gl.uniform3fv(p.u.u_sunColor, light.sunColor);
+    gl.uniform3fv(p.u.u_ambient, light.ambient);
+    gl.uniform1f(p.u.u_snow, light.snow);
     gl.uniform1f(p.u.u_center, frame.center);
   }
 
@@ -448,18 +447,21 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     gl.blendEquation(gl.FUNC_ADD);
     gl.activeTexture(gl.TEXTURE0);
 
-    if (!night && economy < 2) {
+    const hasShadows = castsShadows();
+    if (hasShadows || light.ground[3] > 0.01) {
       const { program, u } = programs.composite;
       gl.disable(gl.DEPTH_TEST);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.useProgram(program);
-      gl.bindTexture(gl.TEXTURE_2D, shadow.tex);
+      gl.bindTexture(gl.TEXTURE_2D, hasShadows ? shadow.tex : null);
       gl.uniform1i(u.u_shadow, 0);
-      gl.uniform2f(u.u_texel, 1 / shadow.w, 1 / shadow.h);
-      gl.uniform1f(u.u_strength, 0.42);
+      gl.uniform2f(u.u_texel, hasShadows ? 1 / shadow.w : 0, hasShadows ? 1 / shadow.h : 0);
+      gl.uniform1f(u.u_strength, hasShadows ? light.shadowStrength : 0);
+      gl.uniform4fv(u.u_ground, light.ground);
       gl.bindVertexArray(shared.empty);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-    } else if (night) {
+    }
+    if (night) {
       const { program, u } = programs.blob;
       gl.disable(gl.DEPTH_TEST);
       gl.blendFunc(gl.ONE, gl.ONE);
@@ -574,7 +576,7 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
       if (!gl || !programs) return;
       watchSpeed();
       prepareFrame(args);
-      if (frame && !night && economy < 2) drawShadows();
+      if (frame && castsShadows()) drawShadows();
     },
 
     render() {
@@ -582,10 +584,9 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
     },
 
     /** Włącza miasto w planie jasnym lub ciemnym; w widoku satelitarnym nie zajmuje pamięci ani łącza. */
-    configure({ enabled, nightMode, haze }) {
+    configure({ enabled, nightMode }) {
       active = Boolean(enabled && gl);
       night = Boolean(nightMode);
-      if (haze) hazeColor = haze;
       if (active) startWorker();
       else {
         worker?.terminate();
@@ -595,6 +596,12 @@ export function createCityLayer({ sources, lowPower = false, onUnavailable } = {
         frame = null;
       }
       map?.triggerRepaint();
+    },
+
+    /** @param {ReturnType<typeof cityLight>} next */
+    setLight(next) {
+      light = next;
+      if (active) map?.triggerRepaint();
     },
 
     isAvailable: () => Boolean(gl && programs),

@@ -183,7 +183,7 @@ func (s *Service) buildHeatmapQueryConditions(r *http.Request, userID string, st
 	}
 
 	if filterStops {
-		whereClauses = append(whereClauses, "(e.speed_kmh IS NULL OR e.speed_kmh >= 2.0)")
+		whereClauses = append(whereClauses, "(e.speed_kmh IS NULL OR e.speed_kmh >= 2.0 OR e.timestamp IS NULL)")
 	}
 
 	if days != "" && days != "all" && days != "0" && days != "all-history" && days != "__all__" && days != "__none__" && days != "none" && days != "empty" && days != "false" {

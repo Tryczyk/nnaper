@@ -19,7 +19,7 @@ void main() {
   gl_Position.z = 0.0;
   v_kind = a_item.w;
   v_alpha = u_fade * visibleFrom(a_item.xyz);
-  gl_PointSize = (a_item.w > 1.5 ? 44.0 : a_item.w > 0.5 ? 38.0 : 23.0) * u_ratio;
+  gl_PointSize = (a_item.w > 2.5 ? 150.0 : a_item.w > 1.5 ? 44.0 : a_item.w > 0.5 ? 38.0 : 23.0) * u_ratio;
 }`;
 
 // Sylwetka satelity: kadłub i dwa skrzydła paneli słonecznych, obrócona o 45 stopni.
@@ -35,6 +35,22 @@ float box(vec2 p, vec2 b) {
 void main() {
   if (v_alpha < 0.01) discard;
   vec2 q = gl_PointCoord * 2.0 - 1.0;
+  if (v_kind > 2.5) {
+    // ISS z bliska: kratownica w poprzek lotu, cztery pary złotych paneli, moduły wzdłuż i białe radiatory.
+    vec2 a = abs(q);
+    float truss = box(q, vec2(0.80, 0.020));
+    float panels = 0.0;
+    for (int i = 0; i < 2; i++) panels = max(panels, box(vec2(a.x - (i == 0 ? 0.50 : 0.72), a.y - 0.25), vec2(0.075, 0.20)));
+    float ribs = 0.72 + 0.28 * step(0.18, abs(fract(q.y * 13.0) - 0.5) * 2.0);
+    float modules = max(box(q + vec2(0.0, 0.05), vec2(0.045, 0.30)), box(q + vec2(0.0, 0.22), vec2(0.15, 0.035)));
+    float radiators = box(vec2(a.x - 0.20, q.y - 0.10), vec2(0.045, 0.10));
+    vec3 c3 = vec3(0.86, 0.58, 0.24) * ribs * panels;
+    c3 = mix(c3, vec3(0.70, 0.74, 0.80), truss);
+    c3 = mix(c3, vec3(0.93, 0.95, 0.98), max(modules, radiators));
+    float solid = max(max(truss, panels), max(modules, radiators));
+    color = vec4(c3 * solid, solid) * v_alpha;
+    return;
+  }
   vec2 p = vec2(q.x + q.y, q.y - q.x) * 0.7071;
   float body = box(p, vec2(0.13, 0.19));
   float wings = max(box(vec2(abs(p.x) - 0.44, p.y), vec2(0.22, 0.15)), box(p, vec2(0.3, 0.035)));

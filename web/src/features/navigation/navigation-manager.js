@@ -10,6 +10,7 @@ import { getSharedGpsRecorder } from '../../mobile/recorder-ui.js';
 import { createNavHud } from './nav-hud.js';
 import {
   buildUpcomingTurnList,
+  carryCamerasToRoute,
   computeBearingDeg,
   computeRouteCumDist,
   normalizeRouteSteps,
@@ -34,6 +35,7 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
   let simAlongM = 0;
   let gpsWatchId = null;
   let navRoute = null;
+  let rawNavRoute = null;
   let prevState = null;
   let lastValidFix = null;
   let cameraMode = '3d';
@@ -189,7 +191,13 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
       if (!active) return;
       const hydrated = hydrateNavRoute(updated);
       if (hydrated) {
+        // Raport nowej trasy dochodzi później (albo wcale, bez zasięgu), więc do tego czasu służą znane fotoradary.
+        if (!hydrated.cameras.length) {
+          hydrated.cameras = carryCamerasToRoute(navRoute?.cameras, hydrated.coords, hydrated.cumDist);
+        }
         navRoute = hydrated;
+        rawNavRoute = updated;
+        saveNavSession();
         prevState = null;
         voice.resetAnnouncements();
         hud.setStatusBanner('', false);
@@ -374,6 +382,14 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     }
   }
 
+  function saveNavSession() {
+    getOfflineRoutesStore().saveActiveNavSession({
+      route: { ...rawNavRoute, points: rawNavRoute.points || [], cameras: navRoute.cameras },
+      simulateMode,
+      cameraMode
+    }).catch(() => {});
+  }
+
   async function startNavigation({ simulate = false, routeOverride = null } = {}) {
     const raw = routeOverride || routeManager?.getActiveRouteForNavigation?.();
     const hydrated = hydrateNavRoute(raw);
@@ -382,11 +398,6 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
       return false;
     }
 
-    getOfflineRoutesStore().saveActiveNavSession({
-      route: { ...raw, points: hydrated.points || raw.points || [] },
-      simulateMode: Boolean(simulate),
-      cameraMode
-    }).catch(() => {});
     const resumeBanner = document.getElementById('nav-resume-banner');
     if (resumeBanner) resumeBanner.hidden = true;
 
@@ -395,6 +406,8 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     simulateMode = Boolean(simulate);
     simSpeedMult = 1;
     navRoute = hydrated;
+    rawNavRoute = raw;
+    saveNavSession();
     prevState = null;
     lastValidFix = null;
     followCamera = true;
@@ -461,6 +474,12 @@ export function initNavigationManager(map, { routeManager, mobileNav, drawers } 
     if (!active || !e?.originalEvent || !followCamera) return;
     followCamera = false;
     hud.syncRecenter(followCamera);
+  });
+
+  events.on(EVENTS.ROUTE_CAMERAS_LOADED, ({ coordinates, cameras }) => {
+    if (!active || navRoute?.coords !== coordinates) return;
+    navRoute.cameras = cameras;
+    saveNavSession();
   });
 
   events.on(EVENTS.NAV_START, (opts) => {

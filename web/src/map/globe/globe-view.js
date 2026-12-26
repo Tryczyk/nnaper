@@ -1,25 +1,60 @@
+import { readString, writeString } from '../../core/storage.js';
+import { mapTime } from '../map-time.js';
+import { createGlobeFollow } from './globe-follow.js';
 import { globeFitZoom } from './globe-math.js';
 import { createGlobeSatellites } from './globe-satellites.js';
 import { createGlobeSkyLayer } from './globe-sky-layer.js';
+import { createGlobeWeatherData } from './globe-weather-data.js';
 
 const FLAT_MIN_ZOOM = 1;
 // Na wąskim telefonie cała kula mieści się dopiero poniżej zbliżenia 1.
 const GLOBE_MIN_ZOOM = -1;
 /** Poniżej tego zbliżenia widać krzywiznę Ziemi, więc wyłączenie globu wraca do poprzedniego miejsca. */
 const FAR_ZOOM = 5;
-// Na jasnej mapie mocna poświata wybielałaby krawędź globu.
-const RIM = { satellite: 0.8, light: 0.35, dark: 1 };
 const FIRST_LABEL_LAYER = 'Teren i Woda/Nazwy akwenów';
+const SHOW_KEY = { clouds: 'nnaper_globe_clouds', aurora: 'nnaper_globe_aurora' };
+export const FAST_RATE = 30;
 
-/** Widok globu: rzut kuli z MapLibre, a wokół niego kosmos, światła miast i satelity. */
-export function createGlobeView(map) {
-  const sky = createGlobeSkyLayer();
+/** Widok globu: rzut kuli z MapLibre, a wokół niego kosmos, dzień i noc, chmury, zorza i satelity. */
+export function createGlobeView(map, { onChange }) {
+  const data = createGlobeWeatherData({
+    onClouds: (clouds) => sky.setWeather({ clouds }),
+    onAurora: (forecast) => {
+      aurora = forecast;
+      sky.setWeather({ aurora: forecast });
+      onChange();
+    }
+  });
+  const sky = createGlobeSkyLayer({
+    onWeatherNeeded: (need) => {
+      if (need.clouds) data.needClouds();
+      if (need.aurora) data.needAurora();
+    }
+  });
   const satellites = createGlobeSatellites(map);
+  const follow = createGlobeFollow(map, {
+    positionAt: (date) => satellites.stationAt(date),
+    onChange: () => {
+      satellites.setFollowing(follow.isActive());
+      if (!follow.isActive() && mapTime.rate() > 1) mapTime.reset();
+      onChange();
+    }
+  });
+  const show = { clouds: readString(SHOW_KEY.clouds, 'on') !== 'off', aurora: readString(SHOW_KEY.aurora, 'on') !== 'off' };
+  let aurora = null;
   let active = false;
   let mode = 'dark';
   let cameraBefore = null;
+  let beforeFollow = null;
 
-  const syncSky = () => sky.configure({ active, showCities: mode === 'dark', rim: RIM[mode] });
+  const syncSky = () => sky.configure({ active, mode, show });
+  mapTime.onChange(() => { if (active) map.triggerRepaint(); });
+
+  function fitGlobe(center, duration) {
+    const { clientWidth: width, clientHeight: height } = map.getCanvas();
+    const lat = Math.max(-50, Math.min(50, center.lat));
+    map.flyTo({ center: [center.lng, lat], zoom: globeFitZoom({ width, height, lat, fov: map.getVerticalFieldOfView() }), pitch: 0, bearing: 0, duration });
+  }
 
   return {
     addLayers() {
@@ -34,6 +69,7 @@ export function createGlobeView(map) {
 
     setActive(on, { moveCamera }) {
       if (on === active) return;
+      follow.stop();
       active = on;
       map.setProjection({ type: on ? 'globe' : 'mercator' });
       map.setMinZoom(on ? GLOBE_MIN_ZOOM : FLAT_MIN_ZOOM);
@@ -42,14 +78,39 @@ export function createGlobeView(map) {
       const center = map.getCenter();
       if (on) {
         cameraBefore = moveCamera ? { center, zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() } : null;
-        if (!moveCamera) return;
-        const { clientWidth: width, clientHeight: height } = map.getCanvas();
-        const lat = Math.max(-50, Math.min(50, center.lat * 0.72));
-        map.flyTo({ center: [center.lng, lat], zoom: globeFitZoom({ width, height, lat, fov: map.getVerticalFieldOfView() }), pitch: 0, bearing: 0, duration: 2600 });
+        if (moveCamera) fitGlobe({ lng: center.lng, lat: center.lat * 0.72 }, 2600);
       } else if (moveCamera && cameraBefore && map.getZoom() < FAR_ZOOM) {
         map.flyTo({ ...cameraBefore, duration: 2200 });
         cameraBefore = null;
       }
+    },
+
+    isShown: (what) => show[what],
+    setShown(what, on) {
+      show[what] = on;
+      writeString(SHOW_KEY[what], on ? 'on' : 'off');
+      syncSky();
+      onChange();
+    },
+    aurora: () => aurora,
+
+    isFollowing: () => follow.isActive(),
+    /** Lot za ISS; false, gdy orbity jeszcze się nie wczytały. */
+    async setFollowing(on) {
+      if (on) {
+        if (!(await satellites.ready()) || !active) return false;
+        beforeFollow = map.getCenter();
+        follow.start();
+      } else if (follow.isActive()) {
+        follow.stop();
+        fitGlobe({ lng: map.getCenter().lng, lat: beforeFollow?.lat ?? 40 }, 2200);
+      }
+      return follow.isActive() === on;
+    },
+    setFast(on) {
+      if (on) mapTime.setRate(FAST_RATE);
+      else mapTime.reset();
+      follow.restartLeg();
     }
   };
 }

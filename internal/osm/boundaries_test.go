@@ -304,3 +304,53 @@ func TestDiscoveryHierarchyAndFallback_DB(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundaryImportResumesAfterInterruption_DB(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.OpenIsolated(t)
+	oldSpan := edgeBatchSpan
+	edgeBatchSpan = 2
+	t.Cleanup(func() { edgeBatchSpan = oldSpan })
+
+	for _, q := range []string{
+		`INSERT INTO osm_road_edges (osm_way_id, source_node, target_node, name, highway, length_m, speed_kmh, duration_s, geom)
+		 SELECT 100 + i, i, i + 1, 'Długa', 'residential', 100, 50, 7,
+			ST_SetSRID(ST_MakeLine(ST_MakePoint(18.1 + i*0.01, 54.5), ST_MakePoint(18.11 + i*0.01, 54.5)), 4326)
+		 FROM generate_series(1, 6) i`,
+		`INSERT INTO osm_admin_units (unit_key, osm_type, level, level_order, name, name_normalized, is_synthetic, geom)
+		 VALUES ('rel:1', 'relation', 'voivodeship', 4, 'Pomorskie', 'pomorskie', FALSE,
+			ST_Multi(ST_SetSRID(ST_MakeEnvelope(18, 54, 19, 55), 4326)))`,
+		// Two batches of three were saved before the server stopped; the marker row shows they are not redone.
+		`INSERT INTO osm_boundaries_progress (file_name, file_size, next_edge_id, way_e_refs)
+		 SELECT 'mapa.osm.pbf', 10, min(edge_id) + 4, '{"106": "E 28"}' FROM osm_road_edges`,
+		`INSERT INTO osm_road_edge_admin (edge_id, voivodeship_id, district_id)
+		 SELECT e.edge_id, u.unit_id, u.unit_id FROM osm_road_edges e, osm_admin_units u ORDER BY e.edge_id LIMIT 4`,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%v\n%s", err, q)
+		}
+	}
+
+	if err := EnsureBoundariesIndexed(ctx, pool, "brak-pliku.osm.pbf"); err != nil {
+		t.Fatal(err)
+	}
+	var edges, kept, withStreet, progress int
+	var refs string
+	if err := pool.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM osm_road_edge_admin WHERE voivodeship_id IS NOT NULL),
+			(SELECT count(*) FROM osm_road_edge_admin WHERE district_id IS NOT NULL),
+			(SELECT count(*) FROM osm_road_edge_admin WHERE street_id IS NOT NULL),
+			(SELECT count(*) FROM osm_boundaries_progress),
+			(SELECT string_agg(COALESCE(road_ref, ''), ',') FROM osm_streets)`).Scan(&edges, &kept, &withStreet, &progress, &refs); err != nil {
+		t.Fatal(err)
+	}
+	if edges != 6 || kept != 4 || withStreet != 6 || progress != 0 {
+		t.Fatalf("edges=%d kept=%d withStreet=%d progress=%d, want 6/4/6/0", edges, kept, withStreet, progress)
+	}
+	if !strings.Contains(refs, "E 28") && !strings.Contains(refs, "E28") {
+		t.Fatalf("numery dróg E nie przetrwały wznowienia: %q", refs)
+	}
+	if _, _, needsWork, err := checkBoundariesWork(ctx, pool); err != nil || needsWork {
+		t.Fatalf("po zakończeniu nie powinno być pracy: %v %v", needsWork, err)
+	}
+}

@@ -57,6 +57,8 @@ Dedykowany, szeroki panel **Centrum Live** (`360 px`) z 5 sekcjami akordeonowymi
 * **Filtry jakości NMEA**: profile (Samochodowy, Rowerowy/Pieszy, Lotniczy/Dron, Ścisły/Geodezyjny, Brak filtrów, Własny).
 * **Wygląd mapy**: satelita, plan jasny lub ciemny; w planach po przybliżeniu miasto 3D (w dzień i w nocy), z przełącznikiem 2D/3D. Kształty dachów, drzewa, auta i latarnie są poglądowe.
 * **Widok globu**: cała Ziemia z gwiazdami, światłami miast i satelitami na ich prawdziwych wysokościach; kliknięcie satelity pokazuje jego orbitę, wysokość i prędkość.
+* **Niebo na globie**: prawdziwa granica dnia i nocy, chmury z satelitów pogodowych, zorza polarna z prognozą dla Polski oraz lot kamery za ISS (także 30× szybciej).
+* **Słońce i pogoda w mieście 3D**: cienie i zmierzch według godziny (suwak czasu), a do tego deszcz, śnieg i mgła z prognozy dla oglądanego miejsca.
 * **Odtwarzacz trasy (Playback)**: płynny WebGL replay, diagram G-G na offscreen canvas, profil wysokości, satelity GNSS (Skyplot / orbita MEO) oraz eksport wybranego dnia do **HTML offline**, **PNG**, **SVG**, **GIF** (kodowanie LZW w Web Workerze), **GPX**, **CSV**, **GeoJSON** i **KML**.
 
 ### 4. Statystyki odkrycia sieci drogowej (9 poziomów: Ziemia → Ulica)
@@ -103,7 +105,7 @@ nnaper/
 │   ├── parser/                 # Strumieniowy parser NMEA/GPX/CSV + OSRM map matching
 │   ├── routing/                # Modułowy silnik grafowy A*, auto-route, waypoints
 │   └── tiles/                  # Dynamiczne kafelki MVT śladów GPS
-├── migrations/                 # Wbudowane migracje SQL (Goose 00001–00008)
+├── migrations/                 # Wbudowane migracje SQL (Goose 00001–00023)
 ├── web/
 │   ├── index.html              # Główny szablon SPA
 │   └── src/

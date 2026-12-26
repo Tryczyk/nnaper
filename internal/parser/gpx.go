@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,6 +17,48 @@ type GPXTrkPt struct {
 	Lon     *float64 `xml:"lon,attr"`
 	Ele     *float64 `xml:"ele"`
 	Time    string   `xml:"time"`
+	// Speed in m/s: a direct child in GPX 1.0, an extension (plain or Garmin TrackPointExtension) in GPX 1.1.
+	Speed      string `xml:"speed"`
+	Extensions struct {
+		Speed      string `xml:"speed"`
+		TrackPoint struct {
+			Speed string `xml:"speed"`
+		} `xml:"TrackPointExtension"`
+	} `xml:"extensions"`
+}
+
+const (
+	// maxGPXSpeedGap is the longest pause between two points that still gives a meaningful average speed.
+	maxGPXSpeedGap = 5 * time.Minute
+	// maxGPXSpeedKmh is above any airliner; faster readings are GPS jumps.
+	maxGPXSpeedKmh = 1500
+)
+
+// recordedSpeedKmh returns the speed stored in the file, if there is a sensible one.
+func (pt *GPXTrkPt) recordedSpeedKmh() (float64, bool) {
+	for _, raw := range []string{pt.Speed, pt.Extensions.Speed, pt.Extensions.TrackPoint.Speed} {
+		v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		if err == nil && v >= 0 && v*3.6 <= maxGPXSpeedKmh {
+			return v * 3.6, true
+		}
+	}
+	return 0, false
+}
+
+// speedSincePrevKmh is the average speed on the way from prev to the given point, 0 when unknown.
+func speedSincePrevKmh(prev *Epoch, lat, lon float64, ts *time.Time) float64 {
+	if prev == nil || prev.Timestamp == nil || ts == nil {
+		return 0
+	}
+	dt := ts.Sub(*prev.Timestamp)
+	if dt <= 0 || dt > maxGPXSpeedGap {
+		return 0
+	}
+	kmh := HaversineMeters(prev.Lat, prev.Lon, lat, lon) / dt.Seconds() * 3.6
+	if kmh > maxGPXSpeedKmh {
+		return 0
+	}
+	return kmh
 }
 
 // ParseGPXStream streams points from a GPX file with strict WGS84 validation.
@@ -26,6 +69,7 @@ func ParseGPXStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 	var lines int64
 	startTime := time.Now()
 	lastYield := time.Now()
+	var prev *Epoch
 
 	for {
 		token, err := decoder.Token()
@@ -36,7 +80,9 @@ func ParseGPXStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 			return err
 		}
 
-		if se, ok := token.(xml.StartElement); ok && strings.EqualFold(se.Name.Local, "trkpt") {
+		if se, ok := token.(xml.StartElement); ok && strings.EqualFold(se.Name.Local, "trkseg") {
+			prev = nil
+		} else if ok && strings.EqualFold(se.Name.Local, "trkpt") {
 			lines++
 			var pt GPXTrkPt
 			if err := decoder.DecodeElement(&pt, &se); err != nil {
@@ -69,16 +115,23 @@ func ParseGPXStream(r io.Reader, profileID string, totalBytes int64, onBatch fun
 				}
 			}
 
+			speedKmh, recorded := pt.recordedSpeedKmh()
+			if !recorded {
+				speedKmh = speedSincePrevKmh(prev, *pt.Lat, *pt.Lon, ts)
+			}
+
 			p := Point{Lon: *pt.Lon, Lat: *pt.Lat}
-			batch = append(batch, &Epoch{
+			prev = &Epoch{
 				ID:        NewUUID(),
 				ProfileID: profileID,
 				Timestamp: ts,
 				Lat:       *pt.Lat,
 				Lon:       *pt.Lon,
+				SpeedKmh:  math.Round(speedKmh*100) / 100,
 				AltitudeM: ele,
 				GeomWKT:   p.WKT(),
-			})
+			}
+			batch = append(batch, prev)
 
 			if len(batch) >= batchSize {
 				if err := onBatch(batch); err != nil {

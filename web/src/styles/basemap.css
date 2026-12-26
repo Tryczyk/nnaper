@@ -129,3 +129,144 @@
 .globe-sat-label.is-selected span {
   display: block;
 }
+
+.basemap-thumb.is-auto {
+  background: linear-gradient(115deg, #f4f2ee 0 34%, #f0b083 46%, #6b5a86 56%, #0f1322 68%);
+}
+
+.basemap-option[hidden],
+.basemap-sky[hidden] {
+  display: none !important;
+}
+
+/* Okienko nieba: godzina i pogoda w mieście albo chmury, zorza i lot za ISS na globie */
+.maplibregl-ctrl-group .basemap-sky[aria-expanded='true'] {
+  color: #38bdf8 !important;
+}
+
+.sky-panel {
+  position: absolute;
+  right: calc(100% + 8px);
+  bottom: 0;
+  box-sizing: border-box;
+  width: min(264px, calc(100vw - 76px));
+  padding: 12px 14px;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid #334155;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: #e2e8f0;
+  font: 500 13px/1.35 system-ui, -apple-system, sans-serif;
+}
+
+.sky-panel [hidden],
+.sky-panel[hidden] {
+  display: none;
+}
+
+.sky-panel p {
+  margin: 4px 0 0;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.sky-panel p:empty {
+  display: none;
+}
+
+.sky-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sky-row output {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sky-link {
+  margin-left: auto;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  color: #38bdf8;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sky-panel input[type='range'] {
+  width: 100%;
+  margin: 8px 0 2px;
+  accent-color: #38bdf8;
+}
+
+.sky-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  cursor: pointer;
+}
+
+[data-part='city'] .sky-check {
+  margin-top: 8px;
+}
+
+.sky-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #38bdf8;
+}
+
+[data-part='globe'] .sky-row {
+  margin-top: 10px;
+}
+
+.sky-btn {
+  flex: 1;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid #475569;
+  border-radius: 7px;
+  background: #1e293b;
+  color: #f1f5f9;
+  font: 600 13px/1.2 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+}
+
+.sky-btn:hover,
+.sky-btn[aria-pressed='true'] {
+  border-color: #38bdf8;
+  color: #38bdf8;
+}
+
+@media (pointer: coarse) {
+  .sky-check,
+  .sky-btn {
+    min-height: 44px;
+  }
+}
+
+/* Deszcz, śnieg i mgła nad miastem 3D */
+.city-weather {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.city-weather canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Cztery miniatury w jednym rzędzie nie mieszczą się na telefonie */
+@media (max-width: 480px) {
+  .basemap-menu:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(2, 72px);
+  }
+}

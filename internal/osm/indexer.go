@@ -165,7 +165,7 @@ func EnsureIndexed(ctx context.Context, pool *pgxpool.Pool, pbfPath string, onIn
 			SET LOCAL work_mem = '64MB';
 			SET LOCAL maintenance_work_mem = '256MB';
 			TRUNCATE TABLE osm_infrastructure, osm_pois, osm_addresses, osm_road_edges,
-			               osm_road_edge_admin, osm_streets, osm_admin_units, profile_road_coverage, user_road_coverage,
+			               osm_road_edge_admin, osm_streets, osm_admin_units, osm_boundaries_progress, profile_road_coverage, user_road_coverage,
 			               osm_discovery_grid_chunks, osm_discovery_grid_meta
 			RESTART IDENTITY CASCADE;
 		`); err != nil {

@@ -1,17 +1,21 @@
 import { getGlobalTilesUrl, getPmtilesUrl, isGlobalHybridEnabled } from '../core/config.js';
 import { events, EVENTS } from '../core/events.js';
-import { getBasemapMode, hasCityBuildings, isCity3DWanted, isGlobeWanted, setCityBuildings, storeBasemapMode, storeCity3DWanted, storeGlobeWanted } from './basemap-state.js';
+import {
+  AUTO_MODE, getBasemapChoice, getBasemapMode, hasCityBuildings, isCity3DWanted, isGlobeWanted, modeForSun, setAutoMode, setCityBuildings,
+  storeBasemapMode, storeCity3DWanted, storeGlobeWanted
+} from './basemap-state.js';
 import { BASEMAP_MODES, isVectorMode } from './basemap-theme.js';
 import { createCityLayer } from './city/city-layer.js';
+import { createCitySky } from './city/city-sky.js';
 import { createGlobeView } from './globe/globe-view.js';
 import { applyCustomizationsToMap, setBaseStyleRef } from './layer-config.js';
 import { buildMapStyle } from './layers.js';
+import { mapTime } from './map-time.js';
 
 const BUILDINGS_LAYER_ID = 'Budynki/Bryły 3D';
 const TILT_ZOOM = 15.4;
 const FLAT_ZOOM = 14.8;
 const TILT_PITCH = 55;
-const HAZE = { light: [0.74, 0.72, 0.66], dark: [0.09, 0.09, 0.1] };
 
 // Napisy i punkty leżące na ziemi: w mieście 3D budynki mają je zasłaniać, a nie odwrotnie.
 const GROUND_LAYERS = /^(Punkty POI\/|Granice i Etykiety\/(Nazwy ulic|Numery budynków)$|Infrastruktura drogowa\/(Przejścia dla pieszych|Progi zwalniające)$)/;
@@ -100,16 +104,35 @@ export function createBasemapController(map) {
   let tilted = false;
 
   const pmtiles = getPmtilesUrl().replace(/^pmtiles:\/\//, '');
+  const lowPower = window.matchMedia?.('(pointer: coarse)').matches || (navigator.hardwareConcurrency || 8) <= 4;
   const city = createCityLayer({
     sources: { pmtilesUrl: pmtiles, tileJsonUrl: isGlobalHybridEnabled() ? new URL(getGlobalTilesUrl(), window.location.href).href : '' },
-    lowPower: window.matchMedia?.('(pointer: coarse)').matches || (navigator.hardwareConcurrency || 8) <= 4,
+    lowPower,
     onUnavailable: () => {
       cityAvailable = false;
       if (ready) syncCity();
     }
   });
 
-  const globe = createGlobeView(map);
+  const globe = createGlobeView(map, { onChange: notify });
+  const sky = createCitySky(map, {
+    city,
+    lowPower,
+    getState: () => ({ active: ready && hasCityBuildings(), mode: getBasemapMode(), followTime: ready && getBasemapChoice() === AUTO_MODE }),
+    onAltitude: followSun,
+    onChange: notify
+  });
+
+  /** Tryb „według godziny”: jasna mapa w dzień, ciemna po zachodzie. Zwraca true, gdy wygląd się zmienił. */
+  function followSun(altitude) {
+    const before = getBasemapMode();
+    const next = modeForSun(altitude, before);
+    setAutoMode(next);
+    if (next === before) return false;
+    applyMode();
+    notify();
+    return true;
+  }
 
   const hasTerrain = () => Boolean(map.getTerrain?.());
 
@@ -120,9 +143,10 @@ export function createBasemapController(map) {
     const custom = wanted && cityAvailable && !hasTerrain();
     if (custom !== hasCityBuildings()) placeGroundLayers(map, buildMapStyle(mode), city.id, custom);
     setCityBuildings(custom);
-    city.configure({ enabled: custom, nightMode: mode === 'dark', haze: HAZE[mode] });
+    city.configure({ enabled: custom, nightMode: mode === 'dark' });
     applyCustomizationsToMap(map);
     if (wanted && !custom && map.getLayer(BUILDINGS_LAYER_ID)) map.setLayoutProperty(BUILDINGS_LAYER_ID, 'visibility', 'visible');
+    sky.refresh();
   }
 
   function notify() {
@@ -139,9 +163,12 @@ export function createBasemapController(map) {
   const isCityMode = () => isVectorMode(getBasemapMode()) && isCity3DWanted();
 
   function setMode(mode) {
-    if (!BASEMAP_MODES.includes(mode) || mode === getBasemapMode()) return;
+    if (!(BASEMAP_MODES.includes(mode) || mode === AUTO_MODE) || mode === getBasemapChoice()) return;
+    const before = getBasemapMode();
     storeBasemapMode(mode);
-    if (ready) applyMode();
+    if (mode !== AUTO_MODE && !isGlobeWanted()) mapTime.reset();
+    if (ready && getBasemapMode() !== before) applyMode();
+    else if (ready) sky.refresh();
     notify();
     if (isCityMode() && map.getZoom() >= TILT_ZOOM && map.getPitch() < 5) tilt(true);
     else if (!isCityMode() && tilted) tilt(false);
@@ -160,6 +187,7 @@ export function createBasemapController(map) {
   function setGlobe(on) {
     if (on === isGlobeWanted()) return;
     const before = getBasemapMode();
+    mapTime.reset();
     storeGlobeWanted(on);
     if (ready) {
       if (getBasemapMode() !== before) applyMode();
@@ -167,6 +195,22 @@ export function createBasemapController(map) {
     }
     tilted = false;
     notify();
+  }
+
+  /** Suwak godziny; null wraca do bieżącej chwili. */
+  function setTime(date) {
+    if (!date) {
+      mapTime.reset();
+      return;
+    }
+    setMode(AUTO_MODE);
+    mapTime.set(date);
+  }
+
+  /** Które ustawienia nieba mają teraz sens: globu, miasta 3D albo żadne. */
+  function skyPart() {
+    if (isGlobeWanted()) return 'globe';
+    return isCityMode() ? 'city' : null;
   }
 
   function setCity3D(on) {
@@ -208,5 +252,20 @@ export function createBasemapController(map) {
   // Presety i reset ustawień przywracają widoczność warstw, a bryły zależą też od wybranego wyglądu.
   events.on(EVENTS.LAYER_CONFIG_CHANGED, () => { if (ready && isVectorMode(getBasemapMode()) && !cityAvailable) syncCity(); });
 
-  return { getMode: getBasemapMode, setMode, isCity3D: isCity3DWanted, setCity3D, isGlobe: isGlobeWanted, setGlobe, onChange: (fn) => listeners.add(fn), city };
+  return {
+    getMode: getBasemapMode,
+    getChoice: getBasemapChoice,
+    setMode,
+    isCity3D: isCity3DWanted,
+    setCity3D,
+    isGlobe: isGlobeWanted,
+    setGlobe,
+    globe,
+    sky,
+    skyPart,
+    setTime,
+    getCenter: () => map.getCenter(),
+    onChange: (fn) => listeners.add(fn),
+    city
+  };
 }

@@ -195,7 +195,7 @@ func (s *Service) HandleGetTrackTile(w http.ResponseWriter, r *http.Request) {
 		whereClauses = append(whereClauses,
 			"e.geom_line IS NOT NULL",
 			"e.geom_snapped IS NOT NULL",
-			"COALESCE(e.speed_kmh, 10) >= 3.5",
+			"(COALESCE(e.speed_kmh, 10) >= 3.5 OR e.timestamp IS NULL)",
 			"ST_DWithin(e.geom::geography, e.geom_snapped::geography, 20.0)",
 			"ST_Length(e.geom_line::geography) BETWEEN 1.5 AND 50.0",
 			"e.geom_line && ST_Transform(ST_TileEnvelope($1, $2, $3), 4326)",

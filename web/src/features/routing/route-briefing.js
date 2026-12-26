@@ -69,7 +69,7 @@ export function createRouteBriefingRenderer({ map, routePlannerStats, getCalcId,
 
       const cams = (Array.isArray(data.cameras) ? data.cameras : []).filter((c) => c.on_route !== false);
       if (!calculationId || calculationId === getCalcId()) {
-        onCamerasLoaded?.(cams);
+        onCamerasLoaded?.(cams, routeCoords);
       }
 
       const makeCameraButton = (cam) => {

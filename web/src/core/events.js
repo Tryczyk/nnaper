@@ -12,6 +12,7 @@ export const EVENTS = Object.freeze({
   ROUTE_LOAD_GOOGLE_URL: 'route:load-google-url',
   ROUTE_OPEN_EMPTY: 'route:open-empty',
   ROUTE_CLOSE: 'route:close',
+  ROUTE_CAMERAS_LOADED: 'route:cameras-loaded',
   NAV_START: 'nav:start',
   NAV_STOP: 'nav:stop',
   PLAYBACK_OPEN: 'playback:open',

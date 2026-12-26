@@ -3,6 +3,7 @@ package testdb
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -55,6 +56,35 @@ func OpenInZone(t testing.TB, zone string) *pgxpool.Pool {
 	migCtx, migCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer migCancel()
 	if err := db.RunMigrations(migCtx, pool); err != nil {
+		t.Fatalf("RunMigrations failed: %v", err)
+	}
+	return pool
+}
+
+// OpenIsolated returns a pool to a new, empty database that is dropped after the test. It is for tests that wipe
+// tables other packages use at the same time, and it never touches the data of the configured database.
+func OpenIsolated(t testing.TB) *pgxpool.Pool {
+	t.Helper()
+	base := Open(t)
+	name := fmt.Sprintf("nnaper_test_%d_%d", os.Getpid(), time.Now().UnixNano())
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if _, err := base.Exec(ctx, "CREATE DATABASE "+name+" TEMPLATE template0"); err != nil {
+		t.Fatalf("create test database: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := base.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop test database: %v", err)
+		}
+	})
+	cfg := base.Config()
+	cfg.ConnConfig.Database = name
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := db.RunMigrations(ctx, pool); err != nil {
 		t.Fatalf("RunMigrations failed: %v", err)
 	}
 	return pool

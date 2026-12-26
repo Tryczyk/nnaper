@@ -137,7 +137,11 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
     map,
     routePlannerStats,
     getCalcId: () => inlineRouteCalculationId,
-    onCamerasLoaded: (cams) => { if (lastCalculatedPlannedRoute) lastCalculatedPlannedRoute.cameras = cams; }
+    onCamerasLoaded: (cameras, coordinates) => {
+      if (lastCalculatedPlannedRoute?.coordinates !== coordinates) return;
+      lastCalculatedPlannedRoute.cameras = cameras;
+      events.emit(EVENTS.ROUTE_CAMERAS_LOADED, { coordinates, cameras });
+    }
   });
 
   function syncNavButtonsState() {
@@ -239,6 +243,7 @@ export function initRouteManager(map, { locateUserOnMap } = {}) {
       segmentRoutes,
       coordinates: alt.coordinates,
       steps: Array.isArray(alt.steps) ? alt.steps : [],
+      cameras: [],
       distance: alt.distance_m,
       duration: alt.duration_s,
       activeAlternativeId: alt.id

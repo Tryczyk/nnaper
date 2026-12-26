@@ -173,6 +173,17 @@ export function normalizeRouteSteps(rawSteps, coords, cumDist, totalDistM = 0, t
   });
 }
 
+/** Fotoradary z poprzedniej trasy, które leżą też na nowej, z kilometrażem liczonym od jej początku. */
+export function carryCamerasToRoute(cameras, coords, cumDist) {
+  return (cameras || []).flatMap((cam) => {
+    const lat = Number(cam.lat);
+    const lon = Number(cam.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return [];
+    const proj = projectPointOnPolyline(lat, lon, coords, cumDist);
+    return proj && proj.distToRouteM <= 25 ? [{ ...cam, km_from_start: proj.alongRouteM / 1000 }] : [];
+  });
+}
+
 function findUpcomingCamera(cameras, lat, lon, alongRouteM) {
   if (!Array.isArray(cameras) || cameras.length === 0) return null;
   let best = null;

@@ -2,6 +2,9 @@ services:
   db:
     image: postgis/postgis:16-3.4
     container_name: nnaper_db
+    # Bez osobnego PID 1 Postgres dziedziczy ubity po czasie `pg_isready`, uznaje jego kod wyjścia
+    # za awarię własnego procesu i restartuje całą bazę w trakcie importu.
+    init: true
     shm_size: 1gb
     # Domyślne ustawienia pod tryb API-only (lekki dev na 16 GB RAM).
     # Dla lokalnego PBF Polski ustaw w .env np. 1GB / 3GB / 16MB.
